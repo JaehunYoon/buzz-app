@@ -727,8 +727,6 @@ function endingDetail({ reason, failure }: SignInEnding) {
     : undefined;
 }
 
-/** Why this host's latest sign-ins ended, newest first, so a sign-in
- * prompt has a visible cause. */
 /** A sign-out native couldn't finish, with Try again. Its server's card
  *  isn't shown meanwhile, so the card's recent sign-in events are listed
  *  here; a session still signed in keeps its card, and them. */
@@ -755,6 +753,8 @@ function UnfinishedSignOut({
     </div>
   );
 }
+/** Why this host's latest sign-ins ended, newest first, so a sign-in
+ * prompt has a visible cause. */
 function SignInEndings({
   endings = [],
 }: {
