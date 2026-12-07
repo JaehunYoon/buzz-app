@@ -20,6 +20,7 @@ import {
   type MentionPlacement,
   type MentionPlacer,
 } from "./mention-placement";
+import { mentionContext, type MentionContextSource } from "./mention-context";
 import type {} from "../navigation/service";
 import {
   createAgentExecutions,
@@ -1933,6 +1934,11 @@ export type Agents = {
    * reload that stops the turn resumes it in the same place, with the same
    * notes. Feature-detect. */
   registerMentionPlacement?(placer: MentionPlacer): void;
+  /** Supplies a private note for the first delivery of an admitted, signed
+   * owner mention at a channel root. Sources return local text synchronously.
+   * The host caps their combined text at 2,000 characters and gives it only
+   * to this request. Feature-detect on older hosts. */
+  registerMentionContext?(source: MentionContextSource): void;
   registerExecution(provider: AgentExecutionProvider): void;
   /** Select the adapter while the agent is idle. This is write-once. */
   bindExecution(
@@ -2772,6 +2778,15 @@ export class AgentsService extends Service implements Agents {
   registerMentionPlacement(placer: MentionPlacer) {
     this.mentionPlacements.register(this.ctx, placer);
   }
+  private readonly mentionContexts;
+  registerMentionContext(source: MentionContextSource) {
+    if (
+      !/^[a-z0-9][a-z0-9._-]*$/.test(source.id ?? "") ||
+      typeof source.note !== "function"
+    )
+      throw new Error("A mention context source needs an id and note callback");
+    this.mentionContexts.register(this.ctx, source);
+  }
   private readonly executions;
   private async checkExecution(key: AgentKey, type: string) {
     if (!(await this.executions.inspect(key))) return;
@@ -3054,6 +3069,7 @@ export class AgentsService extends Service implements Agents {
     );
     this.executions = createAgentExecutions(ctx, executionStorage(storage));
     this.mentionPlacements = createMentionPlacements(ctx);
+    this.mentionContexts = createContributions<MentionContextSource>(ctx);
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
@@ -3183,6 +3199,8 @@ export class AgentsService extends Service implements Agents {
     this.runners = new AgentRunners({
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
+      mentionContext: (agent, channel, event) =>
+        this.contextForMention(agent, channel, event),
       routeConversation: (
         agent,
         type,
@@ -10600,6 +10618,35 @@ export class AgentsService extends Service implements Agents {
       channels.list().channels.find((item) => item.id === channel) ??
       channels.get?.(channel) ??
       this.inbox(agent.key)?.channel(channel)
+    );
+  }
+  private contextForMention(agent: Agent, channel: string, event: RelayEvent) {
+    if (
+      !this.mentionContexts.snapshot().length ||
+      event.kind !== 9 ||
+      event.pubkey !== agent.owner ||
+      !hasEventProof(event) ||
+      threadReference(event)
+    )
+      return;
+    const summary = this.channelOf(agent, event);
+    if (
+      !summary ||
+      summary.id !== channel ||
+      summary.cached ||
+      (summary.channelType !== "stream" && summary.channelType !== "forum") ||
+      !hasMember(summary.members, agent.pubkey) ||
+      !hasMember(summary.members, agent.owner)
+    )
+      return;
+    return mentionContext(
+      this.mentionContexts.snapshot,
+      Object.freeze({
+        agent: agent.key,
+        communityOrigin: communityDestination(agent.relay).url,
+        channel,
+        event,
+      }),
     );
   }
   /** Whether the agent is in the event's channel, by its relay-signed roster.

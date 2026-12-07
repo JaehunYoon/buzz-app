@@ -744,6 +744,11 @@ export type RunnerHost = {
     event: RelayEvent,
     signal: AbortSignal,
   ): Promise<import("./mention-placement").PlacedMention>;
+  mentionContext?(
+    agent: Agent,
+    channel: string,
+    event: RelayEvent,
+  ): string | undefined;
   routeConversation?(
     agent: Agent,
     type: RegisteredAgentType,
@@ -3907,7 +3912,16 @@ export class AgentRunners {
             }
           : undefined,
       );
-      const turnHandle = notes.length ? withNotes(handle, notes) : handle;
+      // Startup context belongs to this delivery and is not kept for resume.
+      const context =
+        trigger.type === "mention" && mentionChannel && !job.placed
+          ? this.host.mentionContext?.(agent, mentionChannel, trigger.event)
+          : undefined;
+      signal.throwIfAborted();
+      const turnNotes = context ? [...notes, context] : notes;
+      const turnHandle = turnNotes.length
+        ? withNotes(handle, turnNotes)
+        : handle;
       // The gateway's context names the conversation the turn moved to.
       const routed =
         placement && routing.gateway
