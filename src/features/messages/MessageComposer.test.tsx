@@ -18194,7 +18194,7 @@ it.each([
   ["refuses", { refuse: "Not in this DM." }, "Solo"],
 ] as const)(
   "asks a send gate again when a queued DM's text is edited, and it %s the change",
-  async (_name, answer, chat = "DM") => {
+  async (_name, answer, chat: "DM" | "Solo" = "DM") => {
     const solo = chat === "Solo";
     // A Solo message is tagged, so its text opens with the agent's mention.
     const typed = solo ? "@Honey Use the other repo" : "Use the other repo";
