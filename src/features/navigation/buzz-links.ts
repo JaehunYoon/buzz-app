@@ -134,6 +134,26 @@ export function canonicalBuzzLink(
   return canonical && parseBuzzLink(canonical) ? canonical : null;
 }
 
+/** Builds the community relay's HTTPS `/open/<rest>` URL for a `buzz://`
+ * navigation link (`message`, `channel`, `repo`, `pr`, `issue`). Returns
+ * `null` for non-navigation links or an invalid/missing origin. */
+export function buzzOpenUrl(
+  buzzHref: string,
+  communityOrigin: string | undefined,
+): string | null {
+  if (!communityOrigin || !/^buzz:\/\//i.test(buzzHref)) return null;
+  const origin = normalizedOrigin(communityOrigin);
+  if (!origin) return null;
+  const parsed = parseBuzzLink(buzzHref);
+  if (!parsed || (parsed.format !== "legacy" && parsed.format !== "entity"))
+    return null;
+  const url = new URL(buzzHref);
+  if (!OPEN_NAVIGATION_HOSTS.has(url.hostname)) return null;
+  const path = url.pathname === "/" ? "" : url.pathname;
+  const httpsHref = `${origin}${OPEN_PREFIX}${url.hostname}${path}${url.search}`;
+  return openLinkToBuzzHref(httpsHref, origin) ? httpsHref : null;
+}
+
 /** True for any `buzz:` scheme link, regardless of case, or a valid
  * same-origin HTTPS `/open/` navigation link. Classification matches
  * `parseBuzzLink`, which normalizes the scheme via `URL`; a lowercase-only

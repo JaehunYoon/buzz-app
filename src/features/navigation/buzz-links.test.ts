@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   buzzLinkKind,
   buzzLinkTarget,
+  buzzOpenUrl,
   canonicalBuzzLink,
   isBuzzLink,
   parseBuzzLink,
@@ -636,4 +637,53 @@ it("leaves other-origin, non-navigation, and malformed HTTPS /open/ links extern
     expect(parseBuzzLink(href, origin), href).toBeNull();
     expect(buzzLinkTarget(href, scope), href).toBeNull();
   }
+});
+
+it("builds HTTPS /open/ URLs only for navigation forms and round-trips them", () => {
+  const origin = scope.communityOrigin;
+  const owner = "c".repeat(64);
+  const event = "d".repeat(64);
+  const root = "e".repeat(64);
+  for (const [buzzHref, expected] of [
+    [
+      `buzz://message?channel=general&id=${event}&thread=${root}`,
+      `${origin}/open/message?channel=general&id=${event}&thread=${root}`,
+    ],
+    [
+      `buzz://message/?channel=general&id=${event}`,
+      `${origin}/open/message?channel=general&id=${event}`,
+    ],
+    ["buzz://channel/general", `${origin}/open/channel/general`],
+    [
+      `buzz://repo?owner=${owner}&d=demo-repo`,
+      `${origin}/open/repo?owner=${owner}&d=demo-repo`,
+    ],
+    [
+      `buzz://pr?id=${event}&owner=${owner}&d=demo-repo`,
+      `${origin}/open/pr?id=${event}&owner=${owner}&d=demo-repo`,
+    ],
+    [
+      `buzz://issue?id=${event}&owner=${owner}&d=demo-repo`,
+      `${origin}/open/issue?id=${event}&owner=${owner}&d=demo-repo`,
+    ],
+  ] as const) {
+    const built = buzzOpenUrl(buzzHref, "wss://community.example");
+    expect(built, buzzHref).toBe(expected);
+    expect(parseBuzzLink(built ?? "", origin), buzzHref).toEqual(
+      parseBuzzLink(buzzHref),
+    );
+  }
+  for (const refused of [
+    "buzz://join?relay=wss%3A%2F%2Fcommunity.example&code=demo",
+    "buzz://plugin-install?repository=example-org%2Fplugin",
+    "buzz://plugin?id=com.example.catalog",
+    "buzz://settings?section=plugins",
+    `buzz://project?owner=${owner}&d=demo`,
+    "buzz://agent/new?card=tinker",
+    `buzz://dm/new?to=${owner}`,
+    "https://community.example/open/channel/general",
+  ])
+    expect(buzzOpenUrl(refused, origin), refused).toBeNull();
+  expect(buzzOpenUrl("buzz://channel/general", undefined)).toBeNull();
+  expect(buzzOpenUrl("buzz://channel/general", "not-an-origin")).toBeNull();
 });
