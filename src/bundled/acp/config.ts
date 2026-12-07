@@ -109,6 +109,8 @@ export function problems(value: Config): string[] {
     found.push(
       "The command can't start with `~/` or `~\\`. Use its full path.",
     );
+  else if (/^[A-Za-z]:(?![\\/])/.test(command))
+    found.push("Use a program name or its full path.");
   else if (!ABSOLUTE.test(command) && /\s/.test(command))
     found.push(
       "The command can't contain spaces. Put arguments under Arguments.",
@@ -121,6 +123,9 @@ export function problems(value: Config): string[] {
   const fields = [command, workspace, ...args, ...Object.entries(env).flat()];
   if (fields.some((field) => field.includes("\0")))
     found.push("Settings can't contain NUL characters.");
+  // Windows reads `Path` and `PATH` as one variable.
+  if (Object.keys(env).filter(isPath).length > 1)
+    found.push("`PATH` is set more than once.");
   for (const name of Object.keys(env)) {
     if (!ENV_NAME.test(name))
       found.push(`\`${name}\` isn't a valid environment variable name.`);

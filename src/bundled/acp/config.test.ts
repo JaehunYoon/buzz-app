@@ -51,8 +51,15 @@ describe("problems", () => {
     ["npx foo-acp", "Put arguments under Arguments"],
     ["~\\bin\\acp.exe", "can't start with `~/` or `~\\`"],
     ["~/bin/acp", "can't start with `~/` or `~\\`"],
+    ["C:tool.exe", "Use a program name or its full path"],
   ])("rejects the command %j", (command, message) => {
     expect(problems({ ...base, command })[0]).toContain(message);
+  });
+
+  it("rejects `PATH` set twice in different cases", () => {
+    expect(problems({ ...base, env: { PATH: "/a", Path: "/b" } })).toContain(
+      "`PATH` is set more than once.",
+    );
   });
 
   it.each([

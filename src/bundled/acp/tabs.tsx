@@ -80,13 +80,16 @@ const problemsIn = (value: Config, part: Part) =>
  * twice. */
 function rowProblems(rows: readonly Row[]): string[] {
   const names = rows.map(({ name }) => name.trim()).filter(Boolean);
+  // Windows reads `Path` and `PATH` as one variable.
+  const key = (name: string) => (isPath(name) ? "PATH" : name);
+  const keys = names.map(key);
   return [
     ...(rows.some(({ name, value }) => !name.trim() && value)
       ? ["Name every variable that has a value."]
       : []),
-    ...[...new Set(names.filter((name, i) => names.indexOf(name) !== i))].map(
-      (name) => `\`${name}\` is set more than once.`,
-    ),
+    ...[
+      ...new Set(names.filter((name, i) => keys.indexOf(key(name)) !== i)),
+    ].map((name) => `\`${name}\` is set more than once.`),
   ];
 }
 const envOf = (rows: readonly Row[]) =>

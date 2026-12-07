@@ -222,8 +222,8 @@ function hostDeclarations(
         <>
           {process.chosen ? (
             <p className="mb-0 mt-1">
-              Starts the program you confirm, found on your PATH, with the
-              arguments you confirm.
+              Starts a program the plugin names, by name on PATH or by its path,
+              with any arguments.
             </p>
           ) : (
             <ProgramDetails
@@ -282,10 +282,12 @@ function hostDeclarations(
               )}
             </div>
           )}
-          <p className="mb-0 mt-2">
-            Allows further arguments and standard input, with your account’s
-            full access.
-          </p>
+          {!process.chosen && (
+            <p className="mb-0 mt-2">
+              Allows further arguments and standard input, with your account’s
+              full access.
+            </p>
+          )}
         </>
       ),
     })),

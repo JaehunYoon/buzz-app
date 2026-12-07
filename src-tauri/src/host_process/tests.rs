@@ -1483,16 +1483,17 @@ fn a_chosen_process_runs_its_callers_first_argument() {
     let (process, args) = chosen(
         declared.clone(),
         vec!["opencode".into(), "acp".into(), "opencode".into()],
+        Some("/work"),
     )
     .unwrap();
     assert_eq!(process.program, "opencode");
     assert_eq!(args, ["acp", "opencode"]);
-    assert!(chosen(declared.clone(), vec![]).is_err());
-    assert!(chosen(declared, vec![String::new()]).is_err());
+    assert!(chosen(declared.clone(), vec![], None).is_err());
+    assert!(chosen(declared, vec![String::new()], None).is_err());
     // Any other process keeps its program and every argument.
     let fixed: HostProcess =
         serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
-    let (process, args) = chosen(fixed, vec!["a".into()]).unwrap();
+    let (process, args) = chosen(fixed, vec!["a".into()], Some("/work")).unwrap();
     assert_eq!(
         (process.program.as_str(), args),
         ("tool", vec!["a".to_string()])
@@ -1536,7 +1537,7 @@ fn a_protected_launch_never_runs_a_chosen_program() {
         serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
     )
     .unwrap();
-    let (process, _) = chosen(declared, vec!["opencode".into()]).unwrap();
+    let (process, _) = chosen(declared, vec!["opencode".into()], None).unwrap();
     let store = tempfile::tempdir().unwrap();
     assert!(protected_program_path(&process, || unreachable!(), store.path()).is_err());
 }
@@ -1637,4 +1638,48 @@ fn on_windows_a_chosen_name_is_found_only_on_the_childs_path() {
     for missing in &found[2..] {
         assert!(missing.as_ref().unwrap_err().contains("not found"));
     }
+}
+
+#[test]
+fn a_chosen_program_with_a_folder_runs_from_the_process_directory() {
+    let declared: HostProcess = serde_json::from_value(
+        serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
+    )
+    .unwrap();
+    let program = |command: &str, cwd: Option<&str>| {
+        chosen(declared.clone(), vec![command.into()], cwd)
+            .unwrap()
+            .0
+            .program
+    };
+    #[cfg(windows)]
+    let cases = [
+        (
+            r".\node_modules\.bin\harness.cmd",
+            r"C:\work\.\node_modules\.bin\harness.cmd",
+        ),
+        (r"bin\tool.exe", r"C:\work\bin\tool.exe"),
+        (r"\tools\x.exe", r"C:\tools\x.exe"),
+        (r"C:\abs\x.exe", r"C:\abs\x.exe"),
+        ("opencode", "opencode"),
+    ];
+    #[cfg(windows)]
+    let cwd = r"C:\work";
+    #[cfg(not(windows))]
+    let cases = [
+        (
+            "./node_modules/.bin/harness",
+            "/work/./node_modules/.bin/harness",
+        ),
+        ("bin/tool", "/work/bin/tool"),
+        ("/abs/tool", "/abs/tool"),
+        ("opencode", "opencode"),
+    ];
+    #[cfg(not(windows))]
+    let cwd = "/work";
+    for (command, expected) in cases {
+        assert_eq!(program(command, Some(cwd)), expected, "{command}");
+    }
+    // Without a working folder the command is left as written.
+    assert_eq!(program("bin/tool", None), "bin/tool");
 }

@@ -449,7 +449,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         return Err("Invalid process arguments".into());
     }
     let environment = env.unwrap_or_default();
-    let (declared, args) = chosen(declared, args)?;
+    let (declared, args) = chosen(declared, args, cwd.as_deref())?;
     let protected = protection.is_some();
     // A version names which managed copy to run, so it only goes with one.
     if version.is_some() != declared.managed.is_some() || (protected && version.is_some()) {
@@ -801,7 +801,11 @@ fn without_bundle_paths(value: &OsStr, appdir: &Path) -> Option<Option<OsString>
 
 /// A chosen process runs the program its caller names first, with the rest
 /// as its arguments; any other runs its declared program with all of them.
-fn chosen(declared: HostProcess, args: Vec<String>) -> Result<(HostProcess, Vec<String>), String> {
+fn chosen(
+    declared: HostProcess,
+    args: Vec<String>,
+    cwd: Option<&str>,
+) -> Result<(HostProcess, Vec<String>), String> {
     if !declared.chosen {
         return Ok((declared, args));
     }
@@ -809,7 +813,18 @@ fn chosen(declared: HostProcess, args: Vec<String>) -> Result<(HostProcess, Vec<
         .split_first()
         .filter(|(program, _)| !program.is_empty())
         .ok_or("Name the program to start")?;
-    let program = program.clone();
+    // A path with a folder that isn't absolute starts from the child's
+    // working folder on every OS, never from Buzz's own.
+    let folders: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    let program = match cwd {
+        Some(cwd) if program.contains(folders) && !Path::new(program).is_absolute() => {
+            expand_home(cwd)?
+                .join(program)
+                .to_string_lossy()
+                .into_owned()
+        }
+        _ => program.clone(),
+    };
     Ok((
         HostProcess {
             program,

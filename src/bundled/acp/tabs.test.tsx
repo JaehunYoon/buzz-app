@@ -149,13 +149,13 @@ it("won't save a value with no name or a name set twice", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
   await userEvent.type(
     screen.getByRole("textbox", { name: "Name of variable 3" }),
-    "PATH",
+    "Path",
   );
   await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
   await userEvent.type(screen.getByLabelText("Value of variable 4"), "orphan");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "Name every variable that has a value. `PATH` is set more than once.",
+    "Name every variable that has a value. `Path` is set more than once.",
   );
   expect(saves).toHaveLength(0);
 });

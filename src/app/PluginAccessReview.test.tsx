@@ -447,9 +447,12 @@ it("shows a chosen process as any program you confirm", async () => {
   );
   await waitFor(() =>
     expect(
-      screen.getByText(/Starts the program you confirm, found on your PATH/),
+      screen.getByText(/Starts a program the plugin names, by name on PATH/),
     ).toBeVisible(),
   );
+  expect(
+    screen.queryByText(/Allows further arguments/),
+  ).not.toBeInTheDocument();
   expect(screen.queryByText("harness")).not.toBeInTheDocument();
 });
 it("counts choosing the program as changed access", () => {
