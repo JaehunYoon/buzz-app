@@ -22,6 +22,7 @@ import type {
 import { MessageLink } from "../conversation/MessageLink";
 import { labelText } from "../messages/label-text";
 import { recentResults } from "../messages/markdown-preparation";
+import { ImageIcon } from "../../shared/design-system/icons";
 import type { RelaySession } from "../relay/session";
 import { safeMessageUrl } from "../relay/message-content";
 import {
@@ -82,16 +83,39 @@ export function MarkdownImage({
 }) {
   const safe = images && src ? safeMessageUrl(src) : undefined;
   const source = safe && (images?.session ? images.session.media(safe) : safe);
-  return source ? (
+  if (!source)
+    return alt ? <span className={styles.imageAlt}>{alt}</span> : null;
+  if (source === safe && images?.hideDirect)
+    return <HiddenMarkdownImage source={source} alt={alt} />;
+  return (
     <MarkdownImagePreview
       key={source}
       source={source}
       alt={alt}
       title={title}
     />
-  ) : alt ? (
-    <span className={styles.imageAlt}>{alt}</span>
-  ) : null;
+  );
+}
+
+function HiddenMarkdownImage({
+  source,
+  alt,
+}: {
+  source: string;
+  alt: string | undefined;
+}) {
+  const label = alt?.trim();
+  return (
+    <span className={`${styles.imagePlaceholder} text-caption`}>
+      <span className={styles.imagePlaceholderContent}>
+        <ImageIcon size={16} aria-hidden="true" />
+        <span className={styles.imagePlaceholderDetails}>
+          <span>{label || "Image hidden"}</span>
+          <bdi className="text-metadata">{new URL(source).host}</bdi>
+        </span>
+      </span>
+    </span>
+  );
 }
 
 function MarkdownImagePreview({
@@ -328,6 +352,7 @@ export function MarkdownDocument({
   const copy = capabilities?.copy;
   const showImages = capabilities?.images !== undefined;
   const imageSession = capabilities?.images?.session;
+  const hideDirect = capabilities?.images?.hideDirect;
   const linkCaps = useMemo<LinkCapabilities>(
     () => ({ openLink, session }),
     [openLink, session],
@@ -337,8 +362,8 @@ export function MarkdownDocument({
     [codeBlocks, copy],
   );
   const imageCaps = useMemo<MarkdownImageOptions | undefined>(
-    () => (showImages ? { session: imageSession } : undefined),
-    [showImages, imageSession],
+    () => (showImages ? { session: imageSession, hideDirect } : undefined),
+    [showImages, imageSession, hideDirect],
   );
   return (
     <div

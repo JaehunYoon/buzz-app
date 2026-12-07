@@ -1,6 +1,7 @@
 import type { RelaySession } from "../../features/relay/session";
+import type { MarkdownImageOptions } from "../../features/markdown/image-options";
 import { parseDocUrl, type DocAddress } from "./model";
-import { useDocImages, useDocsUi } from "./ui";
+import { useDocsUi } from "./ui";
 import readerStyles from "./DocsPage.module.css";
 
 export function DocMarkdown({
@@ -8,18 +9,17 @@ export function DocMarkdown({
   community,
   onOpen,
   session,
-  channel,
+  images,
   openLink,
 }: {
   text: string;
   community: string;
   onOpen(address: DocAddress): void;
   session: RelaySession;
-  channel: string;
+  images?: MarkdownImageOptions | undefined;
   openLink?: ((url: string) => boolean) | undefined;
 }) {
   const SafeMarkdown = useDocsUi().conversation.Markdown;
-  const images = useDocImages(session, channel);
   return (
     <div className={readerStyles.markdown}>
       <SafeMarkdown

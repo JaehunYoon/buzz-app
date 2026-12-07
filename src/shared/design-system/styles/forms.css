@@ -183,11 +183,13 @@
     background: var(--affordance-disabled);
     cursor: not-allowed;
   }
-  .buzz-radio-group {
+  .buzz-radio-group,
+  .buzz-checkbox-group {
     display: grid;
     gap: var(--space-3);
   }
-  .buzz-radio-group[data-size="sm"] {
+  .buzz-radio-group[data-size="sm"],
+  .buzz-checkbox-group[data-size="sm"] {
     gap: 0;
   }
   .buzz-choice {
@@ -399,9 +401,11 @@
     .buzz-button:is(:disabled, [data-disabled]):not([data-loading]) {
     color: var(--text-unavailable);
   }
+  /* A compact select shows a choice, not an action: regular weight. */
   .buzz-select[data-variant="compact"] .buzz-button-label {
     min-width: 0;
     width: 100%;
+    font-weight: var(--type-weight-normal);
   }
   .buzz-select[data-variant="compact"] .buzz-select-value {
     overflow: hidden;

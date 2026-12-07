@@ -557,6 +557,11 @@ test.describe("Inline", () => {
     await sheet(page)
       .getByRole("button", { name: "Move to side panel", exact: true })
       .click();
+    // The moved thread places its New messages line, which can take focus,
+    // before the tab is focused for the shortcut.
+    await expect(
+      side(page).getByRole("region", { name: "Thread messages", exact: true }),
+    ).toHaveAttribute("aria-busy", "false");
     await threadTab(page, root).focus();
     await page.keyboard.press("Alt+Shift+ArrowLeft");
     const main = page.locator("[data-main-workspace]");

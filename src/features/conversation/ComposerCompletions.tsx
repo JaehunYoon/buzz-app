@@ -3,10 +3,7 @@ import {
   readComposerSnapshot,
   composerMarkdownContext,
 } from "../messages/composer-document";
-import {
-  mentionTerminator,
-  type ComposerSnapshot,
-} from "../messages/mention-draft";
+import type { ComposerSnapshot } from "../messages/mention-draft";
 import { scanMarkdown } from "../relay/message-content";
 import type { ComposerInputElement } from "../messages/composer-dom";
 import { createPortal } from "react-dom";
@@ -17,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -39,6 +37,7 @@ import type {
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 import { IdentityMarks } from "./IdentityMarks";
 import {
+  completionEndKeys,
   completionResult,
   matchCompletion,
   type CompletionMatch,
@@ -356,11 +355,17 @@ function OwnedCompletion({
   const mention = provider.pluginId === "buzz.mentions";
   const channel = provider.pluginId === "buzz.channels";
   const named = mention || channel;
-  // Typing a terminator accepts the provider-verified exact match (spaceId):
-  // plain Space after a name, closing punctuation after a mention too, and the
+  // Typing one of the provider's end keys accepts its verified exact match
+  // (spaceId): Space after a name, closing punctuation after a mention, the
   // closing colon after an emoji shortcode.
-  const terminates = (key: string) =>
-    compact ? key === ":" : mention ? mentionTerminator(key) : key === " ";
+  const endKeys = useMemo(
+    () => completionEndKeys(provider.endKeys),
+    [provider.endKeys],
+  );
+  const terminates = (key: string) => endKeys.includes(key);
+  // Option types curly quotes and, on some Mac layouts, other closing
+  // punctuation, so it may type an end key outside ASCII.
+  const altEnds = endKeys.some((key) => key.charCodeAt(0) > 0x7f);
   const popup = useCompletionPosition(
     input,
     compact ? 0.375 : 1,
@@ -585,9 +590,7 @@ function OwnedCompletion({
         current.current.editor.invalidate();
         return true;
       }
-      // Option types curly quotes and, on some Mac layouts, other closing
-      // punctuation, so it may close a mention; elsewhere it keeps editing.
-      if (event.ctrlKey || event.metaKey || (event.altKey && !mention))
+      if (event.ctrlKey || event.metaKey || (event.altKey && !altEnds))
         return false;
       // Shift types ":" and closing punctuation on common layouts; other
       // modified keys, Space included, keep editing.

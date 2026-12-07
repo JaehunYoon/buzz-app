@@ -42,6 +42,7 @@ import {
   type ReadShortcut,
 } from "./ChannelsPage";
 import { SoloWorkspaces } from "./SoloWorkspaces";
+import { forgetSoloModelPicks } from "../../features/messages/solo-model-picks";
 import type { RelaySession } from "../../features/relay/session";
 import type { RegisteredSidebarRows } from "../../features/channel-navigation/sidebar-rows-service";
 import type { ReadTarget } from "../../features/relay/read-state-model";
@@ -64,6 +65,7 @@ const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  forgetSoloModelPicks();
   for (const owner of owners.splice(0)) owner.dispose();
   vi.unstubAllGlobals();
 });

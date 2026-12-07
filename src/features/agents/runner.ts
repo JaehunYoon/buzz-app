@@ -1,3 +1,4 @@
+import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { interestPaused } from "./attention";
 import {
   hasInvocationIntent,
@@ -44,6 +45,7 @@ import type {
 import type { MentionRefusal } from "./owner-attestation";
 import type { MentionPlacement } from "./mention-placement";
 import { threadReference } from "../relay/thread-reference";
+import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
 import { agentAudience } from "../relay/audience";
 import {
   hasEventProof,
@@ -809,6 +811,7 @@ export type RunnerHost = {
         | "release"
         | "publish"
         | "query"
+        | "artifactSummaries"
         | "effectiveEdit"
         | "searchProfiles"
         | "upload"
@@ -3863,7 +3866,10 @@ export class AgentRunners {
                     ? working.pinNativePlacement
                     : undefined,
                 );
-                if (!route && routingTrigger.type === "mention") {
+                if (route) {
+                  admissionSignal.throwIfAborted();
+                  job.work?.routed(route);
+                } else if (routingTrigger.type === "mention") {
                   admissionSignal.throwIfAborted();
                   // Ordinary turns keep the best-effort recovery write. A
                   // matching router awaits the pin when it chooses native.
@@ -3943,6 +3949,7 @@ export class AgentRunners {
             trigger,
             trigger.slug.replace(/^watch\//, ""),
             delivery.current,
+            { includeReview: !type.conversationAddsAttention },
           );
           if (text !== undefined) job.work?.requestText(text);
           return text;
@@ -4135,11 +4142,15 @@ export class AgentRunners {
           const ownReply =
             event.kind === 9 && !!work && destination === work.channelId;
           const reference = threadReference({ tags: event.tags ?? [] });
-          const inSource =
-            work &&
-            (reference
-              ? reference.rootId === work.threadRootId
-              : !event.tags?.some(([name]) => name === "e"));
+          const route = work?.invocationRoute;
+          const inSource = route
+            ? reference?.rootId === route.root &&
+              (reference.parentId === route.parent ||
+                verifiedSubthreadReplyAnchors.get(event) === route.parent)
+            : work &&
+              (reference
+                ? reference.rootId === work.threadRootId
+                : !event.tags?.some(([name]) => name === "e"));
           const sent = ownReply
             ? work.sending(inSource ? event.content : undefined)
             : undefined;
@@ -4186,6 +4197,19 @@ export class AgentRunners {
         query: async (filters: readonly object[]) => {
           lifetime.throwIfAborted();
           return this.require().query(agent, filters);
+        },
+        artifactSummaries: async (
+          filter: ArtifactSummaryFilter,
+          signal: AbortSignal,
+        ) => {
+          const active = AbortSignal.any([signal, lifetime]);
+          active.throwIfAborted();
+          const native = this.require();
+          if (!native.artifactSummaries)
+            throw new Error("Artifact summaries are unavailable.");
+          const summaries = await native.artifactSummaries(agent, filter);
+          active.throwIfAborted();
+          return summaries;
         },
         effectiveEdit: async (id: string, channel: string) => {
           lifetime.throwIfAborted();
@@ -4283,6 +4307,21 @@ export class AgentRunners {
           workspaces: {
             list: (signal?: AbortSignal) =>
               workspaces.list(
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            conversations: (
+              workspace: string,
+              includeArchived: boolean,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.conversations(
+                workspace,
+                includeArchived,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            locate: (channel: string, signal?: AbortSignal) =>
+              workspaces.locate(
+                channel,
                 AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
               ),
             defaults: (

@@ -1,3 +1,5 @@
+import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
+import { hasMember } from "../relay/membership";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -122,6 +124,11 @@ import {
 } from "./settings-proposal";
 import { nativeRelayInfo } from "../relay/native";
 import { AgentRunners, type Connection, TIMEOUT_LIMIT_MS } from "./runner";
+import {
+  workspaceLookups,
+  type WorkspaceInventory,
+  type WorkspaceSummary,
+} from "./workspace-lookup";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
   createAgentHooks,
@@ -444,6 +451,8 @@ export type AgentSettingsHost = Readonly<{
 export type AgentConversation = Readonly<{
   channelId: string;
   rootId?: string;
+  /** A routed invocation has its own session even for a shared-scope agent. */
+  invocation?: true;
 }>;
 /** A panel's ask for a conversation's transcript. `opening` identifies it: a
  * new number is a new opening, even of the conversation already shown. */
@@ -472,8 +481,6 @@ export type AgentViewProps<Config = unknown> = {
   settingsHost?: AgentSettingsHost;
   /** Optional presentation split for providers that declare splitSettings. */
   settingsSection?: "identity" | "runtime";
-  /** Host management rows, shown before provider diagnostics. */
-  settingsContent?: ReactNode;
 };
 /** What a type's part of the New agent dialog receives: the new agent's
  * starting config, from `defaults`, to fill in. The app owns its key, name and
@@ -528,6 +535,36 @@ export type AgentAddedTab = Readonly<{
   subscribe?: (listener: () => void) => () => void;
 }>;
 export type RegisteredAgentAddedTab = Contribution<AgentAddedTab>;
+/** A tab a plugin adds to the agent avatar picker, after its own tabs. The
+ * source paints the strip under the picker's preview and picks a seed with
+ * `choose`. The host calls `image` once for that pick, shows the result,
+ * uploads that same result on Save and stores the uploaded URL, so a saved
+ * avatar stays an ordinary image without the plugin. */
+export type AgentAvatarSource = Readonly<{
+  id: string;
+  /** The tab's accessible name and tooltip. */
+  title: string;
+  /** The tab's icon. */
+  icon: ReactNode;
+  /** The picture for a seed `choose` gave: a PNG, JPEG, GIF or WebP as a
+   * Blob or `data:` URL, under 380 KiB. One seed always gives one picture.
+   * If it rejects or takes too long, Save refuses with its error until the
+   * user picks again. */
+  image(seed: string): Promise<Blob | string>;
+  component: ComponentType<{
+    /** The agent's name as typed so far. */
+    name: string;
+    /** This picker's pick from this source, if any: the seed last given to
+     * `choose`, from the moment it was given. */
+    seed: string | undefined;
+    disabled: boolean;
+    /** Picks the avatar for `seed`, of 1 to 256 characters. The newest pick
+     * wins; the same seed again keeps its picture. Ignored once the tab is
+     * gone. */
+    choose(seed: string): void;
+  }>;
+}>;
+export type RegisteredAgentAvatarSource = Contribution<AgentAvatarSource>;
 /** Standing instructions a plugin gives every turn of every agent this copy
  * of the app runs, or of those `when` accepts, while the plugin is on. */
 export type AgentInstructions = Readonly<{
@@ -618,6 +655,8 @@ export type UsageObservation = Readonly<{
 export type SessionUsage = Readonly<{
   /** The harness's own session id, opaque to others. */
   id: string;
+  /** The gateway/launcher session id saved beside this harness session, when present. */
+  launcherSessionId?: string;
   /** Equal for two reads that saw the same usage. Opaque and unordered: it
    * says whether a snapshot changed, not which is newer. */
   revision: string;
@@ -680,6 +719,15 @@ export type Workspaces = Readonly<{
   list(
     signal: AbortSignal,
   ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+  conversations(
+    workspace: string,
+    includeArchived: boolean,
+    signal: AbortSignal,
+  ): Promise<WorkspaceInventory>;
+  locate(
+    channel: string,
+    signal: AbortSignal,
+  ): Promise<WorkspaceSummary | null>;
   /** As New chat for a Solo chat with `members`, or New channel. */
   defaults(
     workspace: string,
@@ -751,6 +799,7 @@ export type AgentHandle = Readonly<{
     options?: PublishOptions,
   ): Promise<RelayEvent>;
   /** Reads the community as the agent, seeing only what it may see. */
+  artifactSummaries?: ArtifactSummaryReader;
   query(filters: readonly object[]): Promise<RelayEvent[]>;
   effectiveEdit(id: string, channel: string): Promise<RelayEvent>;
   /** Finds profiles by `name` or `display_name`, as the agent, best match
@@ -791,6 +840,15 @@ export type AgentHandle = Readonly<{
     list(
       signal?: AbortSignal,
     ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceInventory>;
+    locate(
+      channel: string,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceSummary | null>;
     defaults(
       workspace: string,
       chat: WorkspaceChat,
@@ -1196,6 +1254,8 @@ export type AgentType<Config = unknown> = {
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
+  /** Adds the current Attention review when building a conversation turn. */
+  conversationAddsAttention?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -1738,6 +1798,10 @@ export type NewAgent = Readonly<{
   /** Its starting config, from the type's `Create`; else the type's defaults.
    * Hosted setup retains it until the provider has applied it. */
   config?: unknown;
+  /** The community the caller prepared it for, such as where `picture` was
+   * uploaded. `create` writes nothing, with `CommunityChanged`, if another
+   * one is selected. */
+  community?: string;
 }>;
 /** A plugin's recommended agent setup for this launch,
  * `{recommendedBy?, description?, candidates}`; see `Agents.recommend`. */
@@ -1812,6 +1876,15 @@ function promptOf(trigger: Trigger) {
           : trigger.text;
   return text.slice(-ROUTE_PROMPT_CHARS);
 }
+/** The selected community is not the one a creation was prepared for. */
+export class CommunityChanged extends Error {
+  constructor() {
+    super(
+      "The community changed while saving. Save again to create the agent here.",
+    );
+    this.name = "CommunityChanged";
+  }
+}
 export type Agents = {
   readonly invocationSubthreads?: true;
   readonly invocationIntentVersion?: 1;
@@ -1881,6 +1954,10 @@ export type Agents = {
   registerTab(tab: AgentAddedTab): void;
   /** The tabs active plugins add now. */
   addedTabs(): readonly RegisteredAgentAddedTab[];
+  /** Adds a tab to the agent avatar picker while the plugin is on. */
+  registerAvatarSource(source: AgentAvatarSource): void;
+  /** Active avatar sources, in contribution key order. */
+  avatarSources(): readonly RegisteredAgentAvatarSource[];
   /** Says the calling plugin shows Attention. Agents' Attention runs on this
    * device only while such a plugin is on; with none, it is off for every
    * agent. */
@@ -2047,6 +2124,10 @@ export type Agents = {
     event: RelayEvent,
     options?: Readonly<{ note?: string }>,
   ): Promise<import("./runner").MentionDelivery>;
+  /** Whether this copy of the app currently runs `agent` and can accept
+   * mention deliveries for it: its harness has a runner, its community is
+   * live, and no other copy holds custody. Feature-detect. */
+  canDeliverMention?(agent: AgentKey): boolean;
   snapshot(): AgentsSnapshot;
   subscribe(listener: () => void): () => void;
   /** Calls `listener` when a turn this copy of the app runs for the agent
@@ -2199,6 +2280,10 @@ export type Agents = {
    * one, with the same key, name, type and settings; its attention and
    * conversations here are its own. */
   join(agent: AgentKey): Promise<Ported>;
+  /** Signs the agent in to the selected community, by publishing its profile
+   * there as it, unless that is done. Until it signs in there, the relay does
+   * not know whose agent it is. */
+  ensure(pubkey: string): Promise<void>;
   /** Takes the agent out of its community, as Delete does, and keeps it in
    * its others. Refused for its last one, which only Delete leaves. */
   leave(agent: AgentKey): Promise<void>;
@@ -2747,6 +2832,8 @@ export class AgentsService extends Service implements Agents {
     string,
     (agent: Agent) => Promise<Models>
   >();
+  private readonly avatarSourceContributions;
+  private sortedAvatarSources: readonly RegisteredAgentAvatarSource[] = [];
   private readonly attentionControls;
   private readonly addedTools;
   private readonly operationNames = new Set<string>();
@@ -2919,6 +3006,8 @@ export class AgentsService extends Service implements Agents {
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
+    this.avatarSourceContributions =
+      createContributions<AgentAvatarSource>(ctx);
     this.attentionControls = createContributions<{ id: string }>(ctx);
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
     this.addedInstructions = createContributions<AgentInstructions>(ctx);
@@ -3558,7 +3647,7 @@ export class AgentsService extends Service implements Agents {
                 "The requesting agent's community is no longer connected",
               );
           };
-          const list = async (signal: AbortSignal) => {
+          const readFiling = async (signal: AbortSignal) => {
             check(signal);
             if (!binding.session.snapshotRead || !binding.session.relayAuthor)
               throw new Error("Workspace authority is unavailable");
@@ -3572,10 +3661,30 @@ export class AgentsService extends Service implements Agents {
               !preferences.writable
             )
               throw new Error(state.error ?? "Workspaces are unavailable");
-            return (state.data?.sections ?? []).map(({ id, name }) => ({
+            return state.data ?? { sections: [], assignments: {} };
+          };
+          const list = async (signal: AbortSignal) =>
+            (await readFiling(signal)).sections.map(({ id, name }) => ({
               id,
               name,
             }));
+          const lookup = async (signal: AbortSignal) => {
+            const authority = binding.session.relayAuthor;
+            if (!native || !authority)
+              throw new Error("Workspace authority is unavailable");
+            const filing = await readFiling(signal);
+            return workspaceLookups(
+              filing,
+              agent.pubkey,
+              binding.viewer,
+              authority,
+              async (filters) => {
+                check(signal);
+                const events = await native.query(agent, filters);
+                check(signal);
+                return events;
+              },
+            );
           };
           const known = async (workspace: string, signal: AbortSignal) => {
             if (!(await list(signal)).some(({ id }) => id === workspace))
@@ -3625,10 +3734,17 @@ export class AgentsService extends Service implements Agents {
                 regionLabels(channelIdentity(metadata).labels).length > 0,
             };
           };
-          return { check, list, known, conversation };
+          return { check, list, known, conversation, lookup };
         };
         return {
           list: async (signal: AbortSignal) => operation().list(signal),
+          conversations: async (workspace, includeArchived, signal) =>
+            (await operation().lookup(signal)).conversations(
+              workspace,
+              includeArchived,
+            ),
+          locate: async (channel, signal) =>
+            (await operation().lookup(signal)).locate(channel),
           defaults: async (workspace, chat, signal) => {
             const { binding, check, known } = operation();
             await known(workspace, signal);
@@ -3891,6 +4007,15 @@ export class AgentsService extends Service implements Agents {
           this.state = Object.freeze({ ...this.state });
           this.notify();
         }),
+        // Key order, so activation or re-enable order never moves a tab.
+        this.avatarSourceContributions.subscribe(() => {
+          this.sortedAvatarSources = freezeArray(
+            [...this.avatarSourceContributions.snapshot()].sort((a, b) =>
+              a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+            ),
+          );
+          this.notify();
+        }),
         communities.subscribe(() => {
           const { viewer } = communities.snapshot();
           const kept = this.requests.filter(
@@ -4052,6 +4177,29 @@ export class AgentsService extends Service implements Agents {
       );
   }
   addedTabs = () => this.tabContributions.snapshot();
+  registerAvatarSource(source: AgentAvatarSource) {
+    const component: unknown = source?.component;
+    if (
+      typeof source?.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(source.id) ||
+      typeof source.title !== "string" ||
+      !source.title.trim() ||
+      source.title.length > 64 ||
+      typeof source.image !== "function" ||
+      // Any ComponentType: a function, or React.memo/forwardRef/lazy.
+      !(
+        typeof component === "function" ||
+        (typeof component === "object" &&
+          component !== null &&
+          "$$typeof" in component)
+      )
+    )
+      throw new Error(
+        "Avatar sources need an id, a title of up to 64 characters, an image function and a component",
+      );
+    this.avatarSourceContributions.register(this.ctx, source);
+  }
+  avatarSources = () => this.sortedAvatarSources;
   controlAttention() {
     this.attentionControls.register(this.ctx, { id: "attention" });
   }
@@ -4844,6 +4992,7 @@ export class AgentsService extends Service implements Agents {
             signal,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();
               if (reads().connection !== source.connection)
@@ -4868,7 +5017,8 @@ export class AgentsService extends Service implements Agents {
                 options.cwd === undefined ? undefined : { cwd: options.cwd },
               );
             },
-            memories: (slug) => reads().memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              reads().memoryListing(signal, slug, strong),
           });
           return (message) =>
             respond(
@@ -5111,6 +5261,9 @@ export class AgentsService extends Service implements Agents {
     useOpenTranscript,
   });
   readonly supportsGuardedWake = true as const;
+  canDeliverMention(key: AgentKey): boolean {
+    return !!this.ready(key) && this.runners.runs(key);
+  }
   async deliverMention(
     key: AgentKey,
     event: RelayEvent,
@@ -5420,6 +5573,7 @@ export class AgentsService extends Service implements Agents {
             check,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             // Where the agent's type reads them outside its turns, if it can.
             read: async (path) => {
               const current = this.agent(key);
@@ -5436,7 +5590,8 @@ export class AgentsService extends Service implements Agents {
                 );
               return bytes;
             },
-            memories: (slug) => source.memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              source.memoryListing(signal, slug, strong),
           });
           return (message) => {
             check();
@@ -5629,8 +5784,15 @@ export class AgentsService extends Service implements Agents {
     return value;
   };
 
-  async create({ type, name, picture, config }: NewAgent) {
+  async create({ type, name, picture, config, community }: NewAgent) {
     if (!name.trim()) throw new Error("Name the agent");
+    // Checked against the store, not a rendered prop; every write below
+    // reads the same selection in this same turn.
+    if (
+      community !== undefined &&
+      originOf(community) !== this.selectedBinding().origin
+    )
+      throw new CommunityChanged();
     const remote = this.types().find((entry) => entry.key === type)?.remote;
     if (remote) {
       const listed = recordPicture(picture);
@@ -7989,6 +8151,16 @@ export class AgentsService extends Service implements Agents {
       this.reclaiming.delete(target);
     }
   }
+  async ensure(pubkey: string): Promise<void> {
+    const native = this.native;
+    if (!native) throw new Error("Agents run only in the desktop app");
+    const { origin } = this.selectedBinding();
+    const member = this.liveRows(pubkey).find(
+      (row) => originOf(row.relay) === origin,
+    );
+    if (!member) throw new Error("That agent is not in this community");
+    await native.publishProfile(member);
+  }
   leave(key: AgentKey): Promise<void> {
     const running = this.leaving.get(key);
     if (running) return running;
@@ -10072,7 +10244,7 @@ export class AgentsService extends Service implements Agents {
   ): boolean | undefined {
     const summary = this.channelOf(agent, event);
     if (summary?.cached) return undefined;
-    return !!summary?.members?.includes(agent.pubkey);
+    return hasMember(summary?.members, agent.pubkey);
   }
   /** Whether the agent may read the event's channel: it is in it, or the
    * channel is public, as its relay-signed metadata says, and neither hidden

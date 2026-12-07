@@ -159,6 +159,12 @@ export async function forwardedTurn(
         open.send(text, turn.activity, turn.model, turn.effort, turn.kept),
         halt.signal,
       );
+      // A final `send` resolves `open.send()` before goose receives the MCP
+      // response and persists its tool result; wait out `open.idle()` (bounded
+      // so a hung harness still retires) before teardown cancels or kills it.
+      if (result.ok && open.working) {
+        await settleIdle(open.idle(), halt.signal, STOP_TIMEOUT_MS);
+      }
       const failure = await abortable(children.settled(), halt.signal);
       if (!result.ok) return result;
       return failure === undefined ? result : { ok: false, error: failure };
@@ -243,4 +249,23 @@ export function forwardedEnv(
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Waits for a session that resolved early (e.g. on a final `send`) to finish
+ * its turn before teardown, bounded by `timeout` ms and cut short by `signal`. */
+async function settleIdle(
+  idle: Promise<void>,
+  signal: AbortSignal,
+  timeout: number,
+): Promise<void> {
+  if (signal.aborted) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeout);
+  });
+  try {
+    await abortable(Promise.race([idle, timedOut]), signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }

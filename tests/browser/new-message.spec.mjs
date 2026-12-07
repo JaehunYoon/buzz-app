@@ -7,6 +7,10 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { relayBrokerPlugin } from "../../browser-host/relay-broker.mjs";
 import { brokerSocket } from "../broker-socket.mjs";
 import { fixtureAliases, fixtureRelayUrl } from "../relay-config.ts";
+import {
+  gripTipKey,
+  sidebarTourKey,
+} from "../../src/bundled/channels/seen-keys.ts";
 import { buildApp } from "./build.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 
@@ -224,7 +228,7 @@ const test = base.extend({
     await context.routeWebSocket("**/*", (socket) => socket.close());
     const errors = watchPageErrors(page);
     await page.addInitScript(
-      ({ viewer }) => {
+      ({ viewer, seenKeys }) => {
         if (!localStorage.getItem("buzzodz.plugins.v1"))
           localStorage.setItem(
             "buzzodz.plugins.v1",
@@ -240,12 +244,16 @@ const test = base.extend({
               selected: "primary",
             }),
           );
+        // An existing viewer: keep the sidebar tour and grip tip away, as the
+        // shared fixture does.
+        for (const seen of seenKeys)
+          localStorage.setItem(`buzz.seen.v1:${viewer}:${seen}`, "1");
         window.removalSounds = 0;
         HTMLMediaElement.prototype.play = async function () {
           if (this.src.includes("plop.m4a")) window.removalSounds++;
         };
       },
-      { viewer },
+      { viewer, seenKeys: [sidebarTourKey, gripTipKey] },
     );
     try {
       await use({

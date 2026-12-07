@@ -174,7 +174,12 @@ test("completion preserves section alignment and avatar opens its conversation",
   await expect(page.getByRole("region", { name: "Overdue" })).toHaveCount(0);
   await today.getByRole("checkbox").first().click();
   const done = page.getByRole("region", { name: "Done", exact: true });
-  await done.getByRole("button", { name: "Done 2" }).click();
+  const doneToggle = done.getByRole("button", { name: "Done 2" });
+  await expect(doneToggle).toBeVisible();
+  // The new count appears before completion finishes moving this section.
+  // Wait for that movement to end so the pointer lands on the disclosure.
+  await expect(done).toHaveCSS("transform", "none");
+  await doneToggle.click();
   await expect(done.getByRole("listitem")).toHaveCount(2);
   const heading = (locator) =>
     locator.evaluate((el) => {
