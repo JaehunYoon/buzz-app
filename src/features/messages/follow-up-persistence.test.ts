@@ -578,6 +578,118 @@ it("retains an interrupted handoff with no receipt for explicit inspection, neve
   await vi.waitFor(() => expect(followUpStorage(scope).load()).toEqual([]));
 });
 
+const upload = {
+  name: "brief.pdf",
+  url: `https://relay.example/media/${"b".repeat(64)}.pdf`,
+  type: "application/pdf",
+  size: 39,
+  sha256: "b".repeat(64),
+};
+async function interruptedRow() {
+  const first = fixture();
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  followUpStorage(scope).sending(id, true);
+  const restarted = fixture();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  return { first, restarted, id };
+}
+
+it("restores an interrupted send's text and upload, then removes its row without sending", async () => {
+  const { first, restarted, id } = await interruptedRow();
+  const take = vi.fn(() => () => {});
+  await expect(restarted.queue.recover(id, take)).resolves.toBe(true);
+  expect(take).toHaveBeenCalledOnce();
+  expect(take.mock.calls[0]).toEqual([
+    expect.objectContaining({ text: message.text, attachments: [upload] }),
+  ]);
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(restarted.queue.snapshot()).toEqual([]);
+  expect(first.send).not.toHaveBeenCalled();
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("keeps an interrupted row when the composer declines it", async () => {
+  const { restarted, id } = await interruptedRow();
+  await expect(restarted.queue.recover(id, () => false)).resolves.toBe(false);
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("undoes a restore when its row cannot be removed", async () => {
+  const { restarted, id } = await interruptedRow();
+  const undo = vi.fn();
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+    throw new Error("Cleanup failed");
+  });
+  await expect(restarted.queue.recover(id, () => undo)).rejects.toThrow(
+    "Cleanup failed",
+  );
+  expect(undo).toHaveBeenCalledOnce();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("refuses to restore while another window holds the row", async () => {
+  const { restarted, id } = await interruptedRow();
+  let release = () => {};
+  const held = navigator.locks.request(
+    `buzz-follow-up:${scope}:${id}`,
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const take = vi.fn(() => () => {});
+  await expect(restarted.queue.recover(id, take)).rejects.toThrow(
+    "another window",
+  );
+  release();
+  await held;
+  expect(take).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+});
+
+it("leaves a send with an Outbox receipt to the Outbox instead of restoring it", async () => {
+  const h = fixture();
+  await h.owner.ready;
+  const id = h.enqueue({ ...message, attachments: [upload] });
+  const remove = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(() => {
+      throw new Error("Cleanup failed");
+    });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toBe("Cleanup failed"),
+  );
+  remove.mockRestore();
+  const restarted = fixture(scope, h.saved());
+  const take = vi.fn(() => () => {});
+  await expect(restarted.queue.recover(id, take)).rejects.toThrow();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(take).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("restores only a send that was interrupted", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  const restarted = fixture();
+  const take = vi.fn(() => () => {});
+  await expect(restarted.queue.recover(id, take)).rejects.toThrow(
+    "no longer available to restore",
+  );
+  expect(take).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+});
+
 it("Resume waits for the restarted request, then drains restored rows one turn at a time", async () => {
   const first = fixture();
   first.enqueue();

@@ -14,6 +14,7 @@ import { AgentsContext, useSessionState } from "../agents/react";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  ArrowCounterClockwiseIcon,
   ArrowUpIcon,
   XIcon,
   PencilSimpleIcon,
@@ -27,12 +28,15 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
   disabled,
   focusComposer,
   onEdit,
+  onRestore,
 }: {
   session: RelaySession;
   channelId: string;
   disabled: boolean;
   focusComposer(): void;
   onEdit?(id: string): void;
+  /** Moves an interrupted send's text and uploads into the composer. */
+  onRestore?(id: string): void;
 }) {
   const queue = followUpQueue(session);
   const entries = useSyncExternalStore(queue.subscribe, queue.snapshot).filter(
@@ -44,7 +48,11 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
   );
   const section = useRef<HTMLElement>(null);
   const focused = useRef<
-    { id: string; action: "send" | "remove" | "preview" | "edit" } | undefined
+    | {
+        id: string;
+        action: "send" | "remove" | "preview" | "edit" | "restore";
+      }
+    | undefined
   >(undefined);
   useLayoutEffect(() => {
     if (
@@ -91,13 +99,22 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
               {entry.sending && !entry.error && (
                 <p className="text-caption">Sending…</p>
               )}
-              {entry.restored && !entry.sending && !entry.error && (
+              {entry.interrupted && !entry.sending && !entry.error && (
                 <p className="text-caption">
-                  {entry.predecessorRemoved
-                    ? "Paused because an earlier message was handled in another window. Send when ready."
-                    : "Saved before restart. Send when ready."}
+                  Sending was interrupted. Check the conversation, then restore
+                  it to the composer to send it again.
                 </p>
               )}
+              {entry.restored &&
+                !entry.interrupted &&
+                !entry.sending &&
+                !entry.error && (
+                  <p className="text-caption">
+                    {entry.predecessorRemoved
+                      ? "Paused because an earlier message was handled in another window. Send when ready."
+                      : "Saved before restart. Send when ready."}
+                  </p>
+                )}
               {entry.error && (
                 <p role="alert" className="text-body-sm text-danger">
                   {entry.error}
@@ -120,6 +137,23 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   queue.remove(entry.id);
                 }}
               />
+              {entry.interrupted && !entry.sending && (
+                <IconButton
+                  data-queue-action="restore"
+                  onFocus={() => {
+                    focused.current = { id: entry.id, action: "restore" };
+                  }}
+                  aria-label="Restore to composer"
+                  variant="subtle"
+                  size="xs"
+                  shape="round"
+                  disabled={disabled || !onRestore}
+                  icon={
+                    <ArrowCounterClockwiseIcon size={12} strokeWidth={2.5} />
+                  }
+                  onClick={() => onRestore?.(entry.id)}
+                />
+              )}
               <IconButton
                 data-queue-action="edit"
                 onFocus={() => {
@@ -130,7 +164,11 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                 size="xs"
                 shape="round"
                 disabled={
-                  disabled || entry.sending || !entry.message || !onEdit
+                  disabled ||
+                  entry.sending ||
+                  entry.interrupted ||
+                  !entry.message ||
+                  !onEdit
                 }
                 icon={<PencilSimpleIcon size={12} strokeWidth={2.5} />}
                 onClick={() => onEdit?.(entry.id)}

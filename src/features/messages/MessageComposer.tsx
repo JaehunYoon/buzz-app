@@ -2492,6 +2492,71 @@ function Composer({
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
+  /** Puts an interrupted send back in an empty composer; sends nothing. */
+  const restoreQueued = (id: string) => {
+    if (
+      !host ||
+      !permitted.current ||
+      editingDisabled ||
+      submission ||
+      !input.current
+    )
+      return;
+    const field = input.current;
+    if (
+      editing.target ||
+      !untouchedDraft(valueRef.current) ||
+      attachments.store.snapshot().length
+    ) {
+      setError(
+        "Send or clear your current draft first, then restore the queued message.",
+      );
+      field.focus();
+      return;
+    }
+    const queue = followUpQueue(host);
+    queue
+      .recover(id, (message) => {
+        if (
+          editing.target ||
+          !untouchedDraft(valueRef.current) ||
+          attachments.store.snapshot().length
+        )
+          return false;
+        const empty = valueRef.current;
+        const undo = () => {
+          attachments.store.clear();
+          saveDraft(empty);
+          input.current?.reset(empty);
+        };
+        try {
+          flushDraft();
+          completion.invalidate();
+          for (const attachment of message.attachments)
+            attachments.store.addUploaded(attachment);
+          const next = mentionDraft(message.text);
+          saveDraft(next);
+          field.reset(next);
+          setLinkEdit(null);
+          caret.current = next.text.length;
+        } catch (reason) {
+          undo();
+          throw reason;
+        }
+        return undo;
+      })
+      .then((restored) => {
+        if (restored) setError(undefined);
+        else
+          setError(
+            "Send or clear your current draft first, then restore the queued message.",
+          );
+        input.current?.focus();
+      })
+      .catch((reason) => {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      });
+  };
   useEffect(() => {
     if (!editScope) return;
     const start = (row: ChannelMessage) => startEdit(row);
@@ -4402,7 +4467,10 @@ function Composer({
     focus: () => input.current?.focus(),
   });
   const voiceCommands = useLatestCallbacks({ capture: voice.begin });
-  const queuedCommands = useLatestCallbacks({ onEdit: startQueuedEdit });
+  const queuedCommands = useLatestCallbacks({
+    onEdit: startQueuedEdit,
+    onRestore: restoreQueued,
+  });
   const leadingCommands = useLatestCallbacks({
     removeAddressed: (pubkey: string) => {
       const person = addressed.find((item) => item.pubkey === pubkey);
@@ -4572,6 +4640,7 @@ function Composer({
           channelId={channelId}
           disabled={disabled || !active || replyHeld || !!editing.target}
           onEdit={queuedCommands.onEdit}
+          onRestore={queuedCommands.onRestore}
           focusComposer={toolCommands.focus}
         />
       )}

@@ -27,6 +27,8 @@ type Entry = {
   resumeCancelled?: boolean;
   predecessorRemoved?: boolean;
   sending?: boolean;
+  /** Saved as sending, with no Outbox receipt: the handoff never finished. */
+  interrupted?: boolean;
   ready?(): boolean;
   beforeRelease?(): Promise<void>;
   beforePublish?(): void;
@@ -506,7 +508,7 @@ function createQueue(session: RelaySession) {
         }
         if (storage.isSending(entry.id))
           throw new Error(
-            "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation before removing this row and sending again.",
+            "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation, then restore it to the composer.",
           );
       }
       // This window owns the lock, but has not started an Outbox handoff.
@@ -812,8 +814,16 @@ function createQueue(session: RelaySession) {
             await clearDismissed(entry);
             return;
           }
+          // Under the lock, so no window is still handing it to the Outbox.
+          let interrupted = false;
+          try {
+            interrupted = !receipt && storage.isSending(entry.id);
+          } catch {
+            // An unreadable row offers only Remove's retryable error.
+          }
           entry.deliveryId = receipt?.event.id;
           entry.sending = !!entry.deliveryId;
+          entry.interrupted = interrupted;
           entries = [...entries];
           emit();
         })
@@ -1106,6 +1116,83 @@ function createQueue(session: RelaySession) {
         else holds.delete(channelId);
         pump();
       };
+    },
+    /** Hands an interrupted send's saved message to `take`, then removes the
+     * row. Nothing is sent. `take` returns false to keep the row, or an undo
+     * for when the row cannot be removed. A row with an Outbox receipt stays
+     * with the Outbox, which owns its delivery and Retry. */
+    async recover(
+      id: string,
+      take: (message: FollowUpMessage) => false | (() => void),
+    ) {
+      const entry = entries.find((item) => item.id === id);
+      const outbox = session.outbox;
+      const unavailable = () =>
+        new Error("This queued message is no longer available to restore.");
+      if (
+        !entry?.message ||
+        !storage ||
+        !outbox ||
+        !navigator.locks ||
+        entry.sending ||
+        entry.deliveryId ||
+        publishing.has(id) ||
+        edits.has(id)
+      )
+        throw unavailable();
+      let locked = false;
+      let taken = false;
+      await storage.tryLock(id, async () => {
+        locked = true;
+        if (!entries.includes(entry) || publishing.has(id) || edits.has(id))
+          throw unavailable();
+        const saved = storage.load().find((row) => row.id === id);
+        if (!saved) {
+          restore();
+          emit();
+          throw unavailable();
+        }
+        await outbox.ready();
+        const receipt = await outbox.recovery(followUpRecovery(id).key);
+        if (!entries.includes(entry)) throw unavailable();
+        if (receipt) {
+          entry.deliveryId = receipt.event.id;
+          entry.sending = true;
+          entry.interrupted = false;
+          entries = [...entries];
+          emit();
+          throw new Error(
+            "This message is already being delivered. Check it in the conversation.",
+          );
+        }
+        if (!saved.sending) {
+          entry.interrupted = false;
+          entries = [...entries];
+          emit();
+          throw unavailable();
+        }
+        const undo = take(saved);
+        if (!undo) return;
+        try {
+          storage.remove(id);
+        } catch (error) {
+          undo();
+          throw error;
+        }
+        taken = true;
+      });
+      if (!locked)
+        throw new Error(
+          "This message may be sending in another window. Reload to see its delivery.",
+        );
+      if (!taken) return false;
+      requested.delete(id);
+      passing.delete(id);
+      entries = entries.filter((item) => item !== entry);
+      emit();
+      reconcileDelivery();
+      pump();
+      return true;
     },
     sendNow(id: string, beforePublish?: () => void) {
       const entry = entries.find((item) => item.id === id);

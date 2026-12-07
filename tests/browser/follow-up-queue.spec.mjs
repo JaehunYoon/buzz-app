@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test, expect } from "./fixture.mjs";
 import { openPage, selectSettingsSection, sendOnlyTo } from "./navigation.mjs";
 
@@ -692,4 +693,153 @@ test("shared receipt inspection cannot delete another window's journal entry", a
     }
   });
   expect(ids).toEqual(["first", "second"]);
+});
+
+// Real IndexedDB and page teardown: the queue marks its saved row as sending,
+// then the window closes before the Outbox write commits. Nothing reached the
+// Outbox or relay, so the saved row is the only copy of the text and upload.
+test("an interrupted Outbox write restores its text and upload to the composer", async ({
+  page,
+  context,
+  app,
+}, testInfo) => {
+  const pdf = Buffer.from("%PDF-1.4\n% interrupted follow-up\n%%EOF\n");
+  const hash = createHash("sha256").update(pdf).digest("hex");
+  await context.route(/\/api\/relay\/.*\/?upload(\?.*)?$/, (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        url: `/media/${hash}.pdf`,
+        type: "application/pdf",
+        size: pdf.length,
+        sha256: hash,
+      }),
+    }),
+  );
+  await context.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      const request = put.call(this, value, ...rest);
+      if (
+        window.holdOutboxWrite &&
+        this.transaction.db.name === "buzz-outbox-v2" &&
+        this.name === "events" &&
+        JSON.stringify(value).includes("Interrupted row")
+      ) {
+        window.heldOutboxWrite = true;
+        // Keep the transaction busy so the write never commits.
+        const spin = () => {
+          this.count().onsuccess = spin;
+        };
+        spin();
+      }
+      return request;
+    };
+  });
+  const { editor, first } = await startWorkingAgent(page, app);
+  const form = editor.locator("xpath=ancestor::form");
+  await form.getByLabel("Choose attachments").setInputFiles({
+    name: "probe.pdf",
+    mimeType: "application/pdf",
+    buffer: pdf,
+  });
+  await expect(form.locator("[data-uploading]")).toHaveCount(0);
+  await editor.press("End");
+  await page.keyboard.insertText("Interrupted row");
+  await editor.press("Enter");
+  const sent = () =>
+    app.report.publications.filter(
+      ({ event }) =>
+        event.kind === 9 && event.content.includes("Interrupted row"),
+    );
+  await expect(
+    page.getByRole("region", { name: "Queued follow-ups" }),
+  ).toContainText("Interrupted row");
+  await page.evaluate(() => {
+    window.holdOutboxWrite = true;
+  });
+  await page.evaluate((id) => window.localAgentFixture.finish(id, true), first);
+  await expect
+    .poll(() => page.evaluate(() => !!window.heldOutboxWrite))
+    .toBe(true);
+  const saved = (target = page) =>
+    target.evaluate(() =>
+      Object.keys(localStorage)
+        .filter((key) => key.includes("follow-up:"))
+        .map((key) => JSON.parse(localStorage.getItem(key) ?? "null")),
+    );
+  await expect
+    .poll(async () => (await saved()).map((row) => row?.sending))
+    .toEqual([true]);
+  await page.close({ runBeforeUnload: false });
+
+  const reopened = await context.newPage();
+  await reopened.goto(app.origin);
+  await openPage(reopened, "Messages");
+  const notice = reopened.getByRole("dialog", {
+    name: "Resume interrupted agent?",
+  });
+  if (await notice.isVisible())
+    await notice.getByRole("button", { name: "Don’t resume" }).click();
+  await reopened
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .locator(`[data-solo-destination-id="${chat}"]`)
+    .click();
+  const composer = reopened.getByRole("textbox", {
+    name: "Message your agents",
+    exact: true,
+  });
+  await expect(composer).toBeVisible();
+  const queue = reopened.getByRole("region", { name: "Queued follow-ups" });
+  const row = queue
+    .getByRole("listitem")
+    .filter({ hasText: "Interrupted row" });
+  await expect(row).toContainText("Sending was interrupted.");
+  const restore = row.getByRole("button", { name: "Restore to composer" });
+  await expect(restore).toBeEnabled();
+  await expect(
+    row.getByRole("button", { name: "Edit queued message" }),
+  ).toBeDisabled();
+  await reopened.screenshot({ path: testInfo.outputPath("interrupted.png") });
+
+  // A current draft is never replaced.
+  await composer.press("End");
+  await reopened.keyboard.insertText("Draft in progress");
+  await row.hover();
+  await restore.click();
+  await expect(
+    reopened.getByText(
+      "Send or clear your current draft first, then restore the queued message.",
+    ),
+  ).toBeVisible();
+  await expect(composer).toHaveText("Draft in progress");
+  await expect(row).toBeVisible();
+
+  await composer.press("ControlOrMeta+a");
+  await composer.press("Backspace");
+  await expect(composer).toHaveText("");
+  await row.hover();
+  await restore.click();
+  await expect(queue).toHaveCount(0);
+  await expect(composer).toHaveText("Interrupted row");
+  const restoredForm = composer.locator("xpath=ancestor::form");
+  await expect(restoredForm).toContainText("probe.pdf");
+  await expect.poll(async () => (await saved(reopened)).length).toBe(0);
+  expect(sent()).toHaveLength(0);
+  await reopened.screenshot({ path: testInfo.outputPath("restored.png") });
+
+  await composer.press("Enter");
+  await expect.poll(() => sent().length).toBe(1);
+  // The agent picks up the one restored send; nothing else follows it.
+  await expect
+    .poll(() =>
+      reopened.evaluate(() => window.localAgentFixture.pending().length),
+    )
+    .toBe(1);
+  expect(sent()).toHaveLength(1);
+  const imeta = sent()[0].event.tags.filter(([name]) => name === "imeta");
+  expect(imeta).toHaveLength(1);
+  expect(imeta[0]).toEqual(
+    expect.arrayContaining([`x ${hash}`, "filename probe.pdf"]),
+  );
 });
