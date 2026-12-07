@@ -273,6 +273,12 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     expect(dialog).not.toBeInTheDocument();
     expect(start).not.toHaveBeenCalled();
     await userEvent.click(headphones);
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Post chat and transcript to" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Thread in #Chat" }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenCalledWith({ ...context, transcription: "origin" });
     await userEvent.click(headphones);
@@ -407,6 +413,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     await userEvent.click(
       screen.getByRole("combobox", { name: "Post chat and transcript to" }),
     );
+    expect(await screen.findByRole("option", { name: "Codex" })).toBeVisible();
     await userEvent.click(
       await screen.findByRole("option", { name: "Temporary channel" }),
     );

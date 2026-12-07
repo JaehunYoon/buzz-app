@@ -11,9 +11,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ChannelLauncherProps } from "../../features/panels/service";
-import type {
-  HuddleDestination,
-  HuddlePostTarget,
+import {
+  huddleCreatesCard,
+  type HuddleDestination,
+  type HuddlePostTarget,
 } from "../../features/huddle/bridge";
 import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
@@ -278,6 +279,13 @@ export function HuddleLauncher(props: Props) {
     setConfirming(undefined);
     prompt?.close();
   };
+  const createsCard = huddleCreatesCard(parent?.channelType);
+  const channelName = parent?.name ?? context.channelName;
+  const conversationName = createsCard ? `#${channelName}` : channelName;
+  const originLabel =
+    context.root || createsCard
+      ? `Thread in ${conversationName}`
+      : conversationName;
   const confirmation = confirming === target && (
     <AlertDialog
       title="Start a huddle?"
@@ -330,7 +338,7 @@ export function HuddleLauncher(props: Props) {
             label: "",
             options: [
               { value: "room", label: "Temporary channel" },
-              { value: "origin", label: "Original conversation" },
+              { value: "origin", label: originLabel },
             ],
           },
         ]}
