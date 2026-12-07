@@ -7,7 +7,8 @@ import { isStableArray } from "../../shared/freeze-array";
 import { createRelaySession } from "./session";
 import type { LiveCallbacks } from "./live";
 import type { HeadPersistence } from "./persistence";
-import type { RelayEvent } from "./events";
+import { eventDto, type RelayEvent } from "./events";
+import { FRESH_FOR } from "./store";
 import {
   bounds,
   flush,
@@ -2940,5 +2941,60 @@ it("settles a metadata retry during quota cooldown without issuing another read"
   } finally {
     store.dispose();
     clock.mockRestore();
+  }
+});
+
+it("re-reads an unchanged head as it was and a changed one with its change", async () => {
+  let clock = 1_000_000;
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const store = createRelaySession(scripted.transport, {
+    prepared: true,
+    now: () => clock,
+  });
+  const queries = store.session.channels;
+  try {
+    queries.ensureList();
+    scripted
+      .next()
+      .respond([
+        roster(relay, "a", [viewer.pubkey]),
+        metadata(relay, "a", "A"),
+      ]);
+    await flush();
+    const first = message(alice, "a", "first", 10);
+    const second = message(alice, "a", "second", 20);
+    const edit = signed(alice, {
+      kind: 40003,
+      content: "second, edited",
+      created_at: 30,
+      tags: [
+        ["h", "a"],
+        ["e", second.id],
+      ],
+    });
+    // Each read returns new verified copies, as a relay transport does.
+    const readHead = async (...events: RelayEvent[]) => {
+      clock += FRESH_FOR;
+      queries.prepare?.("a");
+      const read = scripted.pending.find(
+        (entry) => entry.filters[0]?.["#h"]?.[0] === "a",
+      );
+      assert(read);
+      scripted.pending.splice(scripted.pending.indexOf(read), 1);
+      read.respond([
+        ...events.map((event) => eventDto(JSON.parse(JSON.stringify(event)))),
+        bounds(relay, "a", "head", { has_more: false, next_cursor: null }),
+      ]);
+      await flush();
+      return queries.list().channels.find((channel) => channel.id === "a")
+        ?.preview;
+    };
+    expect(await readHead(first, second)).toBe("second");
+    expect(await readHead(first, second)).toBe("second");
+    expect(await readHead(first, second, edit)).toBe("second, edited");
+    expect(await readHead(first, second, edit)).toBe("second, edited");
+    expect(await readHead(first)).toBe("first");
+  } finally {
+    store.dispose();
   }
 });

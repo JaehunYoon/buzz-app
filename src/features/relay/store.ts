@@ -33,7 +33,14 @@ import {
   compareChannelAge,
 } from "./channel-labels";
 import { foldMessages } from "./fold";
-import { eventDto, hasTag, newer, tag, type RelayEvent } from "./events";
+import {
+  eventDto,
+  hasEventProof,
+  hasTag,
+  newer,
+  tag,
+  type RelayEvent,
+} from "./events";
 import { USER_STATUS_KIND } from "./user-status-policy";
 import {
   LARGE_READ_DEADLINE_MS,
@@ -290,6 +297,13 @@ function retainAbout(events: readonly RelayEvent[], ids: ReadonlySet<string>) {
     for (const event of about.get(id) ?? []) kept.add(event.id);
   return events.filter((event) => kept.has(event.id));
 }
+/** Whether more than `limit` of `events` are row kinds. */
+function rowEventsOver(events: readonly RelayEvent[], limit: number) {
+  let count = 0;
+  for (const event of events)
+    if (channelRowKind(event.kind) && ++count > limit) return true;
+  return false;
+}
 /** Relay query order: time descending, then ID ascending at ties. */
 const newestFirst = (a: RelayEvent, b: RelayEvent) =>
   b.created_at - a.created_at || a.id.localeCompare(b.id);
@@ -370,11 +384,45 @@ export function createChannelStore(
     readonly ChannelMessage[],
     ReadonlyMap<string, string | undefined>
   >();
+  // What each fold read, so a fold of the same events returns its rows again.
+  const foldInputs = new WeakMap<
+    readonly ChannelMessage[],
+    Readonly<{
+      channelId: string;
+      author: string;
+      events: readonly import("./events").EventData[];
+    }>
+  >();
+  // A read returns new objects for the events it read before. The same id
+  // with a checked hash is the same signed content.
+  const sameEvent = (
+    a: import("./events").EventData | undefined,
+    b: import("./events").EventData,
+  ) => a === b || (a?.id === b.id && hasEventProof(a) && hasEventProof(b));
+  const sameEvents = (
+    a: readonly import("./events").EventData[],
+    b: readonly import("./events").EventData[],
+  ) =>
+    a.length === b.length &&
+    b.every((event, index) => sameEvent(a[index], event));
+  /** Fold a channel's events. `previous` rows, from an earlier fold, come
+   * back as they are when that fold read the same events in the same order
+   * and no owner answer it used has changed. */
   const foldChannelMessages = (
     channelId: string,
     author: string,
     events: readonly import("./events").EventData[],
-  ) => {
+    previous?: readonly ChannelMessage[],
+  ): readonly ChannelMessage[] => {
+    const input = previous && foldInputs.get(previous);
+    if (
+      previous &&
+      input?.channelId === channelId &&
+      input.author === author &&
+      sameEvents(input.events, events) &&
+      !ownersChanged(foldOwners.get(previous))
+    )
+      return previous;
     const started = performance.now();
     const owners = new Map<string, string | undefined>();
     const rows = foldMessages(channelId, author, events, {
@@ -386,6 +434,7 @@ export function createChannelStore(
       },
     });
     foldOwners.set(rows, owners);
+    foldInputs.set(rows, { channelId, author, events });
     clientMetrics.cpu("fold", performance.now() - started, events.length);
     return rows;
   };
@@ -396,6 +445,24 @@ export function createChannelStore(
     [...owners].some(
       ([pubkey, owner]) => directory.queries.owner?.(pubkey) !== owner,
     );
+  // What each tail preview fold depended on: its owner answers and which head
+  // events it included. Marks, not the events, so a tail does not keep an
+  // evicted head alive.
+  const previewFolds = new WeakMap<
+    object,
+    {
+      owners: ReadonlyMap<string, string | undefined> | undefined;
+      head: number | undefined;
+    }
+  >();
+  const headMarks = new WeakMap<readonly RelayEvent[], number>();
+  let headMark = 0;
+  const markHead = (events: readonly RelayEvent[] | undefined) => {
+    if (!events) return;
+    const mark = headMarks.get(events) ?? ++headMark;
+    headMarks.set(events, mark);
+    return mark;
+  };
   const {
     maxWindows = 3,
     unavailableReason,
@@ -466,7 +533,24 @@ export function createChannelStore(
   let confirmingMetadata = false,
     metadataOwed = false;
   const checkedMetadata = new Set<string>();
-  const heads = new ByteLru<Head>(maxHeads, maxHeadBytes);
+  // `byteSize` of a head, without serializing its retained events and rows
+  // again: each list is sized once per member.
+  const heads = new ByteLru<Head>(
+    maxHeads,
+    maxHeadBytes,
+    undefined,
+    (head) =>
+      byteSize({
+        ...head,
+        rows: [],
+        events: [],
+        ...(head.notices ? { notices: [] } : {}),
+      }) -
+      (head.notices ? 6 : 4) +
+      listByteSize(head.rows) +
+      listByteSize(head.events) +
+      (head.notices ? listByteSize(head.notices) : 0),
+  );
   const windows = new Map<string, WindowState>();
   const tails = new ByteLru<{
     events: readonly RelayEvent[];
@@ -1439,8 +1523,14 @@ export function createChannelStore(
       const retained = heads.peek(channelId);
       if (retained?.events === events) return retained;
       head = {
+        // A re-read of an unchanged head keeps its rows.
         rows: freezeArray(
-          foldChannelMessages(channelId, transport.relayAuthor, page.events),
+          foldChannelMessages(
+            channelId,
+            transport.relayAuthor,
+            page.events,
+            retained?.rows,
+          ),
         ),
         cursor: page.cursor,
         hasMore: page.hasMore,
@@ -1581,9 +1671,15 @@ export function createChannelStore(
         freezeArray(
           foldChannelMessages(state.channelId, transport.relayAuthor, events),
         );
-      const over = (events: readonly RelayEvent[], folded = fold(events)) =>
-        folded.length > maxHistoryRows ||
-        listByteSize(events) > maxHistoryBytes;
+      // A fold makes at most one row per row event, so a slide's trial
+      // windows fold only when their row events pass the row limit.
+      const over = (
+        events: readonly RelayEvent[],
+        folded?: readonly ChannelMessage[],
+      ) =>
+        listByteSize(events) > maxHistoryBytes ||
+        (rowEventsOver(events, maxHistoryRows) &&
+          (folded ?? fold(events)).length > maxHistoryRows);
       let rows = fold(retained);
       // An older page past the budget slides the window down to it.
       let ceiling: number | undefined;
@@ -4717,24 +4813,6 @@ export function createChannelStore(
   let previousLocal = new Map(
     (local?.snapshot() ?? []).map((item) => [item.event.id, item]),
   );
-  // What each tail preview this listener computed depended on: its fold's
-  // owner answers and which head events it included. Marks, not the events,
-  // so a tail does not keep an evicted head alive.
-  const previewFolds = new WeakMap<
-    object,
-    {
-      owners: ReadonlyMap<string, string | undefined> | undefined;
-      head: number | undefined;
-    }
-  >();
-  const headMarks = new WeakMap<readonly RelayEvent[], number>();
-  let headMark = 0;
-  const markHead = (events: readonly RelayEvent[] | undefined) => {
-    if (!events) return;
-    const mark = headMarks.get(events) ?? ++headMark;
-    headMarks.set(events, mark);
-    return mark;
-  };
   const unsubscribeStatuses = transport?.statuses?.subscribe(() => {
     profileSave ??= setTimeout(saveProfiles, 1000);
   });
@@ -4844,18 +4922,29 @@ export function createChannelStore(
       const retained = [...merged.values()]
         .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
         .slice(0, 256);
-      const preview = windows.has(channelId)
-        ? tails.peek(channelId)?.preview
-        : messagePreview(
-            foldChannelMessages(channelId, transport.relayAuthor, [
-              ...new Map(
-                [...(heads.peek(channelId)?.events ?? []), ...retained].map(
-                  (event) => [event.id, event],
-                ),
-              ).values(),
-            ]),
-          );
+      const previous = tails.peek(channelId);
+      const head = heads.peek(channelId)?.events;
+      const folded = previous && previewFolds.get(previous);
+      // Events seen before leave the preview as their last fold found it.
+      let inputs =
+        folded &&
+        folded.head === markHead(head) &&
+        !ownersChanged(folded.owners) &&
+        sameEvents(previous.events, retained)
+          ? folded
+          : undefined;
+      let preview = previous?.preview;
+      if (!windows.has(channelId) && !inputs) {
+        const rows = foldChannelMessages(channelId, transport.relayAuthor, [
+          ...new Map(
+            [...(head ?? []), ...retained].map((event) => [event.id, event]),
+          ).values(),
+        ]);
+        preview = messagePreview(rows);
+        inputs = { owners: foldOwners.get(rows), head: markHead(head) };
+      }
       const tail = { events: retained, preview };
+      if (inputs) previewFolds.set(tail, inputs);
       tails.set(channelId, tail, tailBytes(tail));
     }
     for (const state of windows.values()) {
