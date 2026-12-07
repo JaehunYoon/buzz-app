@@ -102,6 +102,19 @@ const path = {
   type: "string",
   description: "A local file whose text to post or save.",
 } as const;
+// Shared by every tool that saves a whole text.
+const edits = {
+  type: "array",
+  minItems: 1,
+  description:
+    "Changes to the saved text, in place of resending it all, applied in order. Each find must match the text exactly once, or every time with all; replace may be empty. Fails with nothing saved if any find does not match.",
+  items: {
+    type: "object",
+    properties: { find: str, replace: str, all: { type: "boolean" } },
+    required: ["find", "replace"],
+    additionalProperties: false,
+  },
+} as const;
 const files = {
   type: "array",
   items: str,
@@ -279,7 +292,12 @@ export const TOOLS: readonly Tool[] = [
     { channel: str, thread: str, text: str },
     ["channel", "text"],
   ),
-  tool("edit", "Edit your message.", { id: str, text: str }, ["id", "text"]),
+  tool(
+    "edit",
+    "Edit your message: text replaces it, or edits change part of it.",
+    { id: str, text: str, edits },
+    ["id"],
+  ),
   tool(
     "delete",
     "Delete one of your own messages: only the message with this id, never another author's.",
@@ -493,8 +511,8 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "mem_set",
-    "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates. A write replaces the whole entry: write the full new text once, never placeholder text over an existing slug.",
-    { slug: str, text: str, path, expected: str },
+    "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates. text replaces the whole entry: write the full new text once, never placeholder text over an existing slug. To change part of an entry, pass edits instead, with no expected.",
+    { slug: str, text: str, path, expected: str, edits },
     ["slug"],
   ),
   tool(
@@ -516,8 +534,8 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "notes_set",
-    "Publish your note under name, replacing your earlier one. title is needed the first time; title, summary and tags carry over when left out.",
-    { name: str, title: str, summary: str, tags: strs, text: str, path },
+    "Publish your note under name, replacing your earlier one. title is needed the first time; title, summary and tags carry over when left out. edits change part of your current text instead of replacing it.",
+    { name: str, title: str, summary: str, tags: strs, text: str, path, edits },
     ["name"],
   ),
   tool("notes_rm", "Delete your note.", { name: str }, ["name"]),
@@ -526,12 +544,13 @@ export const TOOLS: readonly Tool[] = [
   }),
   tool(
     "canvas_set",
-    `Write a channel's canvas (at most ${LIVE_CANVAS_BYTES / 1024} KiB). To replace one, pass the version from your latest canvas_get or canvas_set of it as expected; without expected it only creates.`,
+    `Write a channel's canvas (at most ${LIVE_CANVAS_BYTES / 1024} KiB). To replace one, pass the version from your latest canvas_get or canvas_set of it as expected; without expected it only creates. To change part of it, pass edits instead, with no expected.`,
     {
       channel: str,
       content: str,
       path,
       expected: str,
+      edits,
     },
   ),
   tool(
@@ -871,18 +890,23 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const target = await tools.event(id);
     const channel = tag(target, "h");
     if (!channel) throw new Error(`${id} is not a channel message.`);
-    const content = required(args, "text");
-    await checkCodeBlocks(content);
+    const edits = textEdits(args, "text");
+    if (!edits) await checkCodeBlocks(required(args, "text"));
     if (!tools.client.effectiveEdit)
       throw new Error("This host cannot obtain effective edit state.");
     const effective = await tools.client.effectiveEdit(id, channel);
+    // The relay keeps the newest edit without a version check, so there is
+    // no conflict to retry on: edits apply to the text the relay serves now.
+    const changed = edits && applyEdits(effective.content, edits, false);
+    const content = changed ? changed.text : required(args, "text");
+    if (changed) await checkCodeBlocks(content);
     const after = (effective.created_at + 1) * 1000;
     if (after - Date.now() > 5000)
       throw new Error(
         "The message was just changed; try again when the clock catches up.",
       );
     await waitUntil(after);
-    await tools.client.publish({
+    const saved = await tools.client.publish({
       kind: 40003,
       content,
       // An edit replaces attachments too, including an explicitly empty set.
@@ -893,7 +917,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         ...(await tools.emoji(content)),
       ],
     });
-    return "edited";
+    return changed
+      ? [`edited; version ${saved.id}`, ...changed.excerpts].join("\n")
+      : "edited";
   },
 
   async delete(tools, args) {
@@ -1600,70 +1626,40 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
 
   async mem_set(tools, args) {
     const key = memorySlug(required(args, "slug"));
+    const edits = textEdits(args, "text");
+    if (edits) {
+      if (text(args.expected))
+        throw new Error(
+          "edits apply to the latest saved text; leave out expected.",
+        );
+      return patch(async (retried) => {
+        const { entries, partial } = await tools.client.memories(key, true);
+        const current = entries.find((entry) => entry.slug === key);
+        if (!current)
+          throw new Error(
+            partial
+              ? `Memory ${key} could not be read; try again.`
+              : `No memory ${key} to edit; write it whole with text to create it.`,
+          );
+        const changed = applyEdits(current.body, edits, retried);
+        return [
+          await saveMemory(
+            tools,
+            key,
+            changed.text,
+            await memoryVersion(current.body),
+          ),
+          ...changed.excerpts,
+        ].join("\n");
+      });
+    }
     const body = (await tools.body(args, true)) as string;
-    const expected = text(args.expected);
     // A copied mem_get reply would save its header into the entry.
     if (/^version: [0-9a-f]{16}\n/.test(body))
       throw new Error(
         "Leave out the version line from mem_get; pass the version as expected.",
       );
-    // A write must be dated after the entry it replaces, so it waits for a
-    // read that finds the entry or confirms there is none.
-    const { entries, deleted, partial } = await tools.client.memories(
-      key,
-      true,
-    );
-    const current = entries.find((entry) => entry.slug === key);
-    if (!current && partial)
-      throw new Error(`Memory ${key} could not be read; try again.`);
-    // Another session of this agent may have written it since this one read
-    // it (a session's `core` is a copy from when it started): replacing
-    // needs the version it was shown, so nothing it never saw is lost.
-    if (!current && expected)
-      throw new Error(
-        `No memory ${key} to replace; leave out expected to create it.`,
-      );
-    if (current && !expected)
-      throw new Error(
-        `${key} exists. Read it with mem_get, keep what still holds, and pass its version as expected.`,
-      );
-    if (current && expected !== (await memoryVersion(current.body)))
-      throw new Error(
-        `${key} changed since version ${expected}. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
-      );
-    // Recreating a deleted entry follows its tombstone.
-    const tombstone = deleted?.find((entry) => entry.slug === key);
-    await tools.client.remember(
-      key,
-      body,
-      current?.createdAt ?? tombstone?.createdAt ?? 0,
-    );
-    // The relay keeps the newest write without checking the version, so only
-    // a read shows whether another session's write replaced this one. The
-    // read is from the writer, so any head other than this text, even one
-    // that restores the text this write replaced, is newer. A read that fails
-    // cannot tell.
-    const readBack = await tools.client
-      .memories(key, true)
-      .catch(() => undefined);
-    const now = readBack?.entries.find((entry) => entry.slug === key);
-    if (now && now.body !== body)
-      throw new Error(
-        `conflict: ${key} was saved, but another session's write replaced it. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
-      );
-    const removed = readBack?.deleted?.find((entry) => entry.slug === key);
-    if (removed && removed.createdAt !== tombstone?.createdAt)
-      throw new Error(
-        `conflict: ${key} was saved, but another session deleted it. Check with mem_get whether it should exist before you write it again.`,
-      );
-    const saved = `saved; version ${await memoryVersion(body)}`;
-    if (key !== "core") return saved;
-    const size = new TextEncoder().encode(body).length;
-    const amount =
-      size < 1000 ? `${size} bytes` : `${(size / 1000).toFixed(1)} KB`;
-    return size > CORE_TARGET_BYTES
-      ? `${saved}; core is ${amount}, over the ~10 KB target. Move detail you do not need every turn to a mem/ slug.`
-      : `${saved}; core is ${amount}.`;
+    return saveMemory(tools, key, body, text(args.expected));
   },
 
   async mem_rm(tools, args) {
@@ -1756,76 +1752,24 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   },
 
   async notes_set(tools, args) {
-    const { client } = tools;
-    const name = noteSlug(args.name);
-    const body = (await tools.body(args, true)) as string;
-    if (!body.trim()) throw new Error("A note needs text.");
-    await checkCodeBlocks(body);
-    const given = (key: string) => {
-      const value = args[key];
-      if (value !== undefined && typeof value !== "string")
-        throw new Error(`${key} must be text.`);
-      return value;
-    };
-    const title = given("title");
-    const summary = given("summary");
-    if (
-      args.tags !== undefined &&
-      (!Array.isArray(args.tags) ||
-        !args.tags.every((item) => typeof item === "string" && item.trim()))
-    )
-      throw new Error("tags must be a list of words.");
-    // Read from the writer, so a lagging replica cannot hide the version
-    // this write replaces or the one it saved.
-    const own = {
-      kinds: [NOTE],
-      authors: [client.pubkey],
-      "#d": [name],
-      limit: 1,
-      consistency: "strong",
-    };
-    const [prior] = latestNotes(await client.query([own]));
-    if (title === undefined && !prior)
-      throw new Error("title is required for a new note.");
-    const kept = (key: string) =>
-      prior?.tags.filter((t) => t[0] === key && t[1]).map((t) => t[1]) ?? [];
-    const topics =
-      args.tags === undefined
-        ? kept("t")
-        : (args.tags as string[]).map((t) => t.trim());
-    const about = summary ?? (prior && tag(prior, "summary"));
-    // The newest version wins, so a write must be dated after the one it
-    // replaces.
-    const after = prior ? (prior.created_at + 1) * 1000 : 0;
-    if (after - Date.now() > 5000)
-      throw new Error("The note was just changed; try again.");
-    await waitUntil(after);
-    const saved = await client.publish({
-      kind: NOTE,
-      content: body,
-      tags: [
-        ["d", name],
-        ["title", title ?? tag(prior as BuzzEvent, "title") ?? ""],
-        ...(about === undefined ? [] : [["summary", about]]),
-        ...topics.map((topic) => ["t", topic as string]),
-        [
-          "published_at",
-          kept("published_at")[0] ?? String(Math.floor(Date.now() / 1000)),
-        ],
-      ],
+    const edits = textEdits(args, "text");
+    if (!edits) {
+      const body = (await tools.body(args, true)) as string;
+      return saveNote(tools, args, () => body);
+    }
+    return patch(async (retried) => {
+      let excerpts: string[] = [];
+      const saved = await saveNote(tools, args, (prior) => {
+        if (!prior)
+          throw new Error(
+            `You have no note ${noteSlug(args.name)} to edit; write it whole with text to create it.`,
+          );
+        const changed = applyEdits(prior.content, edits, retried);
+        excerpts = changed.excerpts;
+        return changed.text;
+      });
+      return [saved, ...excerpts].join("\n");
     });
-    // The community accepts a write that loses to another version of the
-    // same second, so only a read shows whether this one is the note now.
-    const [current] = latestNotes(await client.query([own]));
-    if (!current)
-      throw new Error(
-        `conflict: note ${name} was not found after this write. Read it with notes_get, then write again.`,
-      );
-    if (current.id !== saved.id)
-      throw new Error(
-        `conflict: note ${name} now holds another version (${current.id}, ${time(current.created_at)}), not this text. Read it with notes_get, then write again.`,
-      );
-    return `saved ${NOTE}:${client.pubkey}:${name}`;
   },
 
   async notes_rm(tools, args) {
@@ -1863,71 +1807,34 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   },
 
   async canvas_set(tools, args) {
-    const { client, context } = tools;
-    const channel = text(args.channel) ?? context.channel;
+    const channel = text(args.channel) ?? tools.context.channel;
     if (!channel) throw new Error("channel is required here.");
+    const edits = textEdits(args, "content");
+    if (edits) {
+      if (text(args.expected))
+        throw new Error(
+          "edits apply to the latest saved canvas; leave out expected.",
+        );
+      return patch(async (retried) => {
+        const head = await canvas(tools, channel);
+        if (!head)
+          throw new Error(
+            `No canvas in ${channel} to edit; write it whole with content to create it.`,
+          );
+        const changed = applyEdits(head.content, edits, retried);
+        return [
+          await saveCanvas(tools, channel, changed.text, head.id),
+          ...changed.excerpts,
+        ].join("\n");
+      });
+    }
     const content = (await tools.body(args, true, "content")) as string;
-    await checkCodeBlocks(content);
-    const expected = text(args.expected);
     // A copied canvas_get reply would save its header into the canvas.
     if (/^version: [0-9a-f]{64}\n/.test(content))
       throw new Error(
         "Leave out the version line from canvas_get; pass the version as expected.",
       );
-    if (new TextEncoder().encode(content).length > LIVE_CANVAS_BYTES)
-      throw new Error(
-        `The canvas is over its limit of ${LIVE_CANVAS_BYTES} bytes.`,
-      );
-    const head = await canvas(tools, channel);
-    // Others may have saved since this session read the canvas: replacing
-    // needs the version it was shown, so nothing it never saw is lost.
-    const changed = () =>
-      new Error(
-        head
-          ? `The canvas changed since version ${head.id}. Read it again with canvas_get, merge your change into it, and pass the new version as expected.`
-          : "Another canvas was just saved. Read it with canvas_get, merge your change into it, and pass its version as expected.",
-      );
-    if (!head && expected)
-      throw new Error(
-        `No canvas in ${channel} to replace; leave out expected to create it.`,
-      );
-    if (head && !expected)
-      throw new Error(
-        "The channel has a canvas. Read it with canvas_get, keep what still holds, and pass its version as expected.",
-      );
-    if (head && expected !== head.id)
-      throw new Error(
-        `The canvas changed since version ${expected}. Read it again with canvas_get, merge your change into it, and pass the new version as expected.`,
-      );
-    // The newest canvas wins, so a write must be dated after the current one.
-    const after = head ? (head.created_at + 1) * 1000 : 0;
-    if (after - Date.now() > 5000)
-      throw new Error("The canvas was just changed; try again.");
-    await waitUntil(after);
-    // The relay refuses it if the canvas moved past the head read above.
-    const saved = await client
-      .publish({
-        kind: 40100,
-        content,
-        tags: [
-          ["h", channel],
-          ["expected-revision", head?.id ?? "none"],
-        ],
-      })
-      .catch((error: unknown) => {
-        throw reason(error).includes("conflict:") ? changed() : error;
-      });
-    const selected = await canvas(tools, channel).catch((error: unknown) => {
-      throw new Error(
-        `saved as version ${saved.id}, but the canvas could not be read back to confirm it is current: ${reason(error)}. Read canvas_get before you write again.`,
-      );
-    });
-    if (selected?.id === saved.id) return `saved; version ${saved.id}`;
-    if (selected && builtOn(selected, saved.id))
-      return `saved as version ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_get before you write again.`;
-    throw new Error(
-      `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
-    );
+    return saveCanvas(tools, channel, content, text(args.expected));
   },
 
   async canvas_history(tools, args) {
@@ -3834,6 +3741,312 @@ async function canvas(tools: Tools, channel: string) {
   ]);
   if (!head && !(await tools.metadata(channel))) throw unseen(channel);
   return head;
+}
+
+/** Saves `body` as memory `key` over the version `expected`, as mem_set
+ * does. */
+async function saveMemory(
+  tools: Tools,
+  key: string,
+  body: string,
+  expected: string | undefined,
+) {
+  // A write must be dated after the entry it replaces, so it waits for a
+  // read that finds the entry or confirms there is none.
+  const { entries, deleted, partial } = await tools.client.memories(key, true);
+  const current = entries.find((entry) => entry.slug === key);
+  if (!current && partial)
+    throw new Error(`Memory ${key} could not be read; try again.`);
+  // Another session of this agent may have written it since this one read
+  // it (a session's `core` is a copy from when it started): replacing
+  // needs the version it was shown, so nothing it never saw is lost.
+  if (!current && expected)
+    throw new Error(
+      `No memory ${key} to replace; leave out expected to create it.`,
+    );
+  if (current && !expected)
+    throw new Error(
+      `${key} exists. Read it with mem_get, keep what still holds, and pass its version as expected.`,
+    );
+  if (current && expected !== (await memoryVersion(current.body)))
+    throw new TextChanged(
+      `${key} changed since version ${expected}. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
+    );
+  // Recreating a deleted entry follows its tombstone.
+  const tombstone = deleted?.find((entry) => entry.slug === key);
+  await tools.client.remember(
+    key,
+    body,
+    current?.createdAt ?? tombstone?.createdAt ?? 0,
+  );
+  // The relay keeps the newest write without checking the version, so only
+  // a read shows whether another session's write replaced this one. The
+  // read is from the writer, so any head other than this text, even one
+  // that restores the text this write replaced, is newer. A read that fails
+  // cannot tell.
+  const readBack = await tools.client
+    .memories(key, true)
+    .catch(() => undefined);
+  const now = readBack?.entries.find((entry) => entry.slug === key);
+  if (now && now.body !== body)
+    throw new TextChanged(
+      `conflict: ${key} was saved, but another session's write replaced it. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
+    );
+  const removed = readBack?.deleted?.find((entry) => entry.slug === key);
+  if (removed && removed.createdAt !== tombstone?.createdAt)
+    throw new Error(
+      `conflict: ${key} was saved, but another session deleted it. Check with mem_get whether it should exist before you write it again.`,
+    );
+  const saved = `saved; version ${await memoryVersion(body)}`;
+  if (key !== "core") return saved;
+  const size = new TextEncoder().encode(body).length;
+  const amount =
+    size < 1000 ? `${size} bytes` : `${(size / 1000).toFixed(1)} KB`;
+  return size > CORE_TARGET_BYTES
+    ? `${saved}; core is ${amount}, over the ~10 KB target. Move detail you do not need every turn to a mem/ slug.`
+    : `${saved}; core is ${amount}.`;
+}
+
+/** Saves `content` as the canvas of `channel` over the version `expected`,
+ * as canvas_set does. */
+async function saveCanvas(
+  tools: Tools,
+  channel: string,
+  content: string,
+  expected: string | undefined,
+) {
+  const { client } = tools;
+  await checkCodeBlocks(content);
+  if (new TextEncoder().encode(content).length > LIVE_CANVAS_BYTES)
+    throw new Error(
+      `The canvas is over its limit of ${LIVE_CANVAS_BYTES} bytes.`,
+    );
+  const head = await canvas(tools, channel);
+  // Others may have saved since this session read the canvas: replacing
+  // needs the version it was shown, so nothing it never saw is lost.
+  const changed = () =>
+    new TextChanged(
+      head
+        ? `The canvas changed since version ${head.id}. Read it again with canvas_get, merge your change into it, and pass the new version as expected.`
+        : "Another canvas was just saved. Read it with canvas_get, merge your change into it, and pass its version as expected.",
+    );
+  if (!head && expected)
+    throw new Error(
+      `No canvas in ${channel} to replace; leave out expected to create it.`,
+    );
+  if (head && !expected)
+    throw new Error(
+      "The channel has a canvas. Read it with canvas_get, keep what still holds, and pass its version as expected.",
+    );
+  if (head && expected !== head.id)
+    throw new TextChanged(
+      `The canvas changed since version ${expected}. Read it again with canvas_get, merge your change into it, and pass the new version as expected.`,
+    );
+  // The newest canvas wins, so a write must be dated after the current one.
+  const after = head ? (head.created_at + 1) * 1000 : 0;
+  if (after - Date.now() > 5000)
+    throw new Error("The canvas was just changed; try again.");
+  await waitUntil(after);
+  // The relay refuses it if the canvas moved past the head read above.
+  const saved = await client
+    .publish({
+      kind: 40100,
+      content,
+      tags: [
+        ["h", channel],
+        ["expected-revision", head?.id ?? "none"],
+      ],
+    })
+    .catch((error: unknown) => {
+      throw reason(error).includes("conflict:") ? changed() : error;
+    });
+  const selected = await canvas(tools, channel).catch((error: unknown) => {
+    throw new Error(
+      `saved as version ${saved.id}, but the canvas could not be read back to confirm it is current: ${reason(error)}. Read canvas_get before you write again.`,
+    );
+  });
+  if (selected?.id === saved.id) return `saved; version ${saved.id}`;
+  if (selected && builtOn(selected, saved.id))
+    return `saved as version ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_get before you write again.`;
+  throw new TextChanged(
+    `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
+  );
+}
+
+/** Publishes note `args.name` with the text `compose` makes from your
+ * current version of it, as notes_set does. */
+async function saveNote(
+  tools: Tools,
+  args: Args,
+  compose: (prior: BuzzEvent | undefined) => string,
+) {
+  const { client } = tools;
+  const name = noteSlug(args.name);
+  const given = (key: string) => {
+    const value = args[key];
+    if (value !== undefined && typeof value !== "string")
+      throw new Error(`${key} must be text.`);
+    return value;
+  };
+  const title = given("title");
+  const summary = given("summary");
+  if (
+    args.tags !== undefined &&
+    (!Array.isArray(args.tags) ||
+      !args.tags.every((item) => typeof item === "string" && item.trim()))
+  )
+    throw new Error("tags must be a list of words.");
+  // Read from the writer, so a lagging replica cannot hide the version
+  // this write replaces or the one it saved.
+  const own = {
+    kinds: [NOTE],
+    authors: [client.pubkey],
+    "#d": [name],
+    limit: 1,
+    consistency: "strong",
+  };
+  const [prior] = latestNotes(await client.query([own]));
+  const body = compose(prior);
+  if (!body.trim()) throw new Error("A note needs text.");
+  await checkCodeBlocks(body);
+  if (title === undefined && !prior)
+    throw new Error("title is required for a new note.");
+  const kept = (key: string) =>
+    prior?.tags.filter((t) => t[0] === key && t[1]).map((t) => t[1]) ?? [];
+  const topics =
+    args.tags === undefined
+      ? kept("t")
+      : (args.tags as string[]).map((t) => t.trim());
+  const about = summary ?? (prior && tag(prior, "summary"));
+  // The newest version wins, so a write must be dated after the one it
+  // replaces.
+  const after = prior ? (prior.created_at + 1) * 1000 : 0;
+  if (after - Date.now() > 5000)
+    throw new Error("The note was just changed; try again.");
+  await waitUntil(after);
+  const saved = await client.publish({
+    kind: NOTE,
+    content: body,
+    tags: [
+      ["d", name],
+      ["title", title ?? tag(prior as BuzzEvent, "title") ?? ""],
+      ...(about === undefined ? [] : [["summary", about]]),
+      ...topics.map((topic) => ["t", topic as string]),
+      [
+        "published_at",
+        kept("published_at")[0] ?? String(Math.floor(Date.now() / 1000)),
+      ],
+    ],
+  });
+  // The community accepts a write that loses to another version of the
+  // same second, so only a read shows whether this one is the note now.
+  const [current] = latestNotes(await client.query([own]));
+  if (!current)
+    throw new TextChanged(
+      `conflict: note ${name} was not found after this write. Read it with notes_get, then write again.`,
+    );
+  if (current.id !== saved.id)
+    throw new TextChanged(
+      `conflict: note ${name} now holds another version (${current.id}, ${time(current.created_at)}), not this text. Read it with notes_get, then write again.`,
+    );
+  return `saved ${NOTE}:${client.pubkey}:${name}`;
+}
+
+/** A save that lost to another, so edits can apply again to the new text. */
+class TextChanged extends Error {}
+
+type TextEdit = { find: string; replace: string; all: boolean };
+
+/** The edits a call gives, checked; undefined when it gives the whole text
+ * in `field` or path instead. */
+function textEdits(args: Args, field: string): TextEdit[] | undefined {
+  if (args.edits === undefined) return undefined;
+  for (const key of [field, "path"])
+    if (args[key] !== undefined && !isBlank(args[key]))
+      throw new Error(`Pass edits or ${key}, not both.`);
+  if (!Array.isArray(args.edits) || !args.edits.length)
+    throw new Error("edits must be a list of at least one edit.");
+  return args.edits.map((item: unknown, index) => {
+    const edit = (item ?? {}) as Record<string, unknown>;
+    if (typeof edit.find !== "string" || !edit.find)
+      throw new Error(`edit ${index + 1} needs find.`);
+    if (typeof edit.replace !== "string")
+      throw new Error(`edit ${index + 1} needs replace; it may be empty.`);
+    if (edit.all !== undefined && typeof edit.all !== "boolean")
+      throw new Error(`edit ${index + 1}: all must be true or false.`);
+    return { find: edit.find, replace: edit.replace, all: edit.all === true };
+  });
+}
+
+const EXCERPT = 40;
+const lineAt = (text: string, at: number) =>
+  text.slice(0, at).split("\n").length;
+const around = (text: string, from: number, to: number) =>
+  JSON.stringify(
+    `${from > EXCERPT ? "…" : ""}${text.slice(Math.max(0, from - EXCERPT), to + EXCERPT)}${to + EXCERPT < text.length ? "…" : ""}`,
+  );
+
+/** `current` with `edits` applied in order, and an excerpt around each
+ * change. `retried` says the text changed under the call since its first
+ * try. */
+function applyEdits(
+  current: string,
+  edits: readonly TextEdit[],
+  retried: boolean,
+) {
+  let text = current;
+  const excerpts: string[] = [];
+  edits.forEach(({ find, replace, all }, index) => {
+    const name = `edit ${index + 1}`;
+    const at: number[] = [];
+    for (
+      let i = text.indexOf(find);
+      i >= 0;
+      i = text.indexOf(find, i + find.length)
+    )
+      at.push(i);
+    if (!at.length)
+      throw new Error(
+        `${name}: find does not appear in the ${index ? `text after edit${index > 1 ? `s 1-${index}` : " 1"}` : "saved text"}.${retried ? " The text changed under you while this call saved it." : ""} Nothing was saved.`,
+      );
+    if (at.length > 1 && !all)
+      throw new Error(
+        `${name}: find matches ${at.length} times: ${at
+          .slice(0, 5)
+          .map(
+            (i) =>
+              `line ${lineAt(text, i)} ${around(text, i, i + find.length)}`,
+          )
+          .join(
+            "; ",
+          )}${at.length > 5 ? "; …" : ""}. Include more of the text around it, or set all. Nothing was saved.`,
+      );
+    const first = at[0] as number;
+    text = text.split(find).join(replace);
+    excerpts.push(
+      `${name}${at.length > 1 ? ` (${at.length} matches; the first)` : ""}, line ${lineAt(text, first)}: ${around(text, first, first + replace.length)}`,
+    );
+  });
+  return { text, excerpts };
+}
+
+const TEXT_TRIES = 4;
+
+/** Runs a save of edits again, against the text another save left, when
+ * it loses to that save; each try checks every find again. */
+async function patch(save: (retried: boolean) => Promise<string>) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await save(attempt > 0);
+    } catch (error) {
+      if (!(error instanceof TextChanged) || attempt + 1 >= TEXT_TRIES)
+        throw error instanceof TextChanged
+          ? new Error(
+              `Other saves kept changing the text, so your edits were not saved after ${TEXT_TRIES} tries. Try again.`,
+            )
+          : error;
+    }
+  }
 }
 
 /** Makes lifecycle change `action` to the `channel` argument. The relay can

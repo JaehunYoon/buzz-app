@@ -2076,6 +2076,158 @@ it("replaces memory only at the version it was shown, newer than the entry it re
   );
 });
 
+it("changes part of a memory with edits, reapplying them over a racing save", async () => {
+  const { client } = fake();
+  let saved = { body: "alpha\nbeta\nbeta\ngamma", createdAt: 50 };
+  client.memories = vi.fn(async () => ({
+    entries: [{ slug: "mem/notes", ...saved }],
+    partial: false,
+  }));
+  // Another session's save lands just after this one's first write.
+  let racing = true;
+  client.remember = vi.fn(async (_slug: string, body: string) => {
+    saved = racing
+      ? { body: "alpha\nbeta\nbeta\ngamma\ndelta", createdAt: 52 }
+      : { body, createdAt: 53 };
+    racing = false;
+  });
+  const edits = [
+    { find: "alpha", replace: "ALPHA" },
+    { find: "beta", replace: "B", all: true },
+  ];
+  const result = String(
+    await callTool(client, {}, "mem_set", { slug: "notes", edits }),
+  );
+  expect(saved.body).toBe("ALPHA\nB\nB\ngamma\ndelta");
+  expect(result.split("\n")).toEqual([
+    `saved; version ${await memoryVersion(saved.body)}`,
+    'edit 1, line 1: "ALPHA\\nbeta\\nbeta\\ngamma\\ndelta"',
+    'edit 2 (2 matches; the first), line 2: "ALPHA\\nB\\nB\\ngamma\\ndelta"',
+  ]);
+  vi.mocked(client.remember).mockClear();
+  // A find that matches more than once says where, and nothing is saved.
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      edits: [{ find: "B", replace: "b" }],
+    }),
+  ).rejects.toThrow(
+    'edit 1: find matches 2 times: line 2 "ALPHA\\nB\\nB\\ngamma\\ndelta"; line 3 "ALPHA\\nB\\nB\\ngamma\\ndelta". Include more of the text around it, or set all. Nothing was saved.',
+  );
+  // Only the saved text matches, never the version line mem_get shows.
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      edits: [{ find: "version: ", replace: "" }],
+    }),
+  ).rejects.toThrow("edit 1: find does not appear in the saved text.");
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      text: "whole",
+      edits,
+    }),
+  ).rejects.toThrow("Pass edits or text, not both.");
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      edits,
+      expected: await memoryVersion(saved.body),
+    }),
+  ).rejects.toThrow(
+    "edits apply to the latest saved text; leave out expected.",
+  );
+  // Edits never create an entry.
+  vi.mocked(client.memories).mockResolvedValue({ entries: [], partial: false });
+  await expect(
+    callTool(client, {}, "mem_set", { slug: "none", edits }),
+  ).rejects.toThrow(
+    "No memory mem/none to edit; write it whole with text to create it.",
+  );
+  expect(client.remember).not.toHaveBeenCalled();
+});
+
+it("says the canvas changed under the call when a racing save removed what edits find", async () => {
+  const canvases = [
+    event({ kind: 40100, id: nested, content: "# Plan\n- one" }),
+  ];
+  const { client, published } = fake(canvases, { keep: true });
+  const edits = [{ find: "one", replace: "two" }];
+  await expect(
+    callTool(client, { channel: "chan" }, "canvas_set", { edits }),
+  ).resolves.toBe(
+    `saved; version ${"1".padStart(64, "e")}\nedit 1, line 2: "# Plan\\n- two"`,
+  );
+  expect(published.map((p) => p.content)).toEqual(["# Plan\n- two"]);
+  const publish = client.publish;
+  client.publish = vi.fn(async (template) => {
+    if (template.content !== "# Plan\n- three") return publish(template);
+    canvases.push(
+      event({
+        kind: 40100,
+        id: "c".repeat(64),
+        created_at: Math.floor(Date.now() / 1000) + 1,
+        content: "# Plan\n- four",
+      }),
+    );
+    throw new Error("relay rejected: conflict: canvas changed");
+  });
+  await expect(
+    callTool(client, { channel: "chan" }, "canvas_set", {
+      edits: [{ find: "two", replace: "three" }],
+    }),
+  ).rejects.toThrow(
+    "edit 1: find does not appear in the saved text. The text changed under you while this call saved it. Nothing was saved.",
+  );
+  // Edits never create a canvas.
+  const { client: empty } = fake([
+    event({ kind: 39000, tags: [["d", "chan"]] }),
+  ]);
+  await expect(
+    callTool(empty, { channel: "chan" }, "canvas_set", { edits }),
+  ).rejects.toThrow(
+    "No canvas in chan to edit; write it whole with content to create it.",
+  );
+});
+
+it("changes part of a message or note with edits", async () => {
+  const mine = "3".repeat(64);
+  const { client, published } = fake(
+    [
+      ...community,
+      event({ id: mine, pubkey: me, content: "Hi, he said." }),
+      note(me, "plan", 100, [], "Run step one."),
+    ],
+    { keep: true },
+  );
+  await expect(
+    callTool(client, { channel: "chan" }, "edit", {
+      id: mine,
+      edits: [{ find: "he", replace: "they" }],
+    }),
+  ).resolves.toBe(
+    `edited; version ${"1".padStart(64, "e")}\nedit 1, line 1: "Hi, they said."`,
+  );
+  await expect(
+    callTool(client, {}, "notes_set", {
+      name: "plan",
+      edits: [{ find: " one", replace: " two" }],
+    }),
+  ).resolves.toBe(`saved 30023:${me}:plan\nedit 1, line 1: "Run step two."`);
+  expect(published.map((p) => [p.content, p.tags[1]])).toEqual([
+    ["Hi, they said.", ["e", mine]],
+    ["Run step two.", ["title", "plan title"]],
+  ]);
+  await expect(
+    callTool(client, {}, "notes_set", {
+      name: "other",
+      edits: [{ find: "x", replace: "y" }],
+    }),
+  ).rejects.toThrow(
+    "You have no note other to edit; write it whole with text to create it.",
+  );
+});
+
 it("deletes memory only at the version it was shown, and never core", async () => {
   const { client } = fake();
   await expect(
