@@ -60,12 +60,15 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
     if (!id || entry?.interrupted) return;
     recovered.current = undefined;
     if (!entry || document.activeElement !== document.body) return;
-    section.current
-      ?.querySelector<HTMLButtonElement>(
-        `li[data-queue-entry="${CSS.escape(id)}"] button[data-queue-action="edit"]:not(:disabled)`,
-      )
-      ?.focus();
-  }, [entries]);
+    // Edit first; Send when Edit is unavailable; else the composer.
+    const action = (name: string) =>
+      section.current?.querySelector<HTMLButtonElement>(
+        `li[data-queue-entry="${CSS.escape(id)}"] button[data-queue-action="${name}"]:not(:disabled)`,
+      );
+    const next = action("edit") ?? action("send");
+    if (next) next.focus();
+    else focusComposer();
+  }, [entries, focusComposer]);
   useLayoutEffect(() => {
     if (
       !focused.current ||
