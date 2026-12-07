@@ -8,7 +8,6 @@ import {
   WAKES_PREFIX,
 } from "./attention-spend";
 import type { Agent, RegisteredAgentType, SessionUsage } from "./service";
-import { standaloneSessions } from "./standalone-sessions";
 import { localStore } from "./store";
 
 const AGENT = "a".repeat(64);
@@ -54,7 +53,7 @@ const session = (
   ],
 });
 const goose = (usage: RegisteredAgentType["usage"]) =>
-  ({ key: "goose", usage }) as RegisteredAgentType;
+  ({ key: "buzz.goose/goose", id: "goose", usage }) as RegisteredAgentType;
 
 it("counts each watch's wakes in the week and forgets older days", async () => {
   const storage = memory();
@@ -94,11 +93,6 @@ it("counts each watch's wakes in the week and forgets older days", async () => {
 it("costs the turns each watch ran on its own, under the watch they ran for", async () => {
   const storage = memory();
   const at = NOW - DAY;
-  // Usage's history began a day before wakes were recorded.
-  await standaloneSessions(storage, "goose", AGENT, () => at - DAY).add(
-    "s0",
-    "watch/asks",
-  );
   const wakes = attentionWakes(storage, AGENT, () => at);
   for (const slug of [
     "watch/asks",
@@ -108,15 +102,12 @@ it("costs the turns each watch ran on its own, under the watch they ran for", as
     "watch/delivered",
   ])
     await wakes.add(slug);
-  const sessions = standaloneSessions(storage, "goose", AGENT, () => at);
-  await sessions.add("s1", "watch/asks");
-  await sessions.add("s2", "catch-up/asks");
-  await sessions.add("s3", "timer/daily");
   const usage = vi.fn(async () => [
+    // Usage's history began a day before wakes were recorded.
     session("s0", at - DAY, 2, "watch/asks"),
     session("s1", at, 0.5, "watch/asks"),
     session("s2", at, 0.25, "catch-up/asks"),
-    session("s3", at, 1.004, "timer/daily"),
+    session("s3", at, 1, "timer/daily"),
     // A conversation's session: no watch ran it on its own.
     session("conversation", at, 9),
   ]);
@@ -141,31 +132,9 @@ it("costs the turns each watch ran on its own, under the watch they ran for", as
   });
 });
 
-it("reads no transcripts when no turn kept its watch", async () => {
-  const storage = memory();
-  await attentionWakes(storage, AGENT, () => NOW).add("watch/asks");
-  // Run while Usage was off: the session is kept, its key is not.
-  await standaloneSessions(storage, "goose", AGENT, () => NOW).add("s1");
-  const usage = vi.fn(async () => [session("s1", NOW, 1)]);
-  const spend = await attentionSpend(
-    storage,
-    AGENT,
-    agent,
-    goose(usage),
-    new AbortController().signal,
-    NOW,
-  );
-  expect(usage).not.toHaveBeenCalled();
-  expect(spend.watches).toEqual({ "watch/asks": { wakes: 1 } });
-});
-
 it("keeps the wakes when the cost read fails", async () => {
   const storage = memory();
   await attentionWakes(storage, AGENT, () => NOW).add("watch/asks");
-  await standaloneSessions(storage, "goose", AGENT, () => NOW).add(
-    "s1",
-    "watch/asks",
-  );
   const spend = await attentionSpend(
     storage,
     AGENT,

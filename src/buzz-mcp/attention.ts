@@ -26,7 +26,7 @@ import type { Tool } from "./tools";
 
 /** What `last_7_days` means, for each tool that reports it. */
 const SPEND =
-  "last_7_days covers local midnight six days ago to now, on this device. wakes: times the watch woke you, counted from last_7_days_wakes_since when that is later (earlier wakes are unknown, not none). cost_usd: estimated cost of the cost_turns turns it ran on its own (no delivery channel) while Usage was on; cost_partial: some request had no known price. No cost_usd means none of its turns could be priced: a delivered wake's cost is in its conversation's, and Usage off or a per-community session keeps no watch for a turn. last_7_days_note says why no cost could be read at all.";
+  "last_7_days covers local midnight six days ago to now, on this device. wakes: times the watch woke you, counted from last_7_days_wakes_since when that is later (earlier wakes are unknown, not none). cost_usd: estimated cost of the cost_turns turns it ran on its own (no delivery channel) while Usage was on; cost_partial: some request had no known price. No cost_usd means none of its turns could be priced: a delivered wake's cost is in its conversation's, and Usage off, a per-community session or a harness that records no watch per turn keeps none. last_7_days_note says why no cost could be read at all.";
 const str = { type: "string" } as const;
 const int = { type: "integer" } as const;
 const bool = { type: "boolean" } as const;
@@ -195,7 +195,7 @@ export const ATTENTION_TOOLS: readonly Tool[] = [
   ),
   tool(
     "interest_show",
-    `One Interest and its expected_state, and its watches' last_7_days together. ${SPEND}`,
+    `One Interest and its expected_state, and its current watches' last_7_days together. ${SPEND}`,
     { id },
     ["id"],
   ),
@@ -596,7 +596,7 @@ async function run(
 
 /** Watch `id`'s spend: no wakes when it has none recorded. */
 const spendOf = (spend: AttentionSpend, id: string): WatchSpend =>
-  spend.watches[`watch/${id}`] ?? { wakes: 0 };
+  together([spend.watches[`watch/${id}`] ?? { wakes: 0 }]);
 const noted = (spend: AttentionSpend) => ({
   ...(spend.wakes_since !== undefined
     ? { last_7_days_wakes_since: spend.wakes_since }

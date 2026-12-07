@@ -6,7 +6,9 @@
 // Usage on or off: one `[slug, at]` per wake, in one value per UTC day, kept
 // `WAKE_DAYS` days. A catch-up of many events is one wake. The record began
 // when this device first ran a build that keeps it, so it also keeps when
-// that was: wakes before then are unknown, not none.
+// that was: wakes before then are unknown, not none. Days spent on an older
+// build after that read as no wakes, and an older build that removes the
+// agent leaves these few keys behind.
 //
 // Cost comes from the agent type's own `usage` read. Only a turn that a watch
 // ran on its own, in a session of its own whose key was kept (see
@@ -23,7 +25,6 @@ import {
 } from "../../bundled/usage/stats";
 import type { AgentKey } from "./membership";
 import type { Agent, RegisteredAgentType } from "./service";
-import { standaloneSessions } from "./standalone-sessions";
 import type { AgentStore } from "./store";
 
 /** The days the attention tools report: today and the six before it, from
@@ -39,8 +40,8 @@ const DAY = 86_400_000;
 const READ_TIMEOUT_MS = 15_000;
 
 /** One watch's wakes in the period, and the cost of the `cost_turns` turns
- * it ran on its own, when known; `cost_partial` when a request among them
- * had no known price. */
+ * it ran on its own, when known, unrounded; `cost_partial` when a request
+ * among them had no known price. */
 export type WatchSpend = Readonly<{
   wakes: number;
   cost_usd?: number;
@@ -160,7 +161,6 @@ const slugOf = (wake: string) => {
   const match = /^(?:watch|catch-up|timer|source)\/(.+)$/.exec(wake);
   return match ? `watch/${match[1]}` : undefined;
 };
-const cents = (usd: number) => Math.round(usd * 100) / 100;
 
 /** The agent's spend over the last `SPEND_DAYS` days. Never rejects for
  * cost: a failed read leaves cost out and says why in `note`. */
@@ -188,16 +188,6 @@ export async function attentionSpend(
     return result(
       "This agent's type reports no usage here, so cost is unknown.",
     );
-  // Without a kept key in the period there is nothing to attribute, so the
-  // transcripts are not read at all.
-  if (
-    !standaloneSessions(storage, type.key, key)
-      .list()
-      .some(
-        (session) => session.wake !== undefined && session.at >= start - DAY,
-      )
-  )
-    return result();
   let sessions: Awaited<ReturnType<NonNullable<RegisteredAgentType["usage"]>>>;
   try {
     // Usage's window, not just the week: a harness that shares one read
@@ -224,7 +214,7 @@ export async function attentionSpend(
     watches[slug] = {
       wakes: prior.wakes,
       ...(routine.cost.value !== undefined || prior.cost_usd !== undefined
-        ? { cost_usd: cents(usd) }
+        ? { cost_usd: usd }
         : {}),
       cost_turns: (prior.cost_turns ?? 0) + routine.sessions,
       ...(routine.cost.partial || prior.cost_partial
