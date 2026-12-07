@@ -4147,6 +4147,10 @@ installOnlyTest.describe("install-only recommendations", () => {
       await expect
         .poll(() => page.evaluate(() => window.migrationDisposals))
         .toBe(1);
+      // Settings was opened for the request, so the update returns from it.
+      await expect(settingsDialog(page)).toHaveCount(0);
+      await openSettings(page);
+      await selectSettingsSection(page, "Manage plugins");
       await expect(pluginAction(page, "Artifact")).toHaveAccessibleName(
         "Disable Artifact",
       );

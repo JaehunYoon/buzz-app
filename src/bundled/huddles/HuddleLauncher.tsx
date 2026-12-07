@@ -11,9 +11,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ChannelLauncherProps } from "../../features/panels/service";
-import type {
-  HuddleDestination,
-  HuddleTranscription,
+import {
+  huddleCreatesCard,
+  huddlePostingLocation,
+  type HuddleDestination,
 } from "../../features/huddle/bridge";
 import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
@@ -27,7 +28,6 @@ import {
   UsersIcon,
 } from "../../shared/design-system/icons";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
-import { Select } from "../../shared/design-system/ui/Select";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -210,8 +210,6 @@ export function HuddleLauncher(props: Props) {
   if (confirming && confirming !== target) setConfirming(undefined);
   const proceed = useRef<HTMLButtonElement>(null);
   const [transcribe, setTranscribe] = useState(true);
-  const [transcriptTarget, setTranscriptTarget] =
-    useState<Exclude<HuddleTranscription, "off">>("origin");
   const active = ["connecting", "connected", "leaving"].includes(call.phase);
   const sameDestination =
     call.destination?.scope === context.scope &&
@@ -279,16 +277,20 @@ export function HuddleLauncher(props: Props) {
     setConfirming(undefined);
     prompt?.close();
   };
+  const postTo = huddlePostingLocation(
+    parent?.name ?? context.channelName,
+    parent?.channelType,
+    !!context.root || huddleCreatesCard(parent?.channelType),
+  );
+  const microphoneNotice = voiceAgent
+    ? `Your microphone will turn on and ${voiceAgent.name} will join automatically and hear your audio.`
+    : soloAgents?.length
+      ? `Your microphone will turn on. ${new Intl.ListFormat().format(soloAgents)} will join automatically and hear your audio.`
+      : "Your microphone will turn on.";
   const confirmation = confirming === target && (
     <AlertDialog
       title="Start a huddle?"
-      description={
-        voiceAgent
-          ? `Your microphone will turn on and ${voiceAgent.name} will join automatically and hear your audio.`
-          : soloAgents?.length
-            ? `Your microphone will turn on. ${new Intl.ListFormat().format(soloAgents)} will join automatically and hear your audio.`
-            : "Your microphone will turn on."
-      }
+      description={`${microphoneNotice} ${transcribe ? "Chat and transcripts go to" : "Chat goes to"} ${postTo}.`}
       initialFocus={proceed}
       onClose={close}
       actions={
@@ -302,7 +304,7 @@ export function HuddleLauncher(props: Props) {
               if (!available() || active) return;
               const destination = {
                 ...context,
-                transcription: transcribe ? transcriptTarget : "off",
+                transcription: transcribe ? "origin" : "off",
               } as const;
               if (soloInvitees) void huddles.start(destination, soloInvitees);
               else void huddles.start(destination);
@@ -317,24 +319,6 @@ export function HuddleLauncher(props: Props) {
         label="Transcription"
         checked={transcribe}
         onCheckedChange={setTranscribe}
-      />
-      <Select
-        label="Post transcript to"
-        variant="field"
-        value={transcriptTarget}
-        disabled={!transcribe}
-        groups={[
-          {
-            label: "",
-            options: [
-              { value: "room", label: "Huddle only" },
-              { value: "origin", label: "Original conversation" },
-            ],
-          },
-        ]}
-        onValueChange={(value) =>
-          setTranscriptTarget(value === "room" ? "room" : "origin")
-        }
       />
     </AlertDialog>
   );

@@ -309,8 +309,9 @@ it.each([false, true])(
       expect(h.discussion.writable()).toBe(false);
       if (!afterLoad) completeLifecycle([evidence(h)]);
       await vi.waitFor(() => {
-        expect(h.discussion.snapshot().conversation).toEqual({
-          channelId: "parent",
+        expect(h.discussion.snapshot()).toMatchObject({
+          conversation: { channelId: "parent" },
+          postingLocation: "Parent",
         });
         expect(h.discussion.writable()).toBe(true);
       });

@@ -9,11 +9,12 @@ import type { AudioSettingsState } from "./audio-settings";
 import { createHuddleRequests } from "./requests";
 import { discoverHuddles } from "./discovery";
 import type { RelayData, RelaySnapshot } from "../relay/service";
-import type {
-  HuddleBridge,
-  HuddleDestination,
-  HuddleTranscription,
-  HuddleUpdate,
+import {
+  huddleCreatesCard,
+  type HuddleBridge,
+  type HuddleDestination,
+  type HuddleTranscription,
+  type HuddleUpdate,
 } from "./bridge";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
 import type { Context } from "@deepseek-ai/cordis";
@@ -742,9 +743,7 @@ export function createHuddles(
         attempt.stopAudioSettings = settings.subscribe(syncSettings);
         syncSettings();
       }
-      const threadTranscripts =
-        parentChannel?.channelType === "stream" ||
-        parentChannel?.channelType === "forum";
+      const threadTranscripts = huddleCreatesCard(parentChannel?.channelType);
       attempt.opening = bridge.open(
         attempt.id,
         threadTranscripts && !room

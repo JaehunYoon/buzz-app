@@ -1,4 +1,5 @@
 import { huddleRoom } from "./lifecycle";
+import { huddlePostingLocation } from "./bridge";
 import type { RelaySession } from "../relay/session";
 import type {
   Attachment,
@@ -14,6 +15,7 @@ import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 export type HuddleDiscussion = {
   composer?: string | undefined;
   conversation?: ChannelSummary["huddleTranscript"];
+  postingLocation?: string;
   version: number;
   historyLimited: boolean;
   status: "loading" | "ready" | "error";
@@ -238,9 +240,20 @@ export function createHuddleDiscussion(
       const window = timeline();
       const profiles = session.profiles.snapshot();
       const rows = visibleMessages(window.rows);
+      const accessible = available();
+      const origin =
+        destination && session.channels.get?.(destination.channelId);
+      const postingLocation = origin
+        ? huddlePostingLocation(
+            Array.from(origin.name).slice(0, 1000).join(""),
+            origin.channelType,
+            !!destination?.root,
+          )
+        : "the temporary Huddle channel";
       return {
         version,
         ...(destination && { conversation: destination }),
+        ...(accessible && { postingLocation }),
         historyLimited:
           (rows.length >= 200 && window.hasMore) || rows.length > 200,
         status:
@@ -254,7 +267,7 @@ export function createHuddleDiscussion(
         sending,
         sent,
         hasMore: resolved && window.hasMore && rows.length < 200,
-        rows: (available() ? rows : []).slice(-200).map((r) => {
+        rows: (accessible ? rows : []).slice(-200).map((r) => {
           const profile = profiles.get(r.authorId);
           const pictureUrl = avatarSource(profile?.picture);
           const picture = avatarMedia(pictureUrl, session.media);

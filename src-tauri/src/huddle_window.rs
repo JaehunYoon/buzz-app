@@ -59,6 +59,8 @@ struct Discussion {
     composer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conversation: Option<DiscussionConversation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posting_location: Option<String>,
     version: u64,
     history_limited: bool,
     status: String,
@@ -274,6 +276,9 @@ fn validate(view: &View) -> Result<()> {
                             .flatten()
                             .any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
                 })
+                || d.posting_location
+                    .as_ref()
+                    .is_some_and(|name| name.len() > 4096)
                 || !matches!(d.status.as_str(), "loading" | "ready" | "error")
                 || d.error.as_ref().is_some_and(|e| e.len() > 8192)
                 || d.rows.len() > 200
@@ -837,6 +842,7 @@ mod tests {
         presentation.discussion = Some(Discussion {
             composer: None,
             conversation: None,
+            posting_location: Some("a thread in #general".into()),
             version: 1,
             history_limited: false,
             status: "ready".into(),
@@ -877,6 +883,10 @@ mod tests {
             "root": "aa".repeat(32),
             "parentId": "bb".repeat(32),
         });
+        assert_eq!(
+            encoded["discussion"]["postingLocation"],
+            "a thread in #general"
+        );
         encoded["discussion"]["conversation"] = conversation.clone();
         let decoded: View = serde_json::from_value(encoded).unwrap();
         assert_eq!(

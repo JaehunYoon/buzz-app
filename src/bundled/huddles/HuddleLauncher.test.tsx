@@ -279,9 +279,8 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     await userEvent.click(
       screen.getByRole("switch", { name: "Transcription" }),
     );
-    expect(
-      screen.getByRole("combobox", { name: "Post transcript to" }),
-    ).toBeDisabled();
+    expect(screen.getByText(/Chat goes to a thread in #Chat\./)).toBeVisible();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenLastCalledWith({
       ...context,
@@ -398,19 +397,13 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     );
     expect(
       screen.getByText(
-        "Your microphone will turn on and Codex will join automatically and hear your audio.",
+        "Your microphone will turn on and Codex will join automatically and hear your audio. Chat and transcripts go to Codex.",
       ),
     ).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("combobox", { name: "Post transcript to" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("option", { name: "Huddle only" }),
-    );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenCalledWith({
       ...props.context,
-      transcription: "room",
+      transcription: "origin",
     });
     channel.channelType = "solo";
     view.rerender(
@@ -428,7 +421,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     );
     expect(
       screen.getByText(
-        "Your microphone will turn on. Codex will join automatically and hear your audio.",
+        "Your microphone will turn on. Codex will join automatically and hear your audio. Chat and transcripts go to Codex.",
       ),
     ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
