@@ -2,6 +2,7 @@ import { resolveForward, type ResolvedForward } from "./resolve-forward";
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery } from "../relay/outbox";
 import { ownAgentDm } from "../agents/own-agent-dm";
+import { canMessageAgent } from "../agents/choices";
 import { ownSolo } from "../solo/labels";
 import { archivedMention } from "./mention-admission";
 import { followUpTargets, type FollowUpMessage } from "./follow-up-storage";
@@ -21,7 +22,13 @@ export function followUpMessage(
       return (
         choices.complete !== false ||
         targets.every((key) =>
-          choices.selectable.some((agent) => agent.pubkey === key),
+          choices.selectable.some(
+            (agent) =>
+              agent.pubkey === key &&
+              // The relay library lists a viewer's agents before local
+              // discovery says they can be messaged; a DM row waits for it.
+              (key !== message.dmAgent || canMessageAgent(agent)),
+          ),
         )
       );
     },

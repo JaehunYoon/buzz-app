@@ -5954,6 +5954,22 @@ it("removes a row whose saved record can't be decoded without saying it was gone
   expect(h.send).not.toHaveBeenCalled();
 });
 
+it("waits for local discovery to say an agent can be messaged before it releases a queued DM row", async () => {
+  const h = fixture(scope, [], false, true);
+  // The relay library lists the agent, but local discovery is still loading.
+  h.choices(false, [agent]);
+  h.enqueue({ ...dmMessage });
+  await admitted();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.queue.snapshot()[0]?.error).toBeUndefined();
+  // Discovery finishes and marks the agent as one the viewer manages.
+  h.ownership({ managed: true });
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.queue.snapshot()).toEqual([]);
+});
+
 it("keeps a row it can't read when the outbox holds its send, and says the Remove came too late", async () => {
   const h = fixture();
   const id = h.enqueue();
