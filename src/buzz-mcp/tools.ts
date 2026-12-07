@@ -917,9 +917,17 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         ...(await tools.emoji(content)),
       ],
     });
-    return changed
-      ? [`edited; version ${saved.id}`, ...changed.excerpts].join("\n")
-      : "edited";
+    if (!changed) return "edited";
+    // Another edit published meanwhile may hide this one; it is reported,
+    // not reapplied, as the newer text may already hold the edits.
+    const now = await tools.client
+      .effectiveEdit?.(id, channel)
+      .catch(() => undefined);
+    if (now && now.id !== saved.id)
+      throw new Error(
+        `conflict: your edits were saved as version ${saved.id}, but another edit (${now.id}) is now current. Check with read whether your change is still there before you edit again.`,
+      );
+    return [`edited; version ${saved.id}`, ...changed.excerpts].join("\n");
   },
 
   async delete(tools, args) {
@@ -1632,7 +1640,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         throw new Error(
           "edits apply to the latest saved text; leave out expected.",
         );
-      return patch(async (retried) => {
+      return patch("mem_get", async (retried) => {
         const { entries, partial } = await tools.client.memories(key, true);
         const current = entries.find((entry) => entry.slug === key);
         if (!current)
@@ -1755,9 +1763,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const edits = textEdits(args, "text");
     if (!edits) {
       const body = (await tools.body(args, true)) as string;
-      return saveNote(tools, args, () => body);
+      await saveNote(tools, args, () => body);
+      return `saved ${NOTE}:${tools.client.pubkey}:${noteSlug(args.name)}`;
     }
-    return patch(async (retried) => {
+    return patch("notes_get", async (retried) => {
       let excerpts: string[] = [];
       const saved = await saveNote(tools, args, (prior) => {
         if (!prior)
@@ -1768,7 +1777,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         excerpts = changed.excerpts;
         return changed.text;
       });
-      return [saved, ...excerpts].join("\n");
+      return [
+        `saved ${NOTE}:${tools.client.pubkey}:${noteSlug(args.name)}; version ${saved.id}`,
+        ...excerpts,
+      ].join("\n");
     });
   },
 
@@ -1815,7 +1827,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         throw new Error(
           "edits apply to the latest saved canvas; leave out expected.",
         );
-      return patch(async (retried) => {
+      return patch("canvas_get", async (retried) => {
         const head = await canvas(tools, channel);
         if (!head)
           throw new Error(
@@ -3761,7 +3773,7 @@ async function saveMemory(
   // it (a session's `core` is a copy from when it started): replacing
   // needs the version it was shown, so nothing it never saw is lost.
   if (!current && expected)
-    throw new Error(
+    throw new TextChanged(
       `No memory ${key} to replace; leave out expected to create it.`,
     );
   if (current && !expected)
@@ -3789,7 +3801,7 @@ async function saveMemory(
     .catch(() => undefined);
   const now = readBack?.entries.find((entry) => entry.slug === key);
   if (now && now.body !== body)
-    throw new TextChanged(
+    throw new Error(
       `conflict: ${key} was saved, but another session's write replaced it. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
     );
   const removed = readBack?.deleted?.find((entry) => entry.slug === key);
@@ -3831,7 +3843,7 @@ async function saveCanvas(
         : "Another canvas was just saved. Read it with canvas_get, merge your change into it, and pass its version as expected.",
     );
   if (!head && expected)
-    throw new Error(
+    throw new TextChanged(
       `No canvas in ${channel} to replace; leave out expected to create it.`,
     );
   if (head && !expected)
@@ -3868,7 +3880,7 @@ async function saveCanvas(
   if (selected?.id === saved.id) return `saved; version ${saved.id}`;
   if (selected && builtOn(selected, saved.id))
     return `saved as version ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_get before you write again.`;
-  throw new TextChanged(
+  throw new Error(
     `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
   );
 }
@@ -3942,17 +3954,20 @@ async function saveNote(
   // same second, so only a read shows whether this one is the note now.
   const [current] = latestNotes(await client.query([own]));
   if (!current)
-    throw new TextChanged(
+    throw new Error(
       `conflict: note ${name} was not found after this write. Read it with notes_get, then write again.`,
     );
   if (current.id !== saved.id)
-    throw new TextChanged(
+    throw new Error(
       `conflict: note ${name} now holds another version (${current.id}, ${time(current.created_at)}), not this text. Read it with notes_get, then write again.`,
     );
-  return `saved ${NOTE}:${client.pubkey}:${name}`;
+  return saved;
 }
 
-/** A save that lost to another, so edits can apply again to the new text. */
+/** A save refused before it was written, because the text changed since it
+ * was read, so edits can apply again to the new text. A save that was
+ * written and then overtaken is not one: the newer text may already hold
+ * the edits. */
 class TextChanged extends Error {}
 
 type TextEdit = { find: string; replace: string; all: boolean };
@@ -3962,7 +3977,7 @@ type TextEdit = { find: string; replace: string; all: boolean };
 function textEdits(args: Args, field: string): TextEdit[] | undefined {
   if (args.edits === undefined) return undefined;
   for (const key of [field, "path"])
-    if (args[key] !== undefined && !isBlank(args[key]))
+    if (args[key] !== undefined)
       throw new Error(`Pass edits or ${key}, not both.`);
   if (!Array.isArray(args.edits) || !args.edits.length)
     throw new Error("edits must be a list of at least one edit.");
@@ -3981,10 +3996,18 @@ function textEdits(args: Args, field: string): TextEdit[] | undefined {
 const EXCERPT = 40;
 const lineAt = (text: string, at: number) =>
   text.slice(0, at).split("\n").length;
-const around = (text: string, from: number, to: number) =>
-  JSON.stringify(
-    `${from > EXCERPT ? "…" : ""}${text.slice(Math.max(0, from - EXCERPT), to + EXCERPT)}${to + EXCERPT < text.length ? "…" : ""}`,
+/** The text from `from` to `to` with a little on each side, at most about
+ * 4 × EXCERPT characters however long the span is. */
+const around = (text: string, from: number, to: number) => {
+  const span = text.slice(from, to);
+  return JSON.stringify(
+    `${from > EXCERPT ? "…" : ""}${text.slice(Math.max(0, from - EXCERPT), from)}${
+      span.length > 2 * EXCERPT
+        ? `${span.slice(0, EXCERPT)}…${span.slice(-EXCERPT)}`
+        : span
+    }${text.slice(to, to + EXCERPT)}${to + EXCERPT < text.length ? "…" : ""}`,
   );
+};
 
 /** `current` with `edits` applied in order, and an excerpt around each
  * change. `retried` says the text changed under the call since its first
@@ -4034,17 +4057,28 @@ const TEXT_TRIES = 4;
 
 /** Runs a save of edits again, against the text another save left, when
  * it loses to that save; each try checks every find again. */
-async function patch(save: (retried: boolean) => Promise<string>) {
+async function patch(
+  reader: string,
+  save: (retried: boolean) => Promise<string>,
+) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await save(attempt > 0);
     } catch (error) {
-      if (!(error instanceof TextChanged) || attempt + 1 >= TEXT_TRIES)
-        throw error instanceof TextChanged
-          ? new Error(
-              `Other saves kept changing the text, so your edits were not saved after ${TEXT_TRIES} tries. Try again.`,
-            )
-          : error;
+      if (error instanceof TextChanged && attempt + 1 < TEXT_TRIES) continue;
+      if (error instanceof TextChanged)
+        throw new Error(
+          `Other saves kept changing the text, so your edits were not saved after ${TEXT_TRIES} tries. Try again.`,
+        );
+      // Written, then overtaken: the newer text may already hold the edits,
+      // so they are not applied again.
+      // What happened is the first sentence; its advice is for whole texts.
+      const what = /^conflict:.*?\.(?= |$)/.exec(reason(error))?.[0];
+      if (what)
+        throw new Error(
+          `${what} Check with ${reader} whether your edits are still there before you edit again.`,
+        );
+      throw error;
     }
   }
 }
