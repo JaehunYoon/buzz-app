@@ -1080,7 +1080,14 @@ export function externalCopyDocument(
   renderImages = false,
 ): EditorNode | undefined {
   if (!html || html.includes("data-buzz-copy")) return;
-  const { body } = externalClipboardBody(html, plain);
+  const { body, hadProtectedMarkup } = externalClipboardBody(html, plain);
+  // The mention guard: a handle beside code, quote or link markup pastes as
+  // literal text, so no rich formatting is imported for it.
+  if (
+    hadProtectedMarkup &&
+    pastedHandles(plain ?? body.textContent ?? "").length
+  )
+    return;
   const copy = body.ownerDocument.createElement("div");
   copy.setAttribute("data-buzz-copy", "composer");
   copy.append(
