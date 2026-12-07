@@ -750,6 +750,45 @@ it("takes a question back from a gate that lets it through, which then asks as i
   expect(f.send).toHaveBeenCalledOnce();
 });
 
+it("asks a gate about a question for a new chat, and takes it out, under the lock another window's release of its handle takes, so the question is sent once", async () => {
+  const f = fakeSession();
+  Object.assign(f.session.channelWrites, {
+    refreshMembership: async (id: string) =>
+      f.channels.find((chat) => chat.id === id),
+  });
+  const c = custody();
+  // The draft's kept-question lock, granted a moment later, as it can be
+  // when another window asks for it in the same moment.
+  c.exclusive = <T>(run: () => T) =>
+    new Promise((resolve) => setTimeout(resolve, 20)).then(() =>
+      navigator.locks.request(`buzz-solo-ask:${scope}:${draftKey}`, async () =>
+        run(),
+      ),
+    ) as Promise<T>;
+  let released: Promise<unknown> | undefined;
+  // The plugin lets the question through here, while its copy in another
+  // window releases the handle it was just given.
+  const passed = vi.fn<AskGateEntry["hold"]>(({ handle }) => {
+    released = releaseHeldAsk(f.session as never, plugin, handle).then(
+      (id) => ({ id }),
+      (error: unknown) => ({ error: (error as Error).message }),
+    );
+    return false;
+  });
+  const asked = askInSolo(f.session, ask(), gateOf(passed), undefined, c);
+  void asked.delivery().catch(() => {});
+  await vi.waitFor(() => expect(passed).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalled());
+  // The release waited for the claim, and found the question gone.
+  expect(await released).toMatchObject({
+    error: expect.stringMatching(/no longer waiting/),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(f.send).toHaveBeenCalledOnce();
+  expect(c.calls).toEqual(["keep", "hold", "claim"]);
+  expect(keptAt(scope, draftKey)).toEqual([]);
+});
+
 it("sends nothing when a gate refuses a question for a new chat, and keeps the empty chat for the next ask", async () => {
   const f = fakeSession();
   const c = custody();
@@ -2705,6 +2744,69 @@ it("refuses Send as a new message, sending nothing, while a replacement for the 
   await queued;
   await expect(q.asNew()).resolves.toMatchObject({ status: "sent" });
   expect(q.win.published).toHaveLength(1);
+});
+
+it("holds the draft's kept-question lock through each release attempt of a replacement waiting in the follow-up queue, so another window's Put back or Discard waits for it", async () => {
+  let entry:
+    | {
+        beforeRelease?: () => Promise<void>;
+        afterRelease?: () => void;
+      }
+    | undefined;
+  // The follow-up queue as the window that asked sees it: the replacement
+  // waits there, and the test runs its release attempt.
+  vi.doMock("./follow-up-queue", async (actual) => ({
+    ...(await actual<typeof import("./follow-up-queue")>()),
+    followUpQueue: () => ({
+      submit: (next: typeof entry) => {
+        entry = next;
+        return undefined;
+      },
+    }),
+  }));
+  try {
+    const q = await oldQuestion();
+    await expect(
+      q.win.held.sendStrandedAsNew(
+        q.win.session as never,
+        draftKey,
+        itemNow(),
+        {
+          ...q.source(),
+          queued: () => true,
+        },
+      ),
+    ).resolves.toMatchObject({ status: "queued" });
+    expect(entry?.beforeRelease).toBeTypeOf("function");
+    const lock = `buzz-solo-ask:${scope}:${draftKey}`;
+    const busy = () => {
+      let held = false;
+      void navigator.locks.request(lock, { ifAvailable: true }, (got) => {
+        held = !got;
+      });
+      return held;
+    };
+    // The queue's last checks before it publishes.
+    await entry?.beforeRelease?.();
+    expect(busy()).toBe(true);
+    // Another window's Put back waits for the attempt to end.
+    let decided = false;
+    const putBack = q.win.held.takeBackKept(
+      q.win.session as never,
+      draftKey,
+      itemNow(),
+      () => {
+        decided = true;
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(decided).toBe(false);
+    entry?.afterRelease?.();
+    await putBack;
+    expect(decided).toBe(true);
+  } finally {
+    vi.doUnmock("./follow-up-queue");
+  }
 });
 
 it("sends nothing when an Outbox entry for the original appears while the relay is asked", async () => {

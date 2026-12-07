@@ -849,15 +849,26 @@ export function askInSolo(
         if (taking) await taking;
       }
       try {
-        const answer = consult();
+        // With gates, asking them and taking the question out run as one
+        // step, exclusive with another window's Put back, Discard or release
+        // of it: the handle a gate is given is saved with the question, and
+        // another window's release of that handle could otherwise queue it
+        // before the claim here takes it out and sends it again. Under the
+        // lock the release waits, and finds it gone, or held.
+        const decide = () => {
+          const answer = consult();
+          if (answer !== true && custody) claimOrThrow(() => custody.claim());
+          return answer;
+        };
+        const answer = !gates.length
+          ? consult()
+          : custody?.exclusive
+            ? await custody.exclusive(decide)
+            : decide();
         // A gate that keeps the question owns what becomes of it: it is kept
         // here, held for that plugin, which releases it into the confirmed
         // chat.
         if (answer === true) return { status: "held" };
-        if (gates.length) {
-          const taking = takeOut();
-          if (taking) await taking;
-        }
         if (answer) throw new Error(answer.refuse);
         return await follow(sendNow())();
       } catch (error) {

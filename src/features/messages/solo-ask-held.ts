@@ -151,6 +151,34 @@ export function holdKept(scope: string, draftKey: string): Promise<() => void> {
   });
 }
 
+/** Put back or Discard of one kept question: `decide` runs under the draft's
+ * kept-question lock, which a release, a send claim and another window's
+ * take-back all hold, with the question as read under it, never as it was
+ * shown. A question a plugin's gate holds is settled first (see
+ * `settleTransfers`), so one a release handed on is seen with its delivery;
+ * where Web Locks don't exist it is refused, as `withKeptLock` refuses it.
+ * One still pending in the window that asked it is decided as before. */
+export function takeBackKept<T>(
+  session: Pick<RelaySession, "scope" | "outbox">,
+  draftKey: string,
+  id: string,
+  decide: (current: KeptQuestion | undefined) => T,
+): Promise<T> {
+  const find = () =>
+    keptAt(session.scope, draftKey).find((entry) => entry.id === id);
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  const run = async () => {
+    if (find()?.held) {
+      if (!locks) throw new Error(NO_LOCKS);
+      await settleTransfers(session, draftKey);
+    }
+    return decide(find());
+  };
+  return locks
+    ? locks.request(`buzz-solo-ask:${session.scope}:${draftKey}`, run)
+    : run();
+}
+
 /** The Outbox entry `eventId`, from this window's own operations or, failing
  * that, the shared saved journal (`mine` is false: another window owns it).
  * Undefined when the Outbox holds none. Throws when that can't be told. */
@@ -1193,11 +1221,26 @@ export async function sendStrandedAsNew(
         }),
       );
       const done = () => unqueue();
+      // Each release attempt holds the draft's kept-question lock from its
+      // last check until it ends, as an ordinary queued ask's does, so its
+      // publish and another window's Put back or Discard never both take the
+      // question: the question has no transfer recorded while it waits, so
+      // nothing else would stop them.
+      let unlockKept: (() => void) | undefined;
       return followUpQueue(session).submit(
         {
           ...message,
           memoryOnly: true,
-          beforeRelease: send.beforeRelease,
+          beforeRelease: async () => {
+            await send.beforeRelease();
+            unlockKept?.();
+            unlockKept = undefined;
+            unlockKept = await holdKept(session.scope, draftKey);
+          },
+          afterRelease: () => {
+            unlockKept?.();
+            unlockKept = undefined;
+          },
           ready: send.ready,
           // Published only while the question is still kept: put back in a
           // draft, or discarded, from another window, it is not sent.

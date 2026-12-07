@@ -255,6 +255,7 @@ import {
   sendStrandedAsNew,
   settleTransfers,
   soloGates,
+  takeBackKept,
   withKeptLock,
   exclusiveKept,
   holdKept,
@@ -3578,42 +3579,27 @@ function Composer({
     item: KeptQuestion,
     take: (current: KeptQuestion) => void,
   ) {
-    if (!item.held) {
-      // The window handing a pending question on may be taking it to send:
-      // its claim holds the same lock, so the list is read again once it is
-      // done, and only one of the two has the question.
-      void exclusiveKept(scope, draftKey, () => {
-        const current = keptAt(scope, draftKey).find(
-          (entry) => entry.id === item.id,
-        );
-        if (!current) setError(QUESTION_GONE);
-        else take(current);
-      }).catch((error: unknown) =>
-        setError(
-          error instanceof Error
-            ? error.message
-            : "Couldn’t take this question back.",
-        ),
-      );
-      return;
-    }
-    void withKeptLock(scope, draftKey, async () => {
-      await settleTransfers({ scope, outbox: host?.outbox }, draftKey);
-      const current = keptAt(scope, draftKey).find(
-        (entry) => entry.id === item.id,
-      );
-      if (!current) {
-        setError(QUESTION_GONE);
-        return;
-      }
-      if (current.held?.transfer) {
-        setError(
-          `Your question to ${current.agent} is already on its way, sent by ${current.held.gateName}, so it can’t be taken back. Its delivery is shown with the question here, and in the Outbox.`,
-        );
-        return;
-      }
-      take(current);
-    }).catch((error: unknown) =>
+    // Decided from the list as read under the lock, not from what was shown:
+    // a question shown as pending may since have been taken by a plugin's
+    // gate and released from another window.
+    void takeBackKept(
+      { scope, outbox: host?.outbox },
+      draftKey,
+      item.id,
+      (current) => {
+        if (!current) {
+          setError(QUESTION_GONE);
+          return;
+        }
+        if (current.held?.transfer) {
+          setError(
+            `Your question to ${current.agent} is already on its way, sent by ${current.held.gateName}, so it can’t be taken back. Its delivery is shown with the question here, and in the Outbox.`,
+          );
+          return;
+        }
+        take(current);
+      },
+    ).catch((error: unknown) =>
       setError(
         error instanceof Error
           ? error.message

@@ -636,6 +636,37 @@ if (gate) {
       ),
   });
 }
+// `held-replaced` (with `shared`): #launch's draft starts with one kept
+// question that an earlier Send as a new message left kept after a refusal:
+// replaced, no original to look up, so "Send as a new message" is offered for
+// it. Seeded once per browser (a marker in its storage), so Put back, Discard
+// and a reload don't bring it back. `window.heldQuestion` is its text.
+if (params.has("held-replaced")) {
+  const text = "Who is on call for the launch review?";
+  Object.assign(window, { heldQuestion: text });
+  const marker = "fixture.held-replaced.seeded";
+  if (!localStorage.getItem(marker)) {
+    localStorage.setItem(marker, "1");
+    writeView(owner.session.scope, `kept-questions:draft:${launch}`, [
+      {
+        id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        agent: "Pollen",
+        draft: { text, recipients: [] },
+        held: {
+          handle: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          gate: "fixture.team-notes",
+          gateName: "Team Notes",
+          chat: soloChat,
+          agent: agent.pubkey,
+          text,
+          picks: {},
+          at: Date.now(),
+          replaced: { from: "f".repeat(64), at: Date.now() },
+        },
+      },
+    ]);
+  }
+}
 // The real mention chooser (a host-owned feature).
 await ctx
   .extend({ pluginOwner: { id: "buzz.mentions", revision: "fixture" } })

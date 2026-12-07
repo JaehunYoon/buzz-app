@@ -6984,6 +6984,70 @@ describe("a Solo question the relay refused to start a chat for", () => {
     expect(localStorage.getItem(keptKey(w))).toBeNull();
   });
 
+  it("doesn't put a question back once a plugin's gate took it and another window's release handed it on, though this window still shows it as unsent", async () => {
+    const restore = installWebLocks();
+    try {
+      const relay = refusing();
+      const w = await mountViewingOnlyHoney({ publish: relay.publish });
+      await w.ask("first question");
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      asFromAnotherPage(keptKey(w));
+      w.h.remount();
+      const putBack = await screen.findByRole("button", {
+        name: "Put back in draft",
+      });
+      // Meanwhile, in the window handing it on, a plugin's gate took the
+      // question and another window's release handed it to the Outbox. This
+      // window hasn't heard yet.
+      const eventId = "e".repeat(64);
+      localStorage.setItem(
+        keptKey(w),
+        JSON.stringify(
+          (
+            JSON.parse(localStorage.getItem(keptKey(w)) ?? "[]") as object[]
+          ).map((item) => ({
+            ...item,
+            pending: undefined,
+            held: {
+              gate: "team.notes",
+              gateName: "Team Notes",
+              chat: "solo-chat",
+              agent: "f".repeat(64),
+              text: "first question",
+              picks: {},
+              handle: "handle-1",
+              at: Date.now(),
+              // The event the release made and kept, before the Outbox
+              // window saved its entry.
+              transfer: {
+                at: Date.now(),
+                eventId,
+                event: {
+                  id: eventId,
+                  pubkey: "a".repeat(64),
+                  created_at: Math.floor(Date.now() / 1000),
+                  kind: 9,
+                  content: "first question",
+                  tags: [["h", "solo-chat"]],
+                },
+              },
+            },
+          })),
+        ),
+      );
+      fireEvent.click(putBack);
+      expect(
+        (await screen.findAllByText(/already on its way/))[0],
+      ).toBeVisible();
+      // Not put back: the draft holds nothing of it, and the question is
+      // still kept with its delivery.
+      expect(w.h.input()).toHaveValue("");
+      expect(localStorage.getItem(keptKey(w))).toContain(eventId);
+    } finally {
+      restore();
+    }
+  });
+
   it("puts a pending question back only once the window handing it on lets go of the lock, and not at all if that window took it to send", async () => {
     const restore = installWebLocks();
     try {
