@@ -830,6 +830,13 @@ function MessageRowContent({
     !!displayRow.content.trim() &&
     (!messageRenderer || messageRenderer === failedRenderer);
   const editedInBody = markdownBody && !row.forward;
+  // A renderer that draws the whole message owns its surface, like a diff;
+  // its fallback text goes back in the bubble.
+  const unboxed =
+    !!row.diff ||
+    (bodyShown &&
+      !!messageRenderer?.ownsSurface &&
+      messageRenderer !== failedRenderer);
   const linkPreviewRegistry = extensions?.linkPreviews;
   const previewed = useMemo(
     () =>
@@ -1708,7 +1715,7 @@ function MessageRowContent({
                   }
                   data-message-action-anchor
                   data-emoji-only={emojiOnly || undefined}
-                  data-diff-only={!!row.diff || undefined}
+                  data-unboxed={unboxed || undefined}
                   data-own={ownBubble || undefined}
                 >
                   {timeReply && (

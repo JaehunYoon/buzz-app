@@ -492,6 +492,11 @@ export class ConversationService extends Service implements Conversation {
       typeof value.ownsAttachment !== "function"
     )
       throw new Error("A message renderer's ownsAttachment must be a function");
+    if (
+      value.ownsSurface !== undefined &&
+      typeof value.ownsSurface !== "boolean"
+    )
+      throw new Error("A message renderer's ownsSurface must be a boolean");
     this.messageEntries.register(this.ctx, value);
   }
   registerAccessory(value: ComposerAccessory) {

@@ -444,7 +444,7 @@ test("selection remains visible on outgoing bubbles and their neutral content", 
       .first(),
     page
       .getByRole("region", { name: "Code diff preview", exact: true })
-      .locator("[data-diff-only] p")
+      .locator("[data-unboxed] p")
       .first(),
   ];
   for (const [mode, accent] of [

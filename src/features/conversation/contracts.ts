@@ -321,6 +321,10 @@ export type MessageRenderer = Readonly<{
     attachment: ChannelMessage["attachments"][number],
   ): boolean;
   component: ComponentType<TargetOpener & { message: ChannelMessage }>;
+  /** True when the component is the whole message and draws its own surface:
+   * the host leaves out the message bubble's padding and fill, as it does for
+   * a diff. The bubble returns if the component fails and the text shows. */
+  ownsSurface?: boolean;
 }>;
 /** The message menu groups a message action can join. */
 export type MessageActionGroup = "primary" | "share" | "more";
