@@ -6464,6 +6464,42 @@ describe("with both release switches off", () => {
     next.finish();
     await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
   });
+
+  it("sends a later row once, after Send now's row, when another window resumes a newer build's Solo pause", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...message, id: "row1", text: "First", createdAt: 1 });
+    storage.save({ ...message, id: "row2", text: "Second", createdAt: 2 });
+    writeSavedPause(scope, "chat");
+    const reloaded = fixture(scope, [], true);
+    const peer = fixture(scope, [], true);
+    await Promise.all([reloaded.owner.ready, peer.owner.ready]);
+    reloaded.queue.sendNow("row1");
+    await vi.waitFor(() => expect(reloaded.send).toHaveBeenCalledOnce());
+    const sent = reloaded.send.mock.results[0]?.value as string;
+    // The peer sees row 1 go, so its row 2 waits for its own Send...
+    window.dispatchEvent(new StorageEvent("storage"));
+    await releasesSettled(scope);
+    // ...and its Resume reaches this window, which keeps no such row.
+    await peer.queue.resume("chat");
+    // The row Resume can't release says why it waits for a Send.
+    expect(peer.queue.snapshot()[0]).toMatchObject({
+      id: "row2",
+      restored: true,
+      predecessorRemoved: true,
+    });
+    window.dispatchEvent(pauseStorageEvent(scope));
+    expect(reloaded.queue.pauses().has("chat")).toBe(false);
+    reloaded.work(sent, "working");
+    reloaded.work(sent, "done");
+    reloaded.finish();
+    await vi.waitFor(() => expect(reloaded.send).toHaveBeenCalledTimes(2));
+    await releasesSettled(scope);
+    expect(reloaded.send.mock.calls.map((call) => call[1])).toEqual([
+      "First",
+      "Second",
+    ]);
+    expect(peer.send).not.toHaveBeenCalled();
+  });
 });
 
 describe("release review of saved delivery decisions", () => {

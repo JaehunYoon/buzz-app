@@ -246,6 +246,72 @@ function createQueue(session: RelaySession) {
       resumes.delete(channelId);
     return state.paused && !resumes.has(channelId);
   }
+  /**
+   * An earlier hand-off with no completion evidence, left by a window that is
+   * gone, holds every row restored behind it: each waits for its own Send, so
+   * one Send never re-arms automatic release for the rest.
+   */
+  async function unresolvedHandoff(channelId: string) {
+    let unresolved = false;
+    try {
+      const handoff = storage?.handoff(channelId);
+      unresolved =
+        !!handoff &&
+        !handoff.complete &&
+        !handoffFinished(handoff) &&
+        handoff.id !== handoffs.get(channelId)?.id;
+      // A window still open may be finishing its turn: rows behind it follow
+      // once it records completion, as they do without a restart.
+      if (unresolved && storage && handoff)
+        unresolved = !(await storage.isLive(handoff));
+    } catch {
+      unresolved = true;
+    }
+    return unresolved;
+  }
+  /**
+   * A Resume, in this window or another, releases the rows restored with the
+   * pause. Rows paused for an uncertain predecessor still need their own Send.
+   */
+  function releaseRestored(
+    channelId: string,
+    unresolved: boolean,
+    check?: (entry: Pick<Entry, "channelId" | "recipients">) => void,
+  ) {
+    entries = entries.map((entry) => {
+      if (
+        entry.channelId === channelId &&
+        entry.restored &&
+        !entry.predecessorRemoved &&
+        !entry.error
+      ) {
+        const hold =
+          unresolved && entry.recovered ? "held" : holdRead(entry.id);
+        if (hold) {
+          try {
+            if (followUpRelease.durableIntents) storage?.hold(entry.id);
+          } catch {
+            // The in-memory hold below still applies in this window.
+          }
+          showHold(entry, hold);
+        } else {
+          entry.restored = false;
+          entry.resumed = true;
+          if (check) entry.beforePublish ??= () => check(entry);
+        }
+      }
+      return entry;
+    });
+  }
+  /** Another window resumed a pause this window held for its restored rows. */
+  async function peerResumed(channelId: string) {
+    const unresolved = await unresolvedHandoff(channelId);
+    // A Stop since then, here or elsewhere, holds the rows again.
+    if (disposed || pauses.has(channelId) || isPaused(channelId)) return;
+    releaseRestored(channelId, unresolved);
+    emit();
+    pump();
+  }
   function restorePauses() {
     if (!storage) return;
     let changed = false;
@@ -262,9 +328,11 @@ function createQueue(session: RelaySession) {
         pauses.set(channelId, { saved: true });
         changed = true;
       } else if (!saved && current?.saved) {
-        // Another window resumed this chat after our pause was saved.
+        // Another window resumed this chat after our pause was saved. Its
+        // Resume released the rows restored with the pause, here as there.
         pauses.delete(channelId);
         changed = true;
+        void peerResumed(channelId);
       }
     }
     if (changed) pausesChanged();
@@ -2365,50 +2433,7 @@ function createQueue(session: RelaySession) {
       pauses.delete(channelId);
       stopNotices.delete(channelId);
       pausesChanged();
-      // An earlier hand-off with no completion evidence, left by a window
-      // that is gone, holds every row restored behind it: each waits for its
-      // own Send, so one Send never re-arms automatic release for the rest.
-      let unresolved = false;
-      try {
-        const handoff = storage?.handoff(channelId);
-        unresolved =
-          !!handoff &&
-          !handoff.complete &&
-          !handoffFinished(handoff) &&
-          handoff.id !== handoffs.get(channelId)?.id;
-        // A window still open may be finishing its turn: rows behind it follow
-        // once it records completion, as they do without a restart.
-        if (unresolved && storage && handoff)
-          unresolved = !(await storage.isLive(handoff));
-      } catch {
-        unresolved = true;
-      }
-      // Rows restored with the pause wait for nothing else; rows paused for an
-      // uncertain predecessor still need their own Send.
-      entries = entries.map((entry) => {
-        if (
-          entry.channelId === channelId &&
-          entry.restored &&
-          !entry.predecessorRemoved &&
-          !entry.error
-        ) {
-          const hold =
-            unresolved && entry.recovered ? "held" : holdRead(entry.id);
-          if (hold) {
-            try {
-              if (followUpRelease.durableIntents) storage?.hold(entry.id);
-            } catch {
-              // The in-memory hold below still applies in this window.
-            }
-            showHold(entry, hold);
-          } else {
-            entry.restored = false;
-            entry.resumed = true;
-            if (check) entry.beforePublish ??= () => check(entry);
-          }
-        }
-        return entry;
-      });
+      releaseRestored(channelId, await unresolvedHandoff(channelId), check);
       emit();
       const saved = savePause(channelId);
       watch();
