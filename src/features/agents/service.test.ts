@@ -4593,6 +4593,70 @@ it("lists running, queued and due wakes, and cancels a waiting one", async () =>
   expect(() => attention.cancelWake(queued.id)).toThrow(/not-found/);
 });
 
+it("keeps a timer wake's id into its turn, and lists or spends no timer while attention is off", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { service, run, watching, ctx } = await setup({ identities: [echo] });
+  const timer = (prompt: string) => ({
+    type: "timer" as const,
+    interest_id: "t",
+    prompt,
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000,
+    max_occurrences: 1,
+    expires_at: null,
+  });
+  await service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/channel": null,
+      "watch/tick": timer("tick"),
+      "watch/late": timer("late"),
+    } as never,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const pending: (() => void)[] = [];
+  run.mockImplementation(
+    () => new Promise<void>((resolve) => pending.push(resolve)),
+  );
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  const first = run.mock.calls[0]?.[0];
+  if (first?.trigger.type !== "timer") throw new Error("Expected a timer run");
+  const ran = first.trigger.slug.replace("watch/", "");
+  const waiting = ran === "tick" ? "late" : "tick";
+  const { attention } = first.agent;
+  // The running one keeps the id it was listed under; the other waits.
+  expect(attention.wakes().wakes).toEqual([
+    expect.objectContaining({ id: `timer/${ran}@1060`, state: "running" }),
+    expect.objectContaining({ id: `timer/${waiting}@1060`, state: "queued" }),
+  ]);
+  expect(() => attention.cancelWake(`timer/${ran}@1060`)).toThrow(/running/);
+  // Off, its timers are not listed, and none can be cancelled or spent.
+  await watching?.dispose();
+  await vi.advanceTimersByTimeAsync(0);
+  // A turn that is still finishing stays listed as running.
+  expect(attention.wakes()).toEqual({
+    paused: "Attention is off; no watch or timer wakes.",
+    wakes: [expect.objectContaining({ id: `timer/${ran}@1060` })],
+  });
+  expect(() => attention.cancelWake(`timer/${waiting}@1060`)).toThrow(
+    /not-found/,
+  );
+  for (const release of pending) release();
+  await showAttention(ctx, "two");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() =>
+    expect(
+      run.mock.calls.some(
+        ([{ trigger }]) =>
+          trigger.type === "timer" && trigger.slug === `watch/${waiting}`,
+      ),
+    ).toBe(true),
+  );
+  for (const release of pending) release();
+});
+
 it("leaves out a wake its watch's removal voided", async () => {
   const { service, run, emit } = await setup({ identities: [echo] });
   const watch = (interest: string, tags?: Record<string, string[]>) => ({

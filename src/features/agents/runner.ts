@@ -170,6 +170,9 @@ const SEEN_LIMIT = 2_048;
 const HELD_LIMIT = 256;
 /** Delivered mentions remembered per agent. */
 const DELIVERED_LIMIT = 2000;
+/** The id wake_list gives a timer occurrence, which its turn keeps. */
+const timerWakeId = (slug: string, due: number) =>
+  `${slug.replace(/^watch\//, "timer/")}@${due}`;
 const remember = (ids: Set<string>, id: string) => {
   ids.add(id);
   if (ids.size > DELIVERED_LIMIT)
@@ -2998,7 +3001,10 @@ export class AgentRunners {
     const sameRunner = () =>
       this.runners.get(runner.key) === runner &&
       (trigger.type === "source" || !lifetime.aborted);
-    const live = () => sameRunner() && this.stillCurrent(runner, job);
+    const live = () =>
+      sameRunner() &&
+      !this.cancelled.has(job) &&
+      this.stillCurrent(runner, job);
     // Checked as non-null by the caller.
     const classifier = trigger.watch.classifier as NonNullable<
       EventWatch["classifier"]
@@ -3364,6 +3370,7 @@ export class AgentRunners {
     const { slug, timer, object } = next;
     const interest = agent.attention[`interest/${timer.interest_id}`]?.value;
     return {
+      wake: timerWakeId(slug, next.state.nextDue),
       trigger: {
         type: "timer",
         slug,
@@ -3444,12 +3451,14 @@ export class AgentRunners {
       );
     for (const job of runner.later)
       add(job, "queued", "Waits for room in the agent's queue.");
+    const timers = this.dueTimers(runner, agent);
+    wakes.push(...timers.filter((wake) => wake.state === "queued"));
     for (const job of runner.classifyingJobs)
       add(job, "held", "Its watch's classifier is checking it.");
     for (const { jobs } of runner.waiting.values())
       for (const job of jobs)
         add(job, "held", "Waits for its watch to finish catching up.");
-    wakes.push(...this.dueTimers(runner, agent));
+    wakes.push(...timers.filter((wake) => wake.state === "held"));
     const unmatched = runner.held.size + runner.backlog.length;
     return {
       ...(paused ? { paused } : {}),
@@ -3464,6 +3473,8 @@ export class AgentRunners {
   /** Each timer occurrence that is due and not running, with what it waits
    * for, as `dueTimer` would find it. */
   private dueTimers(runner: Runner, agent: Agent): WakeSummary[] {
+    // Off, none runs, as in dueTimer; its objects may be a stale snapshot.
+    if (!agent.attentionEnabled) return [];
     const now = seconds();
     const timers = this.host.timers(agent.key);
     const due: WakeSummary[] = [];
@@ -3504,7 +3515,7 @@ export class AgentRunners {
                     ]
                   : ["queued", undefined];
       due.push({
-        id: `${object.slug.replace(/^watch\//, "timer/")}@${state.nextDue}`,
+        id: timerWakeId(object.slug, state.nextDue),
         watch: object.slug.replace(/^watch\//, ""),
         interest_id: interest,
         kind: "timer",
@@ -3588,6 +3599,14 @@ export class AgentRunners {
       const saved = this.host.timers(key)[slug];
       if (timer?.type !== "timer")
         throw new AttentionError("not-found", `no wake ${id}`);
+      // Its saved progress is only this copy's to spend while its
+      // attention is live and it holds the agent.
+      const paused = this.wakesPaused(runner, agent);
+      if (paused)
+        throw new AttentionError(
+          "invalid-operation",
+          `${paused} Try cancelling wake ${id} again once it can.`,
+        );
       // A pending change may rearm, restart or remove it, as in dueTimer.
       if (this.host.changing(key))
         throw new AttentionError(
