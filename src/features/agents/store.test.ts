@@ -921,3 +921,22 @@ it("keeps where attention is stored", async () => {
   await writeRecord(storage, record);
   expect(readRecords(storage)[pubkey]).not.toHaveProperty("attentionStorage");
 });
+
+it("keeps a stopped move's channel and heads, until the attention moves", async () => {
+  const storage = memoryStorage();
+  const attentionMove = { channel: "home", heads: { "interest/a": "e1" } };
+  await writeRecord(storage, { ...record, attentionMove });
+  expect(readRecords(storage)[pubkey]?.attentionMove).toEqual(attentionMove);
+  // A malformed one is no move: nothing it names counts as this device's.
+  storage.setItem(
+    recordKey(pubkey),
+    JSON.stringify({ ...record, attentionMove: "home" }),
+  );
+  expect(readRecords(storage)[pubkey]).not.toHaveProperty("attentionMove");
+  await writeRecord(storage, {
+    ...record,
+    attentionMove,
+    attentionStorage: "relay",
+  });
+  expect(readRecords(storage)[pubkey]).not.toHaveProperty("attentionMove");
+});

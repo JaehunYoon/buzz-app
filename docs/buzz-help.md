@@ -547,8 +547,9 @@ community, or on this device while it can't move there. Buzz moves an
 agent's Attention to its community by itself, once, and the community's copy is
 the one that counts from then on. It never overwrites what the community
 already holds: if another device moved different Attention there first, the
-agent switches to that and this device's differences are dropped. While it
-loads from the community, its watches and timers wait.
+agent switches to that and this device's differences are dropped; while
+another device is still moving it, this one waits. While it loads from the
+community, its watches and timers wait.
 
 ## Smart routing
 

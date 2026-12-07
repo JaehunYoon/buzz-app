@@ -186,9 +186,14 @@ export type AgentRecord = Readonly<{
   /** Where its attention is stored: absent for this record, "relay" for its
    * attention channel, whose set `attention` and `skipped` then mirror. */
   attentionStorage?: "relay";
-  /** The attention channel this device's move began writing to, until it
-   * switches: a later move may finish what it wrote there. */
-  attentionMove?: string;
+  /** This device's move to an attention channel, until it switches: the
+   * channel and the head it wrote for each slug there, so a later move may
+   * finish, change or remove what it wrote, and nothing another writer did. */
+  attentionMove?: AttentionMove;
+}>;
+export type AttentionMove = Readonly<{
+  channel: string;
+  heads: Readonly<Record<string, string>>;
 }>;
 type Stored = { version: 1; agents: Record<string, AgentRecord> };
 
@@ -422,12 +427,25 @@ function readRecord(
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
       : {}),
-    ...(typeof record.attentionMove === "string" &&
-    record.attentionStorage !== "relay"
+    ...(record.attentionStorage !== "relay" &&
+    isAttentionMove(record.attentionMove)
       ? { attentionMove: record.attentionMove }
       : {}),
   };
 }
+
+const isAttentionMove = (value: unknown): value is AttentionMove => {
+  const move = value as Partial<AttentionMove> | null | undefined;
+  return (
+    !!move &&
+    typeof move === "object" &&
+    typeof move.channel === "string" &&
+    !!move.heads &&
+    typeof move.heads === "object" &&
+    !Array.isArray(move.heads) &&
+    Object.values(move.heads).every((head) => typeof head === "string")
+  );
+};
 
 /** Moves records from the old value that held every agent into one key per
  * agent, then removes it. Only that move writes many records at once: after

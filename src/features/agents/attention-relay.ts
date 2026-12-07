@@ -342,17 +342,24 @@ export async function publishChanges(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   set: AttentionSet,
   changes: readonly AttentionEdit[],
+  /** `restore`: whether an added object may restore a removed record (see
+   * `publishChange`). `replaced` collects each write as it lands, so a
+   * caller knows what landed before one failed. */
+  options: Readonly<{
+    restore?: boolean;
+    replaced?: Map<
+      string,
+      { prior: string | undefined; head: string | undefined }
+    >;
+  }> = {},
 ): Promise<Replaced> {
-  const replaced = new Map<
-    string,
-    { prior: string | undefined; head: string | undefined }
-  >();
+  const { restore = true, replaced = new Map() } = options;
   // Every change is checked first, so a refused one leaves none published.
   for (const { slug, value } of changes) if (value) assertStorable(slug, value);
   let current = set;
   for (const change of changes) {
     const prior = current.heads[change.slug];
-    const head = await publishChange(io, current, change);
+    const head = await publishChange(io, current, change, restore);
     replaced.set(change.slug, { prior: prior?.id, head: head?.id });
     const { [change.slug]: _, ...heads } = current.heads;
     current = {
@@ -506,6 +513,9 @@ export async function publishChange(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   set: AttentionSet,
   change: Readonly<{ slug: string; value: AttentionValue | null }>,
+  /** Whether an added object may restore a removed record of its slug; a
+   * move never does, as another writer removed it since. */
+  restore = true,
 ): Promise<RelayHead | null> {
   const { slug, value } = change;
   // It can't check what a record it skipped holds, so only a removal may
@@ -601,6 +611,11 @@ export async function publishChange(
       `${slug} was retired on the relay; choose another ID`,
     );
   if (tag(current, "op") === "delete") {
+    if (!restore)
+      throw new AttentionError(
+        "conflict",
+        `${slug} was removed from its community since this device last held it`,
+      );
     const deleted = headOf(current, d);
     const restored = await send(
       revision({
@@ -670,28 +685,34 @@ export type AttentionMigration = Readonly<{
   skipped: readonly string[];
 }>;
 
-/** What a move of `attention` may write over `set` (Turning relay storage
- * on, step 2): the objects the community lacks. It never overwrites or
- * removes what the community holds, so it writes only to a community that
- * holds none of the agent's attention, or, with `resume`, to one holding
- * part of this device's set, as this device's own move that stopped part way
- * leaves it. Anything else there, another value, an object this device
- * lacks (but an Interest a watch here names) or a record it can't read,
- * means the community's set is kept as it is: undefined. */
+/** What a move of `attention` writes over `set`, the set of an attention
+ * channel the agent is not in yet (Turning relay storage on, step 2). It
+ * never overwrites or removes another writer's record: it adds what the
+ * community lacks, and changes or removes only a record whose head is still
+ * one this device's own move wrote (`mine`, by slug), as a move that stopped
+ * part way leaves it. Anything else there, another value, an object this
+ * device lacks (but an Interest a watch here names) or a record it can't
+ * read, is another device's move: it throws, and nothing is written. */
 export function moveWrites(
   attention: AgentRecord["attention"],
   set: AttentionSet,
-  resume: boolean,
-): AttentionEdit[] | undefined {
+  mine: Readonly<Record<string, string>>,
+): AttentionEdit[] {
   const found = compareAttention(attention, set);
   const named = namedInterests(attention);
-  if (
-    found.skipped.length ||
-    found.extra.some((slug) => !named.has(slug)) ||
-    found.different.some((slug) => set.attention[slug]) ||
-    (set.count > 0 && !resume && found.different.length)
-  )
-    return undefined;
+  const own = (slug: string) =>
+    mine[slug] !== undefined && set.heads[slug]?.id === mine[slug];
+  const removed = found.extra.filter((slug) => !named.has(slug) && own(slug));
+  const others = [
+    ...found.skipped,
+    ...found.extra.filter((slug) => !named.has(slug) && !own(slug)),
+    ...found.different.filter((slug) => set.attention[slug] && !own(slug)),
+  ].sort();
+  if (others.length)
+    throw new AttentionError(
+      "conflict",
+      `another device is moving it there (${others.join(", ")}); it tries again when its community reconnects or after an edit here`,
+    );
   // A writer refuses a change over a limit (NIP-AP Limits): count what the
   // community holds once the move is done, before anything is written.
   const counts = { Interests: 0, watches: 0 };
@@ -703,16 +724,17 @@ export function moveWrites(
         "invalid",
         `The move would leave ${count} ${kind} in its community, over the limit of ${OBJECT_LIMIT}; remove some first`,
       );
-  // Interests before the watches that name them, so a move that stops
-  // leaves no watch without its Interest.
-  return found.different
-    .flatMap((slug) => {
+  // Removed watches, Interests, watches, then removed Interests, so a move
+  // that stops leaves no watch without its Interest.
+  return [
+    ...found.different.flatMap((slug) => {
       const object = attention[slug];
       return object ? [{ slug, value: object.value }] : [];
-    })
-    .sort((a, b) =>
-      rank(a) !== rank(b) ? rank(a) - rank(b) : a.slug < b.slug ? -1 : 1,
-    );
+    }),
+    ...removed.map((slug) => ({ slug, value: null })),
+  ].sort((a, b) =>
+    rank(a) !== rank(b) ? rank(a) - rank(b) : a.slug < b.slug ? -1 : 1,
+  );
 }
 
 /** The slug of each Interest a watch in `attention` names. */
