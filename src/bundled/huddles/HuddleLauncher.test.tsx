@@ -139,11 +139,11 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     );
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     resolvePolicy(policy);
-    const without = await screen.findByRole("button", {
-      name: "Join without transcription",
+    const confirm = await screen.findByRole("button", {
+      name: "Join Huddle",
     });
     list.channels = [];
-    await userEvent.click(without);
+    await userEvent.click(confirm);
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(join).not.toHaveBeenCalled();
     list.channels = [channel];

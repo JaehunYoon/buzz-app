@@ -6,6 +6,7 @@ import type {
 } from "../../features/huddle/service";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Switch } from "../../shared/design-system/ui/Switch";
 
 export function HuddleJoinDialog({
   policy,
@@ -18,7 +19,8 @@ export function HuddleJoinDialog({
   close(): void;
   join(consent?: HuddleJoinTranscription): void;
 }) {
-  const without = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const [transcribe, setTranscribe] = useState(policy.defaultOn ?? false);
   const destination =
     policy.mode === "room"
       ? "the private Huddle chat"
@@ -26,28 +28,29 @@ export function HuddleJoinDialog({
   return (
     <AlertDialog
       title="Join Huddle?"
-      description={`The host suggests joining ${policy.defaultOn ? "with" : "without"} transcription. If you opt in, Buzz sends your microphone audio to your speech-to-text provider and posts your transcript to ${destination}.`}
-      initialFocus={without}
+      description={`With transcription on, Buzz sends your microphone audio to your speech-to-text provider and posts your transcript to ${destination}.`}
+      initialFocus={cancel}
       onClose={close}
       actions={
         <>
-          <Button onClick={close}>Cancel</Button>
-          <Button
-            ref={without}
-            variant={policy.defaultOn ? "subtle" : "primary"}
-            onClick={() => join()}
-          >
-            Join without transcription
+          <Button ref={cancel} onClick={close}>
+            Cancel
           </Button>
           <Button
-            variant={policy.defaultOn ? "primary" : "subtle"}
-            onClick={() => join(policy)}
+            variant="primary"
+            onClick={() => join(transcribe ? policy : undefined)}
           >
-            Join with transcription
+            Join Huddle
           </Button>
         </>
       }
-    />
+    >
+      <Switch
+        label="Transcribe my audio"
+        checked={transcribe}
+        onCheckedChange={setTranscribe}
+      />
+    </AlertDialog>
   );
 }
 

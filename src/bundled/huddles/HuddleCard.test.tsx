@@ -116,6 +116,7 @@ it.each([-3601, 86400, -60, -30, -1, 0])(
       const policy = {
         mode: "origin" as const,
         destination: { channelId: parent },
+        defaultOn: true,
       };
       const verify = vi
         .spyOn(huddles, "joinTranscription")
@@ -130,23 +131,31 @@ it.each([-3601, 86400, -60, -30, -1, 0])(
           /speech-to-text provider.*original conversation in Parent/,
         ),
       ).toBeTruthy();
+      const toggle = screen.getByRole("switch", {
+        name: "Transcribe my audio",
+      });
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(toggle);
       expect(join).not.toHaveBeenCalled();
-      fireEvent.click(
-        screen.getByRole("button", { name: "Join without transcription" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Join Huddle" }));
       expect(join).toHaveBeenLastCalledWith(
         expect.objectContaining({ channelId: parent }),
         room,
         undefined,
       );
+      const offPolicy = { ...policy, defaultOn: false };
+      verify.mockResolvedValue(offPolicy);
       fireEvent.click(screen.getByRole("button", { name: "Join" }));
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Join with transcription" }),
-      );
+      const offToggle = await screen.findByRole("switch", {
+        name: "Transcribe my audio",
+      });
+      expect(offToggle.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(offToggle);
+      fireEvent.click(screen.getByRole("button", { name: "Join Huddle" }));
       expect(join).toHaveBeenLastCalledWith(
         expect.objectContaining({ channelId: parent }),
         room,
-        policy,
+        offPolicy,
       );
       expect(verify).toHaveBeenCalledTimes(2);
     } else if (offset === 0) {
