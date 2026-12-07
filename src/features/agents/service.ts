@@ -1272,6 +1272,8 @@ export type AgentVoicePipe = Omit<
     parentId?: string;
   }>;
   streamTranscript?(): boolean;
+  /** An owner's live transcription permission. Each opt-in has a new signal. */
+  transcriptionSignal?(): AbortSignal | undefined;
   /** The call owner can await a final write that was already started at hangup. */
   trackTranscriptFinal?(final: Promise<void>): void;
   transcriptDisabled?: true;

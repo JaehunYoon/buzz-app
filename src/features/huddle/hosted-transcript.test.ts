@@ -80,6 +80,7 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
         tags: [
           ["h", "design"],
           ["e", "transcript"],
+          ["buzz:message-source", "huddle-transcript"],
         ],
       },
       {
@@ -88,6 +89,7 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
         tags: [
           ["h", "design"],
           ["e", "transcript"],
+          ["buzz:message-source", "huddle-transcript"],
         ],
       },
     ]);
@@ -152,7 +154,10 @@ it.each([
         .fn()
         .mockRejectedValueOnce(new Error("lost receipt"));
       const replace = vi.fn(async () => "final");
-      const original = { event: { id }, delivery: "unknown" };
+      const original = {
+        event: { id, tags: [["buzz:message-source", "huddle-transcript"]] },
+        delivery: "unknown",
+      };
       let pending = [original];
       const dismiss = vi.fn(async () => {
         pending = [];
@@ -283,6 +288,62 @@ it("leaves quietly when the hosted transcript is still starting", async () => {
   try {
     await transcript?.finish();
     expect(report).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+  }
+});
+
+it("bounds stalled relay writes and resumes after the outbox drains", async () => {
+  const controller = new AbortController();
+  try {
+    let options: ListenOptions | undefined;
+    const speech = {
+      backend: () => "hosted",
+      subscribe: () => () => {},
+      listen(next: ListenOptions) {
+        options = next;
+        return { cancel() {} };
+      },
+    } as unknown as Speech;
+    let pending: { event: { id: string; tags: string[][] } }[] = [];
+    const send = vi.fn((input: { tags: string[][] }) => {
+      const id = crypto.randomUUID();
+      pending.push({ event: { ...input, id } });
+      return id;
+    });
+    let online = false;
+    const delivered = vi.fn(async (id: string) => {
+      if (!online) throw new Error("relay offline");
+      pending = pending.filter(({ event }) => event.id !== id);
+    });
+    const session = {
+      outbox: { send, snapshot: () => pending },
+      channelWrites: { delivered },
+    } as unknown as RelaySession;
+    const report = vi.fn();
+    startHostedHuddleTranscript(
+      speech,
+      () => ({}) as MediaStreamTrack,
+      session,
+      "https://community.example",
+      { channelId: "design" },
+      controller.signal,
+      () => true,
+      () => true,
+      report,
+    );
+    for (let i = 0; i < 260; i++)
+      options?.continuous?.onItem(String(i), { final: `Utterance ${i}` });
+    expect(pending.length).toBeGreaterThan(0);
+    expect(pending.length).toBeLessThanOrEqual(8);
+    expect(report).toHaveBeenCalled();
+    const written = send.mock.calls.length;
+    online = true;
+    pending = [];
+    options?.continuous?.onItem("recovery", { final: "The relay is back." });
+    expect(send).toHaveBeenCalledTimes(written + 1);
+    expect(delivered).toHaveBeenCalledTimes(written + 1);
+    expect(pending).toHaveLength(0);
   } finally {
     controller.abort();
   }

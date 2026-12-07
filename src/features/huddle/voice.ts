@@ -32,7 +32,10 @@ export function createHuddleVoices(
     Partial<
       Pick<
         Huddles,
-        "openLocalPlayout" | "subscribeLocalMicrophone" | "trackVoiceTranscript"
+        "openLocalPlayout"
+        | "subscribeLocalMicrophone"
+        | "trackVoiceTranscript"
+        | "transcriptionSignal"
       >
     > & {
       voiceAgent?(): string | undefined;
@@ -277,6 +280,10 @@ export function createHuddleVoices(
               huddles.trackVoiceTranscript?.(call, final),
           }),
           ownerTranscriptDisabled: true,
+          ...(!remoteCall &&
+            huddles.transcriptionSignal && {
+              transcriptionSignal: () => huddles.transcriptionSignal?.(call),
+            }),
           ...(transcription === "off" && { transcriptDisabled: true }),
           ...(transcriptDestination && {
             transcriptDestination:

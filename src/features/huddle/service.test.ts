@@ -1629,6 +1629,58 @@ it.each([
   },
 );
 
+it("starts and stops only local transcription while the Huddle stays connected", async () => {
+  const room = "00000000-0000-4000-8000-000000000002";
+  const provider = remoteSpeech();
+  const h = harness(
+    [
+      {
+        id: destination.channelId,
+        name: "Design",
+        members: [destination.viewer],
+      },
+      {
+        id: room,
+        name: "Huddle",
+        huddle: true,
+        parentChannelId: destination.channelId,
+        huddleTranscript: { channelId: destination.channelId },
+        members: [destination.viewer],
+      },
+    ],
+    undefined,
+    provider.service,
+  );
+  try {
+    await h.service.join(destination, room);
+    h.receive({ type: "connected", room, participants: [destination.viewer] });
+    await vi.waitFor(() =>
+      expect(h.service.snapshot().transcriptionAvailable).toBe(true),
+    );
+    expect(h.service.snapshot().transcriptionEnabled).toBe(false);
+    h.service.setTranscription(true);
+    const consent = h.service.transcriptionSignal(
+      h.service.snapshot().id ?? "",
+    );
+    expect(consent?.aborted).toBe(false);
+    expect(provider.listen).toHaveBeenCalledOnce();
+    h.service.setTranscription(false);
+    expect(consent?.aborted).toBe(true);
+    provider.finish();
+    expect(h.publish).not.toHaveBeenCalled();
+    h.service.setTranscription(true);
+    provider.finish();
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    expect(h.service.snapshot()).toMatchObject({
+      phase: "connected",
+      transcriptionEnabled: true,
+      muted: false,
+    });
+  } finally {
+    await h.dispose();
+  }
+});
+
 it.each([
   "room",
   "off",

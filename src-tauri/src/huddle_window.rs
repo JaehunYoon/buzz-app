@@ -15,6 +15,10 @@ pub(crate) struct View {
     #[serde(default)]
     error: Option<String>,
     muted: bool,
+    #[serde(default)]
+    transcription_enabled: bool,
+    #[serde(default)]
+    transcription_available: bool,
     level: f32,
     dark: bool,
     participants: Vec<Person>,
@@ -61,6 +65,8 @@ struct Discussion {
     conversation: Option<DiscussionConversation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     posting_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posting_channel: Option<String>,
     version: u64,
     history_limited: bool,
     status: String,
@@ -172,6 +178,7 @@ pub(crate) enum Action {
     DirectAudio,
     AgentCrossTalk,
     LiveTranscript,
+    Transcription,
     Mute,
     Leave,
     Minimize,
@@ -277,6 +284,9 @@ fn validate(view: &View) -> Result<()> {
                             .any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
                 })
                 || d.posting_location
+                    .as_ref()
+                    .is_some_and(|name| name.len() > 4096)
+                || d.posting_channel
                     .as_ref()
                     .is_some_and(|name| name.len() > 4096)
                 || !matches!(d.status.as_str(), "loading" | "ready" | "error")
@@ -640,7 +650,7 @@ pub(crate) fn huddle_window_action<R: tauri::Runtime>(
         }
     } else if matches!(
         action,
-        Action::DirectAudio | Action::AgentCrossTalk | Action::LiveTranscript
+        Action::DirectAudio | Action::AgentCrossTalk | Action::LiveTranscript | Action::Transcription
     ) {
         if !matches!(text.as_deref(), Some("on" | "off")) {
             return Err("Invalid Huddle routing setting".into());
@@ -774,6 +784,8 @@ mod tests {
             phase: "connected".into(),
             error: None,
             muted: false,
+            transcription_enabled: false,
+            transcription_available: false,
             level: 0.0,
             dark: false,
             participants: vec![],
@@ -843,6 +855,7 @@ mod tests {
             composer: None,
             conversation: None,
             posting_location: Some("a thread in #general".into()),
+            posting_channel: Some("#general".into()),
             version: 1,
             history_limited: false,
             status: "ready".into(),

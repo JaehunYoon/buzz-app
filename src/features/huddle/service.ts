@@ -38,6 +38,8 @@ export type HuddleSnapshot = Readonly<{
   room?: string;
   transcriptDestination?: ChannelSummary["huddleTranscript"];
   muted: boolean;
+  transcriptionEnabled?: boolean;
+  transcriptionAvailable?: boolean;
   participants: readonly string[];
   listening?: readonly string[];
   thinking?: readonly string[];
@@ -73,6 +75,7 @@ type Attempt = {
   connection: RelaySnapshot;
   abort: AbortController;
   transcriptAbort: AbortController;
+  setTranscription?: (enabled: boolean) => void;
   finishingTranscript?: true;
   finalTranscriptError?: string;
   voiceTranscripts?: Set<Promise<void>>;
@@ -210,7 +213,7 @@ export function createHuddles(
     if (previous && ending && !disposed) {
       previous.finishingTranscript = true;
       transcript = previous.hostedTranscript?.finish();
-      if (!transcript) previous.transcriptAbort.abort();
+      if (!transcript && !voiceFinals.length) previous.transcriptAbort.abort();
     } else previous?.transcriptAbort.abort();
     current = undefined;
     resetActivity();
@@ -270,7 +273,6 @@ export function createHuddles(
               "The microphone transcript did not finish before hangup.",
             ).finally(() => {
               delete previous.finishingTranscript;
-              previous.transcriptAbort.abort();
             }),
           voiceFinals.length &&
             waitForTranscript(
@@ -283,6 +285,7 @@ export function createHuddles(
               "An agent transcript did not finish before hangup.",
             ),
         ]);
+        previous.transcriptAbort.abort();
         // A command that was dispatched may arrive after Cancel; close its exact ID.
         if (previous.opening) {
           await previous.opening.catch(() => {});
@@ -580,38 +583,58 @@ export function createHuddles(
               consent.destination.root === policy.destination.root &&
               consent.destination.parentId === policy.destination.parentId
             : (destination.transcription ?? "origin") === policy.mode);
-        if (!approved || !parentAdmission) return;
-        const track = attempt.audio?.transcriptionTrack;
-        if (!speech || !track) {
-          if (wantsTranscript)
+        if (!policy || !parentAdmission) return;
+        const startTranscription = () => {
+          const controller = attempt.transcriptAbort;
+          const track = attempt.audio?.transcriptionTrack;
+          if (!speech || !track) {
             transcriptError(
               "Microphone transcription is unavailable on this device.",
             );
-          return;
-        }
-        const canTranscribe = () => {
-          const active = relay.snapshot();
-          return (
-            !disposed &&
-            !attempt.transcriptAbort.signal.aborted &&
-            (valid(attempt) || attempt.finishingTranscript === true) &&
-            (active.status === "ready" || active.status === "connecting") &&
-            active.session === connection.session &&
-            active.scope === connection.scope &&
-            accessible() === "allowed"
+            return;
+          }
+          const canTranscribe = () => {
+            const active = relay.snapshot();
+            return (
+              !disposed &&
+              !controller.signal.aborted &&
+              (valid(attempt) || attempt.finishingTranscript === true) &&
+              (active.status === "ready" || active.status === "connecting") &&
+              active.session === connection.session &&
+              active.scope === connection.scope &&
+              accessible() === "allowed"
+            );
+          };
+          attempt.hostedTranscript = startHostedHuddleTranscript(
+            speech,
+            track,
+            connection.session,
+            destination.relayUrl,
+            policy.destination,
+            controller.signal,
+            canTranscribe,
+            () => routing.liveTranscript,
+            transcriptError,
           );
         };
-        attempt.hostedTranscript = startHostedHuddleTranscript(
-          speech,
-          track,
-          connection.session,
-          destination.relayUrl,
-          policy.destination,
-          attempt.transcriptAbort.signal,
-          canTranscribe,
-          () => routing.liveTranscript,
-          transcriptError,
-        );
+        attempt.setTranscription = (enabled) => {
+          if (snapshot.transcriptionEnabled === enabled || !valid(attempt))
+            return;
+          if (enabled) attempt.transcriptAbort = new AbortController();
+          else {
+            attempt.transcriptAbort.abort();
+            delete attempt.hostedTranscript;
+          }
+          const { transcriptError: _previous, ...call } = snapshot;
+          update({ ...call, transcriptionEnabled: enabled });
+          if (enabled) startTranscription();
+        };
+        update({
+          ...snapshot,
+          transcriptionAvailable: true,
+          transcriptionEnabled: false,
+        });
+        if (approved) attempt.setTranscription(true);
       })()
         .catch((error: unknown) => {
           if (!valid(attempt) || !wantsTranscript) return;
@@ -853,6 +876,13 @@ export function createHuddles(
       return () => {
         attempt.microphoneListeners.delete(listener);
       };
+    },
+    transcriptionSignal(call: string) {
+      if (snapshot.id === call && snapshot.transcriptionEnabled)
+        return current?.transcriptAbort.signal;
+    },
+    setTranscription(enabled: boolean) {
+      if (snapshot.phase === "connected") current?.setTranscription?.(enabled);
     },
     voiceListening: voiceSeat("listening"),
     voiceThinking: voiceSeat("thinking"),

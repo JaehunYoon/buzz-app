@@ -13011,6 +13011,61 @@ it("briefs voice with Buzz I/O from the backing session and the originating conv
   }
 });
 
+it("keeps the Realtime briefing within the encoded startup budget", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("Start the backing session.");
+  const { config } = scoped(d);
+  const messages = (channel: string, offset: number) =>
+    Array.from({ length: 20 }, (_, index) => ({
+      id: (offset + index).toString(16).padStart(64, "0"),
+      pubkey: owner,
+      kind: 9,
+      created_at: 100 + offset + index,
+      content: `${channel}-${index}: ${"漢".repeat(380)}`,
+      tags: [["h", channel]],
+    }));
+  const sessionMessages = messages("other-dm", 10);
+  f.events.push(...messages("channel", 40), ...sessionMessages);
+  f.read.mockImplementation((filters) => f.query(filters ?? []));
+  try {
+    await f.runtime.run({ ...d, config, channelId: "other-dm" });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    f.voiceSessionItems.push({
+      type: "dynamicToolCall",
+      namespace: "buzz",
+      tool: "send",
+      success: true,
+      contentItems: [
+        {
+          type: "inputText",
+          text: sessionMessages.map(({ id }) => `sent ${id}`).join("\n"),
+        },
+      ],
+    });
+    await f.complete(0);
+    const connection = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+    });
+    try {
+      const briefing = vi.mocked(openVoice).mock.calls.at(-1)?.[8];
+      expect(briefing).toContain("channel-19:");
+      expect(briefing).toContain("other-dm-19:");
+      expect(briefing).toContain(
+        "Keep information from other conversations private",
+      );
+      expect(new TextEncoder().encode(briefing).length).toBeLessThanOrEqual(
+        8192 * 4,
+      );
+    } finally {
+      await connection.close();
+    }
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("replaces community source policies on voice startup and adopted speech", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();

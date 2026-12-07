@@ -1794,6 +1794,41 @@ test("accepting preserves both request avatars until connected, then moves them 
   ).toBe(true);
 });
 
+test("transcription stays in sync between the call and main window controls", async ({
+  page,
+}) => {
+  await page.goto(`${origin}/tests/fixtures/huddles.html?transcription`);
+  await page
+    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
+    .click();
+  const capsule = page.getByRole("group", {
+    name: "Active Huddle",
+    exact: true,
+  });
+  const companion = page.getByRole("complementary", {
+    name: "Huddle window preview",
+  });
+  const callToggle = companion.getByRole("switch", {
+    name: "Transcription",
+    exact: true,
+  });
+  await expect(callToggle).toBeEnabled();
+  await capsule.getByRole("button", { name: "Audio settings" }).click();
+  const quickToggle = page
+    .getByRole("dialog", { name: "Audio settings", exact: true })
+    .getByRole("switch", { name: "Transcription", exact: true });
+  const initial = (await callToggle.getAttribute("aria-checked")) ?? "false";
+  const changed = initial === "true" ? "false" : "true";
+  await expect(quickToggle).toHaveAttribute("aria-checked", initial);
+  await quickToggle.click();
+  await expect(callToggle).toHaveAttribute("aria-checked", changed);
+  await page.keyboard.press("Escape");
+  await callToggle.click();
+  await expect(callToggle).toHaveAttribute("aria-checked", initial);
+  await capsule.getByRole("button", { name: "Audio settings" }).click();
+  await expect(quickToggle).toHaveAttribute("aria-checked", initial);
+});
+
 // Browser proof: the shared popover/Select portals work in each surface and
 // companion actions update the main-owned selection without moving the call.
 test("audio settings mirror device choices between compact and window controls", async ({
@@ -1810,7 +1845,11 @@ test("audio settings mirror device choices between compact and window controls",
   const companion = page.getByRole("complementary", {
     name: "Huddle window preview",
   });
+  await capsule.getByRole("button", { name: "Mute", exact: true }).click();
   await capsule.getByRole("button", { name: "Audio settings" }).click();
+  await expect(
+    capsule.getByRole("button", { name: "Unmute", exact: true }),
+  ).toBeVisible();
   await page.getByRole("combobox", { name: "Microphone", exact: true }).click();
   await page
     .getByRole("option", { name: "USB microphone", exact: true })
@@ -1820,6 +1859,9 @@ test("audio settings mirror device choices between compact and window controls",
     page.getByRole("dialog", { name: "Audio settings", exact: true }),
   ).toHaveCount(0);
   await companion.getByRole("button", { name: "Audio settings" }).click();
+  await expect(
+    companion.getByRole("button", { name: "Unmute", exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("combobox", { name: "Microphone", exact: true }),
   ).toContainText("USB microphone");

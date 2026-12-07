@@ -1,5 +1,5 @@
 import { huddleRoom } from "./lifecycle";
-import { huddlePostingLocation } from "./bridge";
+import { huddleCreatesCard, huddlePostingLocation } from "./bridge";
 import type { RelaySession } from "../relay/session";
 import type {
   Attachment,
@@ -16,6 +16,7 @@ export type HuddleDiscussion = {
   composer?: string | undefined;
   conversation?: ChannelSummary["huddleTranscript"];
   postingLocation?: string;
+  postingChannel?: string;
   version: number;
   historyLimited: boolean;
   status: "loading" | "ready" | "error";
@@ -253,7 +254,13 @@ export function createHuddleDiscussion(
       return {
         version,
         ...(destination && { conversation: destination }),
-        ...(accessible && { postingLocation }),
+        ...(accessible && {
+          postingLocation,
+          ...(origin &&
+            huddleCreatesCard(origin.channelType) && {
+              postingChannel: `#${Array.from(origin.name).slice(0, 1000).join("")}`,
+            }),
+        }),
         historyLimited:
           (rows.length >= 200 && window.hasMore) || rows.length > 200,
         status:

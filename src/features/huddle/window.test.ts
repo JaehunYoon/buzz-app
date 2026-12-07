@@ -39,6 +39,8 @@ function harness() {
     voiceListening() {},
     voiceThinking() {},
     trackVoiceTranscript() {},
+    transcriptionSignal: () => undefined,
+    setTranscription() {},
     snapshot: () => snapshot,
     subscribe(fn) {
       listeners.add(fn);

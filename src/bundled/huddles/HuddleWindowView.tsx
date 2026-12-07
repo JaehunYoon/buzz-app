@@ -11,6 +11,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useHuddleComposer } from "./HuddleComposer";
 import { HuddleAvatarCloud } from "./HuddleAvatarCloud";
 import { HuddleDiscussionView } from "./HuddleDiscussionView";
+import { Switch } from "../../shared/design-system/ui/Switch";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   ChatCircleIcon,
@@ -160,6 +161,16 @@ function HuddleWindowContent({ view, act, error }: WindowProps) {
               {error || view.error}
             </p>
           )}
+          <Switch
+            label="Transcription"
+            checked={view.transcriptionEnabled === true}
+            disabled={
+              view.phase !== "connected" || !view.transcriptionAvailable
+            }
+            onCheckedChange={(enabled) =>
+              act("transcription", enabled ? "on" : "off")
+            }
+          />
           <div className={styles.windowControlBar}>
             <HuddleAudioSettings
               quiet
