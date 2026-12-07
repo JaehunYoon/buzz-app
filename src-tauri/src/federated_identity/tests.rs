@@ -2134,6 +2134,14 @@ fn saved_reasons(marker: &std::path::Path) -> Vec<endings::Reason> {
         .map(|ending| ending.reason)
         .collect()
 }
+/// The reasons `copy` shows in Settings, which should be the saved list.
+fn shown_reasons(copy: &FederatedIdentity) -> Vec<endings::Reason> {
+    copy.snapshot()
+        .endings
+        .iter()
+        .map(|ending| ending.reason)
+        .collect()
+}
 fn denied() -> (u16, serde_json::Value) {
     (401, serde_json::json!({"error": "session_expired"}))
 }
@@ -2149,11 +2157,16 @@ async fn an_expiry_every_copy_sees_is_one_entry() {
     let expired = Arc::get_mut(&mut session).unwrap();
     expired.record.expires_at = "2000-01-01T00:00:00Z".into();
     expired.raw = Zeroizing::new(serde_json::to_vec(&expired.record).unwrap());
-    for (copy, _) in two_copies(&store, UNREACHABLE, &marker, &session) {
+    let copies = two_copies(&store, UNREACHABLE, &marker, &session);
+    for (copy, _) in &copies {
         assert!(copy.restore().await.status == Status::ReauthenticationRequired);
     }
     assert!(store.raw.lock().unwrap().is_none());
     assert_eq!(saved_reasons(&marker), [endings::Reason::Expired]);
+    // The copy whose removal lost shows the entry the other one saved.
+    for (copy, _) in &copies {
+        assert_eq!(shown_reasons(copy), [endings::Reason::Expired]);
+    }
 }
 
 /// The server ends a session two copies hold: each finds out from its own
@@ -2175,6 +2188,7 @@ async fn a_session_the_server_ended_for_every_copy_is_one_entry() {
     server.await.unwrap();
     for copy in [&first, &second] {
         assert!(copy.snapshot().status == Status::ReauthenticationRequired);
+        assert_eq!(shown_reasons(copy), [endings::Reason::EndedByServer]);
     }
     assert_eq!(saved_reasons(&marker), [endings::Reason::EndedByServer]);
 }
@@ -2185,10 +2199,53 @@ async fn a_sign_out_in_every_copy_is_one_entry() {
     let root = tempfile::tempdir().unwrap();
     let marker = root.path().join("account.signed-out");
     let store = Arc::new(Memory::default());
-    for (copy, _) in two_copies(&store, UNREACHABLE, &marker, &record()) {
+    let copies = two_copies(&store, UNREACHABLE, &marker, &record());
+    for (copy, _) in &copies {
         assert!(copy.sign_out(None).await.status == Status::SignedOut);
     }
     assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
+    for (copy, _) in &copies {
+        assert_eq!(shown_reasons(copy), [endings::Reason::SignedOut]);
+    }
+}
+
+/// Two copies sign out at once. The winner's removal lands first, so the
+/// other copy finds the record gone and reads the list before the winner
+/// saves its entry. Settings reads the list again and shows it.
+#[tokio::test]
+async fn settings_shows_the_ending_a_copy_saves_after_the_other_read_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let path = marker.with_extension("endings");
+    let store = Arc::new(Memory::default());
+    let [(_, _), (loser, _)] = two_copies(&store, UNREACHABLE, &marker, &record());
+    // The winner's removal lands.
+    *store.raw.lock().unwrap() = None;
+    assert!(loser.sign_out(None).await.status == Status::SignedOut);
+    assert!(shown_reasons(&loser).is_empty());
+    // Then the winner saves why it ended.
+    let at = protocol::now().unwrap();
+    endings::push(
+        &mut Vec::new(),
+        Some(&path),
+        at,
+        endings::Reason::SignedOut,
+        None,
+    );
+    loser.for_settings().await;
+    assert_eq!(shown_reasons(&loser), [endings::Reason::SignedOut]);
+    // An entry this copy couldn't save, newer than the saved list, stays.
+    let unsaved = endings::Ending {
+        at: "2099-01-01T00:00:00Z".into(),
+        reason: endings::Reason::Expired,
+        failure: None,
+    };
+    loser.state().snapshot.endings.push(unsaved);
+    loser.for_settings().await;
+    assert_eq!(
+        shown_reasons(&loser),
+        [endings::Reason::SignedOut, endings::Reason::Expired]
+    );
 }
 
 /// One copy signs out and revokes the session; the other copy's next
@@ -2207,6 +2264,9 @@ async fn a_sign_out_the_server_then_denies_is_one_sign_out() {
     server.await.unwrap();
     assert!(second.snapshot().status == Status::ReauthenticationRequired);
     assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
+    for copy in [&first, &second] {
+        assert_eq!(shown_reasons(copy), [endings::Reason::SignedOut]);
+    }
     // One copy: the removal can't even mark the record refused, so the
     // next restore checks it, the server denies it, and that removal wins.
     let root = tempfile::tempdir().unwrap();

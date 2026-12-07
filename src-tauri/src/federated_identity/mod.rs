@@ -942,7 +942,7 @@ impl FederatedIdentity {
     }
     /// The stored session `record` is gone. This copy records why it ended
     /// when its own removal won (`removed`); a copy that removed or
-    /// replaced it first recorded its own.
+    /// replaced it first recorded its own, which this copy then shows.
     fn ending_settled(&self, record: &str, removed: bool) {
         let mut state = self.state();
         let Some(ended) = state.ending.take_if(|ended| ended.revision == record) else {
@@ -950,6 +950,40 @@ impl FederatedIdentity {
         };
         if removed {
             self.note_ending(&mut state, ended.reason, ended.failure);
+            self.publish(&state);
+        } else if self.reload_endings(&mut state) {
+            self.publish(&state);
+        }
+    }
+    /// Shows the endings as saved, after another copy removed or replaced
+    /// the record and saved why it ended. The list stays as it is when it
+    /// can't be read. Whether it changed; the caller publishes.
+    fn reload_endings(&self, state: &mut State) -> bool {
+        let saved = endings::saved(self.0.endings.as_deref());
+        Self::show_endings(state, saved)
+    }
+    fn show_endings(state: &mut State, saved: Option<Vec<endings::Ending>>) -> bool {
+        let Some(saved) = saved else {
+            return false;
+        };
+        let shown = endings::with_unsaved(saved, &state.snapshot.endings);
+        if shown == state.snapshot.endings {
+            return false;
+        }
+        state.snapshot.endings = shown;
+        true
+    }
+    /// The snapshot Settings reads, with the endings as saved now: another
+    /// copy can save one after this copy last read the list, since the copy
+    /// whose removal wins saves only once it has removed the record.
+    pub(crate) async fn for_settings(&self) -> Snapshot {
+        self.refresh_endings();
+        self.restore().await
+    }
+    fn refresh_endings(&self) {
+        let saved = endings::saved(self.0.endings.as_deref());
+        let mut state = self.state();
+        if Self::show_endings(&mut state, saved) {
             self.publish(&state);
         }
     }
@@ -1279,7 +1313,9 @@ impl FederatedIdentity {
     /// Settles the ending a restore found (`ending`): recorded once the
     /// restore's own removal of its record won, so the record is `gone`,
     /// and kept until one wins when that removal failed. A record found gone
-    /// or replaced drops any ending kept for it. Whether one was recorded.
+    /// or replaced drops any ending kept for it, and shows the endings as
+    /// saved, since the copy that removed it may have saved one. Whether an
+    /// ending was recorded or the shown list changed.
     fn settle_ending(&self, state: &mut State, ending: Option<Ended>, gone: bool) -> bool {
         if !gone {
             if ending.is_some() {
@@ -1289,7 +1325,7 @@ impl FederatedIdentity {
         }
         state.ending = None;
         let Some(ended) = ending else {
-            return false;
+            return self.reload_endings(state);
         };
         self.note_ending(state, ended.reason, ended.failure);
         true
@@ -1883,7 +1919,7 @@ pub(crate) async fn federated_identity_snapshot(
 ) -> Result<Snapshot, String> {
     Ok(host
         .server_for_command(relay.as_deref(), server.as_deref())?
-        .restore()
+        .for_settings()
         .await)
 }
 /// Every configured sign-in server's session, the build's Builderlab first.
@@ -1893,7 +1929,7 @@ pub(crate) async fn federated_identity_servers(
 ) -> Result<Vec<Snapshot>, String> {
     let mut snapshots = Vec::new();
     for server in host.servers() {
-        snapshots.push(server.restore().await);
+        snapshots.push(server.for_settings().await);
     }
     Ok(snapshots)
 }

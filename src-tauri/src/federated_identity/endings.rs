@@ -53,8 +53,15 @@ pub(crate) struct Ending {
 /// read on its own: one this version doesn't know (a newer reason or field)
 /// is left out, and the others are kept.
 pub(super) fn load(path: Option<&Path>) -> Vec<Ending> {
-    let entries = path.map(read).and_then(Result::ok).unwrap_or_default();
-    known(&entries)
+    saved(path).unwrap_or_default()
+}
+
+/// The endings saved at `path`, or `None` when none can be read, so a copy
+/// can show what another copy saved without losing its own list. A list
+/// that was saved never empties, so an empty one means nothing to show.
+pub(super) fn saved(path: Option<&Path>) -> Option<Vec<Ending>> {
+    let endings = known(&read(path?).ok()?);
+    (!endings.is_empty()).then_some(endings)
 }
 
 /// The entries saved at `path`, each as saved, including those this
@@ -93,8 +100,9 @@ fn known(entries: &[serde_json::Value]) -> Vec<Ending> {
 /// Adds an ending at `at` (Unix seconds) to the list saved at `path`, and
 /// sets `endings` to the list as saved: every copy's entries and this one.
 /// When the list can't be saved, the entry is still added to `endings`,
-/// until the next save that succeeds sets `endings` to the saved list,
-/// which doesn't hold it.
+/// and kept while the list is read again (`with_unsaved`), until the next
+/// save that succeeds sets `endings` to the saved list, which doesn't hold
+/// it.
 pub(super) fn push(
     endings: &mut Vec<Ending>,
     path: Option<&Path>,
@@ -163,6 +171,22 @@ fn still_unconfirmed(entries: &[serde_json::Value]) -> bool {
         .is_some_and(|ending| ending.reason == Reason::NotConfirmed)
 }
 
+/// The `saved` list as this copy shows it: with the entries of `shown`
+/// newer than every saved one, which this copy couldn't save, or saved
+/// after `saved` was read.
+pub(super) fn with_unsaved(mut saved: Vec<Ending>, shown: &[Ending]) -> Vec<Ending> {
+    // The latest time, not the last entry's: a clock set back saves an
+    // older time last.
+    let newest = saved
+        .iter()
+        .map(|ending| ending.at.clone())
+        .max()
+        .unwrap_or_default();
+    saved.extend(shown.iter().filter(|ending| ending.at > newest).cloned());
+    keep_newest(&mut saved);
+    saved
+}
+
 fn keep_newest<T>(entries: &mut Vec<T>) {
     let excess = entries.len().saturating_sub(KEPT);
     entries.drain(..excess);
@@ -187,6 +211,24 @@ mod tests {
         assert_eq!(endings.len(), KEPT);
         assert_eq!(endings.last().unwrap().at, "1970-01-01T00:00:19Z");
         assert_eq!(load(Some(&path)), endings);
+    }
+
+    /// A list saved after the clock was set back shows each saved entry
+    /// once, and the unsaved ones after it.
+    #[test]
+    fn a_list_saved_after_the_clock_went_back_shows_each_entry_once() {
+        let ending = |at: &str| Ending {
+            at: at.into(),
+            reason: Reason::NotConfirmed,
+            failure: None,
+        };
+        let saved = vec![
+            ending("2026-12-07T10:00:00Z"),
+            ending("2026-12-07T09:00:00Z"),
+        ];
+        assert_eq!(with_unsaved(saved.clone(), &saved), saved);
+        let shown = [saved.clone(), vec![ending("2026-12-07T11:00:00Z")]].concat();
+        assert_eq!(with_unsaved(saved, &shown), shown);
     }
 
     /// Two copies of Buzz each loaded the list when they started; each one's
