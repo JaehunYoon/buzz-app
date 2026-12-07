@@ -22,6 +22,7 @@ import {
   withWakes,
 } from "../../features/agents/session-usage";
 import {
+  standaloneEnds,
   standaloneSessions,
   usageOn,
 } from "../../features/agents/standalone-sessions";
@@ -459,7 +460,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
                 : [],
             ),
           );
-          return runtime.withLauncherSessionIds(agent.key, [
+          // A one-off turn's session counts only while its record lasts:
+          // its thread is deleted, or was never kept, once the record ends.
+          const ends = new Map(
+            starts.map(({ id, at }) => [id, standaloneEnds(at)]),
+          );
+          const sessions = await runtime.withLauncherSessionIds(agent.key, [
             ...(await withWakes(
               await readUsage(
                 { spawn, readFile, usage: usageCache(agent) },
@@ -472,6 +478,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
             )),
             ...recorded,
           ]);
+          return sessions.map((session) => {
+            const expiresAt = ends.get(session.id);
+            return expiresAt === undefined
+              ? session
+              : { ...session, expiresAt };
+          });
         },
       }),
     provider: {

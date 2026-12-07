@@ -44,6 +44,7 @@ import {
   dayStart,
   DEFAULT_DAYS,
   lastDays,
+  current,
   merge,
   modelName,
   type Period,
@@ -535,7 +536,12 @@ export function UsagePage({
         (agent) => unseen.includes(agent) || load.widening?.has(keyOf(agent)),
       ),
       result: stats(
-        load.usage.filter((entry) => included(entry.agent)),
+        // What a pending or failed read left shown drops what has since ended.
+        load.usage.flatMap((entry) =>
+          included(entry.agent)
+            ? [{ ...entry, sessions: current(entry.sessions) }]
+            : [],
+        ),
         period,
         new Set(failed.map((agent) => agent.type)),
         readable,

@@ -398,18 +398,26 @@ it("marks Other partial when an agent whose harness lost sessions read none", ()
   expect(partial("timer/daily")).toBe(false);
 });
 
-it("replaces a session's snapshot only with a complete one, and keeps sessions a read missed", () => {
+it("replaces a session's snapshot only with a complete one, and keeps sessions a read missed until their record ends", () => {
   const kept = [
     session("a", [seen(today, full(1))]),
     session("b", [seen(today, full(2))]),
     session("c", [seen(today, full(3))]),
+    // A one-off turn's, whose record is all there is of it: once the record
+    // ends, a read no longer has it, and the page must drop it too.
+    session("ended", [seen(today, full(5))], { expiresAt: now - 1 }),
+    session("kept", [seen(today, full(6))], { expiresAt: now }),
   ];
   const gap = ["A subagent’s transcript is gone"];
-  const merged = merge(kept, [
-    session("a", [seen(today, full(10))], { revision: "a2" }),
-    session("b", [seen(today, full(20))], { revision: "b2", gaps: gap }),
-    session("d", [seen(today, full(4))], { gaps: gap }),
-  ]);
+  const merged = merge(
+    kept,
+    [
+      session("a", [seen(today, full(10))], { revision: "a2" }),
+      session("b", [seen(today, full(20))], { revision: "b2", gaps: gap }),
+      session("d", [seen(today, full(4))], { gaps: gap }),
+    ],
+    now,
+  );
   expect(
     merged.map((entry) => [
       entry.id,
@@ -422,6 +430,7 @@ it("replaces a session's snapshot only with a complete one, and keeps sessions a
     // The earlier snapshot stands, with the gap reported.
     ["b", "b", 2, gap],
     ["c", "c", 3, []],
+    ["kept", "kept", 6, []],
     ["d", "d", 4, gap],
   ]);
 });

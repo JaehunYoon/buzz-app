@@ -680,7 +680,8 @@ export type UsageObservation = Readonly<{
  * A snapshot without `gaps` is complete: it replaces whatever a consumer kept
  * for the session. An incomplete one should leave the consumer's previous
  * snapshot in place and report the gap. A session missing from a later read
- * is not deleted: its source may be gone, not its usage.
+ * is not deleted: its source may be gone, not its usage, unless its
+ * `expiresAt` has passed.
  */
 export type SessionUsage = Readonly<{
   /** The harness's own session id, opaque to others. */
@@ -699,6 +700,11 @@ export type SessionUsage = Readonly<{
    * `catch-up/ID` or `source/ID`), as `runOnce` was given it. Left out when
    * it did not start from one, or the harness does not say. */
   wake?: string;
+  /** When the record that is the harness's only sign of the session ends, in
+   * milliseconds, as a one-off turn's whose transcript is not kept. Past it,
+   * no read has the session, and a consumer drops what it kept of it. Left
+   * out when the session's usage stays with its transcript. */
+  expiresAt?: number;
   startedAt: number;
   lastAt: number;
   observations: readonly UsageObservation[];

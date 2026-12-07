@@ -42,6 +42,7 @@ vi.stubGlobal(
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.useRealTimers();
 });
 
 const owner = "f".repeat(64);
@@ -929,20 +930,29 @@ it("shows what it read at once on reopening while an agent is still read", async
   ).toContain("Waiting for every agent");
 });
 
-it("keeps showing what it read before when a refresh fails", async () => {
+it("keeps showing what it read before when a refresh fails, but no session whose record has since ended", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
   let fail = false;
+  // A one-off turn's, counted only while its record lasts.
+  const once = {
+    ...session("once", 250_000),
+    wake: "timer/daily",
+    expiresAt: Date.now() + 60_000,
+  };
   render(
     <UsagePage
       agents={host([agent("Pixel")], async () => {
         if (fail) throw new Error("no workspace");
-        return [session("a", 250_000)];
+        return [session("a", 250_000), once];
       })}
       open={vi.fn()}
     />,
   );
   const hero = await screen.findByRole("region", { name: "Estimated cost" });
-  expect(within(hero).getByText("$1.00")).toBeTruthy();
+  expect(within(hero).getByText("$2.00")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "By routine" })).toBeTruthy();
   fail = true;
+  vi.setSystemTime(Date.now() + 120_000);
   await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
   expect((await screen.findByRole("status")).textContent).toContain(
     "Couldn’t read the sessions of Pixel: no workspace. Showing what was read before.",
@@ -952,6 +962,7 @@ it("keeps showing what it read before when a refresh fails", async () => {
       "$1.00",
     ),
   ).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "By routine" })).toBeNull();
 });
 
 it("estimates Codex's cost, and says the estimate is best effort", async () => {

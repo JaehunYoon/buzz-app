@@ -1,14 +1,20 @@
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AgentType } from "../../features/agents/service";
+import type { AgentType, SessionUsage } from "../../features/agents/service";
+import type { HostProcessOptions } from "../../features/host/service";
+import { merge } from "../usage/stats";
+import type { Wire } from "./rpc";
 import { CodexLogoIcon } from "../../shared/design-system/icons";
 import { CodexRuntime } from "./runtime";
 import { CodexSetup } from "./setup";
 import { CodexProvider } from "./tabs";
 import { readUsage } from "./usage";
 import { apply, inject, MAINTENANCE_MS } from "./index";
-import { standaloneSessions } from "../../features/agents/standalone-sessions";
+import {
+  expireStandaloneSessions,
+  standaloneSessions,
+} from "../../features/agents/standalone-sessions";
 import { localStore } from "../../features/agents/store";
 import { apply as applyClaude } from "../claude-code/index";
 import { apply as applyGoose } from "../goose/index";
@@ -574,4 +580,177 @@ it("gives a bound conversation its launcher session id beside a timer turn, whic
   expect(found[0]?.revision).not.toBe("r");
   expect(found[1]).not.toHaveProperty("launcherSessionId");
   expect(found[1]).toMatchObject({ observations: [observation] });
+});
+
+it("across restarts, reuses a settled conversation's cache, counts each timer once with its wake, and drops one-off turns once their record ends, on the page too", async () => {
+  const DAY = 86_400_000;
+  const day0 = Date.UTC(2026, 9, 16, 9);
+  vi.useFakeTimers({ toFake: ["Date"], now: day0 + 3_600_000 });
+  const key = "a".repeat(64);
+  const line = (type: string, payload: Record<string, unknown>) =>
+    JSON.stringify({ timestamp: new Date(day0).toISOString(), type, payload });
+  const said = (role: string, text: string) =>
+    line("response_item", {
+      type: "message",
+      role,
+      content: [{ type: "input_text", text }],
+    });
+  const rollout = (asked: string) =>
+    [
+      said(
+        "developer",
+        `You are Sol (pubkey ${key}), a coding agent in Buzz.\nTeam:\n- Relay (pubkey ${"b".repeat(64)})`,
+      ),
+      line("turn_context", { model: "gpt-a" }),
+      said("user", asked),
+      line("token_usage_record", {
+        response_id: `resp-${asked.length}`,
+        usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 },
+      }),
+    ].join("\n");
+  const files: Record<string, string> = {
+    "talk.jsonl": rollout(
+      `<context>\n{"channel_id":"chan","session_scope":"thread","session_thread":"${"c".repeat(64)}"}\n</context>\n<buzz-event>\n{"id":"e"}\n</buzz-event>`,
+    ),
+    // An earlier build's timer thread: it names no conversation.
+    "legacy.jsonl": rollout("<watch-task>\nTimer: hourly\n</watch-task>"),
+  };
+  const threads = ["talk", "legacy"].map((id) => ({
+    id,
+    name: `Buzz ${id} · Sol`,
+    path: `${id}.jsonl`,
+    updatedAt: (day0 + 1000) / 1000,
+  }));
+  /** Codex's app-server, as far as Usage asks it: both threads stay. */
+  const spawn = async (_id: string, options: HostProcessOptions = {}) => {
+    let exit!: (code: number) => void;
+    const exited = new Promise<number>((resolve) => {
+      exit = resolve;
+    });
+    return {
+      write: async (text: string) => {
+        const wire: Wire = JSON.parse(text);
+        if (wire.id == null) return;
+        const params = wire.params as Record<string, unknown>;
+        const thread = threads.find(({ id }) => id === params.threadId);
+        const reply =
+          wire.method === "thread/list"
+            ? {
+                result: {
+                  data: params.parentThreadId
+                    ? []
+                    : threads.filter(({ name }) =>
+                        name.includes(String(params.searchTerm)),
+                      ),
+                  nextCursor: null,
+                },
+              }
+            : wire.method === "thread/read"
+              ? thread
+                ? { result: { thread } }
+                : { error: { code: -32600, message: "thread not loaded" } }
+              : { result: {} };
+        options.onStdout?.(`${JSON.stringify({ id: wire.id, ...reply })}\n`);
+      },
+      end: async () => exit(0),
+      kill: async () => exit(1),
+      exited,
+    };
+  };
+  const reads: string[] = [];
+  const { readUsage: real } =
+    await vi.importActual<typeof import("./usage")>("./usage");
+  vi.mocked(readUsage).mockImplementation(real);
+  const launcher = crypto.randomUUID().toLowerCase();
+  vi.spyOn(
+    CodexRuntime.prototype as unknown as { localBindings: () => unknown },
+    "localBindings",
+  ).mockReturnValue({
+    talk: {
+      threadId: "talk",
+      gateway: {
+        v: 1,
+        client_session_id: launcher,
+        identity: {
+          agent_pubkey: key,
+          community_id: crypto.randomUUID().toLowerCase(),
+          human_pubkey: "b".repeat(64),
+        },
+      },
+    },
+  });
+  const storage = localStore(localStorage);
+  /** A fresh Buzz process: a new plugin and app-server, the same storage and
+   * persistent usage cache. */
+  const open = async (since: number) => {
+    const type = applied(undefined, apply, storage, {
+      spawn,
+      readFile: async (path: string) => {
+        reads.push(path);
+        return new TextEncoder().encode(files[path]);
+      },
+    });
+    if (!type?.usage) throw new Error("Codex usage is not registered");
+    return type.usage({ key, pubkey: key, name: "Sol" } as never, {
+      since,
+      signal: new AbortController().signal,
+    });
+  };
+  const ids = (sessions: readonly SessionUsage[]) =>
+    sessions.map(({ id, wake }) => [id, wake]).sort();
+
+  // As main's build read it: the timer thread is no one's, and that miss is
+  // cached with the conversation.
+  expect(ids(await open(day0 - DAY))).toEqual([["talk", undefined]]);
+  expect(reads.sort()).toEqual(["legacy.jsonl", "talk.jsonl"]);
+  // Saved under main's own stamp, so main's cached reads stay valid.
+  expect(persisted.get(`${key}/talk`)?.stamp).toBe(
+    JSON.stringify([["talk", "talk.jsonl", (day0 + 1000) / 1000]]),
+  );
+  const sessions = standaloneSessions(storage, "codex", key);
+  await sessions.add("legacy", "timer/hourly");
+  await sessions.record(
+    "ephemeral",
+    day0,
+    {
+      lastAt: day0 + 1000,
+      gaps: [],
+      observations: [
+        { at: day0 + 1000, model: "gpt-a", tokens: { input: 7, output: 1 } },
+      ],
+    },
+    "watch/deploys",
+  );
+
+  vi.setSystemTime(day0 + DAY);
+  reads.length = 0;
+  const warm = await open(day0 - DAY);
+  // The conversation comes from the cache; the cached miss is read again now
+  // the record has the timer thread.
+  expect(reads).toEqual(["legacy.jsonl"]);
+  expect(ids(warm)).toEqual([
+    ["ephemeral", "watch/deploys"],
+    ["legacy", "timer/hourly"],
+    ["talk", undefined],
+  ]);
+  const byId = new Map(warm.map((session) => [session.id, session]));
+  expect(byId.get("talk")).toMatchObject({ launcherSessionId: launcher });
+  expect(byId.get("talk")).not.toHaveProperty("expiresAt");
+  expect(byId.get("legacy")?.observations).toHaveLength(1);
+  expect(byId.get("ephemeral")?.observations).toHaveLength(1);
+  // No one-off turn's count enters the year-long cache: the recorded turn's
+  // is not there, and the timer thread's still holds main's miss.
+  expect([...persisted.keys()].sort()).toEqual([
+    `${key}/legacy`,
+    `${key}/talk`,
+  ]);
+  expect(persisted.get(`${key}/legacy`)?.value).toBeUndefined();
+
+  // Past the record's 32 days, even a 90-day read has only the
+  // conversation, and the page that kept the earlier read agrees.
+  vi.setSystemTime(day0 + 34 * DAY);
+  await expireStandaloneSessions(storage);
+  const fresh = await open(day0 + 34 * DAY - 90 * DAY);
+  expect(ids(fresh)).toEqual([["talk", undefined]]);
+  expect(ids(merge(warm, fresh))).toEqual([["talk", undefined]]);
 });

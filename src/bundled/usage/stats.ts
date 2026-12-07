@@ -149,12 +149,23 @@ export const DEFAULT_DAYS = 30;
 export const since = (period: Period) =>
   dayStart(period.start, dayCount(period));
 
+/** The sessions still counted at `now`: those whose record has not ended. */
+export const current = (
+  sessions: readonly SessionUsage[],
+  now = Date.now(),
+): SessionUsage[] =>
+  sessions.filter(
+    ({ expiresAt }) => expiresAt === undefined || expiresAt >= now,
+  );
+
 /** A new read's snapshots over those kept from earlier, as `SessionUsage`
  * says: a complete snapshot replaces the session's earlier one; an incomplete
- * one leaves it, with the new read's gaps; sessions the read missed stay. */
+ * one leaves it, with the new read's gaps; sessions the read missed stay,
+ * unless their record ended before `now`. */
 export function merge(
   kept: readonly SessionUsage[],
   read: readonly SessionUsage[],
+  now = Date.now(),
 ): SessionUsage[] {
   const sessions = new Map(kept.map((session) => [session.id, session]));
   for (const session of read) {
@@ -166,7 +177,7 @@ export function merge(
         : session,
     );
   }
-  return [...sessions.values()];
+  return current([...sessions.values()], now);
 }
 
 /** `unread` names the harnesses of agents whose latest read failed, so their

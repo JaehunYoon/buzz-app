@@ -49,6 +49,9 @@ export const usageOn = (cards: Pick<SettingsCards, "has">) => () =>
 /** Usage reads 30 days back, and a turn can answer a day after it started. */
 export const STANDALONE_DAYS = 32;
 const DAY = 86_400_000;
+/** When the record of a session started at `at` ends: `list` has it until
+ * then, and never after. */
+export const standaloneEnds = (at: number) => at + STANDALONE_DAYS * DAY;
 /** Each agent type's sessions still to clean up, of every agent, by day. */
 export const CLEANUP_PREFIX = "buzz.standalone-cleanup.v1:";
 /** Where each agent type's cleanup passes reached: the last session one
@@ -216,12 +219,13 @@ export function standaloneSessions(
   };
   const cutoff = () => now() - STANDALONE_DAYS * DAY;
   const kept = () => {
-    const after = cutoff();
+    const time = now();
+    const after = time - STANDALONE_DAYS * DAY;
     return days()
       .flatMap(({ key, day }) =>
         (day + 1) * DAY <= after ? [] : read(storage.get(key)),
       )
-      .filter(([, at]) => at >= after)
+      .filter(([, at]) => standaloneEnds(at) >= time)
       .sort((a, b) => a[1] - b[1]);
   };
   /** What is due to clean up, oldest first, each with the key of the value
