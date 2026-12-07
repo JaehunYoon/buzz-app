@@ -22,6 +22,8 @@ import { BESTIE_TOOLS, callBestieTool, isBestieTool } from "./bestie";
 import type { BuzzClient, Context } from "./client";
 import {
   callToolOperation,
+  scopeToolMemory,
+  toolMemoryNamespace,
   type AgentToolOperation,
   type AgentToolProof,
 } from "../features/agents/tool-operation";
@@ -49,6 +51,7 @@ export type AddedTool = Readonly<{
   inputSchema: Readonly<Record<string, unknown>>;
   /** A provider operation checked with these exact tool arguments. */
   operation?: AgentToolOperation;
+  [toolMemoryNamespace]?: string | undefined;
   /** Runs as the agent in `context`. Use `client.signal` to cancel waits and
    * check it before external writes. A throw is a tool error for the agent. */
   call(
@@ -290,7 +293,7 @@ async function dispatchSessionTool(
     // A plugin's tool doesn't get the agent's device settings, Bestie or
     // the owner's workspaces.
     const { settings: _, bestie: __, workspaces: ___, ...plugin } = client;
-    return tool.call(plugin, context, args);
+    return tool.call(scopeToolMemory(plugin, tool), context, args);
   }
   if (isSoloWorkerTool(name)) return callSoloWorkerTool(client, name, args);
   if (isPluginTool(name)) return callPluginTool(client, context, name, args);

@@ -148,7 +148,11 @@ import {
   type AgentReads,
 } from "./reads";
 import { AgentInbox } from "./inbox";
-import { createToolOperation, type AgentToolProvider } from "./tool-operation";
+import {
+  createToolOperation,
+  toolMemoryNamespace,
+  type AgentToolProvider,
+} from "./tool-operation";
 import {
   assignConversationFolder as assignFolder,
   ALREADY_STARTED,
@@ -4832,30 +4836,7 @@ export class AgentsService extends Service implements Agents {
     this.addedTools.register(this.ctx, {
       ...tool,
       id: tool.name,
-      call(client, context, args, proof) {
-        if (!client.readMemoryScope)
-          return tool.call(client, context, args, proof);
-        const { readMemoryScope, ...rest } = client;
-        return tool.call(
-          {
-            ...rest,
-            ...(namespace
-              ? {
-                  readMemoryScope(prefix, signal, strong) {
-                    if (!prefix.startsWith(namespace))
-                      throw new Error(
-                        "Memory prefix is outside this plugin's namespace",
-                      );
-                    return readMemoryScope(prefix, signal, strong);
-                  },
-                }
-              : {}),
-          },
-          context,
-          args,
-          proof,
-        );
-      },
+      [toolMemoryNamespace]: namespace,
     });
     this.ctx.effect(() => {
       this.toolNames.add(tool.name);

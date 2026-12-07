@@ -26,6 +26,25 @@ export type AgentToolProvider = Readonly<{
   ): AgentToolAuthority;
 }>;
 
+export const toolMemoryNamespace = Symbol("toolMemoryNamespace");
+
+export function scopeToolMemory(
+  client: BuzzClient,
+  tool: AddedTool,
+): BuzzClient {
+  const { readMemoryScope, ...rest } = client;
+  const namespace = tool[toolMemoryNamespace];
+  if (!readMemoryScope || !namespace) return rest;
+  return {
+    ...rest,
+    readMemoryScope(prefix, signal, strong) {
+      if (!prefix.startsWith(namespace))
+        throw new Error("Memory prefix is outside this plugin's namespace");
+      return readMemoryScope(prefix, signal, strong);
+    },
+  };
+}
+
 type NativeCall = Readonly<{ signal: AbortSignal; check(): void }>;
 type Binding = Readonly<{
   viewer: string;
@@ -149,8 +168,9 @@ export async function callToolOperation(
     check();
     // Nor the owner's workspaces: only the agent's own tools file in them.
     const { settings: _, workspaces: __, ...plugin } = client;
+    const scoped = Object.freeze(scopeToolMemory(plugin, tool));
     const authority = Object.freeze({
-      client: Object.freeze(plugin),
+      client: scoped,
       context,
       signal: native.signal,
       viewer: current.viewer,
@@ -159,7 +179,7 @@ export async function callToolOperation(
     });
     const proof = Object.freeze({}) as AgentToolProof;
     proofs.set(proof, { operation, args: input, authority, claimed: false });
-    return await tool.call(plugin, context, args, proof);
+    return await tool.call(scoped, context, args, proof);
   } finally {
     active = false;
     current.release();

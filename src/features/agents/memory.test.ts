@@ -410,6 +410,57 @@ it("reads older scoped records across empty pages and requires explicit exhausti
   }
 });
 
+it("keeps the newest scoped tombstone and suppresses older values across pages", async () => {
+  const prefix = "mem/fixture/";
+  const slug = `${prefix}deleted`;
+  const tombstone = { slug, createdAt: 150 };
+  const page = vi
+    .fn<import("./memory").MemoryPageReader>()
+    .mockResolvedValueOnce({
+      status: "more",
+      cursor: [150, "a".repeat(64)],
+      listing: { entries: [], deleted: [tombstone], partial: false },
+    })
+    .mockResolvedValueOnce({
+      status: "more",
+      cursor: [149, "b".repeat(64)],
+      listing: {
+        entries: [],
+        deleted: [{ slug, createdAt: 149 }],
+        partial: false,
+      },
+    })
+    .mockResolvedValueOnce({
+      status: "exhausted",
+      listing: {
+        entries: [
+          { slug, createdAt: 148, eventId: "c".repeat(64), body: "old" },
+        ],
+        partial: false,
+      },
+    });
+  const owner = createAgentMemories(
+    async () => listing("other"),
+    viewer,
+    () => true,
+    undefined,
+    page,
+  );
+  try {
+    const { readScope } = owner.capability;
+    assert.exists(readScope);
+    expect(
+      await readScope(agent, prefix, new AbortController().signal, true),
+    ).toEqual({
+      entries: [],
+      deleted: [tombstone],
+      partial: false,
+    });
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("scoped owner views clear their reads on revocation without leaking the unscoped cache", async () => {
   const prefix = "mem/fixture/";
   const empty = { entries: [], partial: false };

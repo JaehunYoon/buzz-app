@@ -82,11 +82,16 @@ async function collectScope(
   signal: AbortSignal,
 ): Promise<MemoryListing> {
   const entries: MemoryEntry[] = [];
+  const deleted: NonNullable<MemoryListing["deleted"]>[number][] = [];
   const seen = new Set<string>();
   let cursor: MemoryCursor | undefined;
   let bytes = 0;
   const result = (partial: boolean) =>
-    Object.freeze({ entries: freezeArray(entries), partial });
+    Object.freeze({
+      entries: freezeArray(entries),
+      ...(deleted.length ? { deleted: freezeArray(deleted) } : {}),
+      partial,
+    });
   const bounded = AbortSignal.any([
     signal,
     AbortSignal.timeout(SCOPED_MEMORY_TIMEOUT_MS),
@@ -108,7 +113,13 @@ async function collectScope(
       seen.add(entry.slug);
       entries.push(entry);
     }
-    for (const item of page.listing.deleted ?? []) seen.add(item.slug);
+    for (const item of page.listing.deleted ?? []) {
+      if (seen.has(item.slug)) continue;
+      bytes += new TextEncoder().encode(JSON.stringify(item)).length;
+      if (bytes > SCOPED_MEMORY_TEXT_BYTES) return result(true);
+      seen.add(item.slug);
+      deleted.push(item);
+    }
     if (page.status === "exhausted") return result(false);
     const next = page.cursor;
     if (

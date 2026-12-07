@@ -16753,18 +16753,22 @@ it("binds a plugin tool's scoped memory read to its registered namespace", async
       return JSON.stringify(listing);
     },
   });
-  const tool = service
-    .tools()
-    .find((entry) => entry.name === "memory_scope_test");
-  if (!tool) throw new Error("Scoped memory tool is unavailable");
   const client = { readMemoryScope } as unknown as BuzzClient;
-  await expect(
-    tool.call(client, {}, { prefix: "mem/example_tables_other/" }),
-  ).rejects.toThrow("outside this plugin");
+  const read = (prefix: string) =>
+    callSessionTool(
+      client,
+      {},
+      "memory_scope_test",
+      { prefix },
+      service.tools(),
+    );
+  await expect(read("mem/example_tables_other/")).rejects.toThrow(
+    "outside this plugin",
+  );
   expect(readMemoryScope).not.toHaveBeenCalled();
-  expect(
-    await tool.call(client, {}, { prefix: "mem/example_tables/tasks/" }),
-  ).toBe(JSON.stringify({ entries: [], partial: false }));
+  await expect(read("mem/example_tables/tasks/")).resolves.toBe(
+    JSON.stringify({ entries: [], partial: false }),
+  );
   expect(readMemoryScope).toHaveBeenCalledExactlyOnceWith(
     "mem/example_tables/tasks/",
     signal,
@@ -27307,12 +27311,14 @@ it("checks a provider operation and admits one exact proposal from a consumer to
     .plugin(() => {});
   await consumer.await();
   const controller = new AbortController();
+  const readMemoryScope = vi.fn(async () => ({ entries: [], partial: false }));
   const client = appClient(handle, {
     nativeCall: () => {},
     signal: controller.signal,
     callSignal: controller.signal,
     read: vi.fn(),
     memories: async () => ({ entries: [], partial: false }),
+    readMemoryScope,
   });
   const entered = runnerGate<void>();
   const release = runnerGate<void>();
@@ -27332,7 +27338,7 @@ it("checks a provider operation and admits one exact proposal from a consumer to
     description: "Propose a question.",
     inputSchema: { type: "object" },
     operation: provider.operation,
-    async call(_client, context, args, issued) {
+    async call(client, context, args, issued) {
       if (!issued) throw new Error("Expected operation proof");
       proof = issued;
       expect(context).toEqual({ channel, root: "root" });
@@ -27348,6 +27354,19 @@ it("checks a provider operation and admits one exact proposal from a consumer to
         "No matching",
       );
       authority = provider.resolve(issued, args);
+      expect(authority.client).toBe(client);
+      const read = authority.client.readMemoryScope;
+      if (!read) throw new Error("Expected scoped memory capability");
+      await read("mem/consumer/records/", controller.signal, true);
+      expect(readMemoryScope).toHaveBeenCalledExactlyOnceWith(
+        "mem/consumer/records/",
+        expect.any(AbortSignal),
+        true,
+      );
+      expect(() =>
+        read("mem/consumer_other/records/", controller.signal, true),
+      ).toThrow("outside this plugin");
+      expect(readMemoryScope).toHaveBeenCalledTimes(1);
       expect(authority.client.key).toBe(handle.key);
       expect(authority.client.pubkey).toBe(bot);
       expect(authority.client.owner).toBe(viewer);
