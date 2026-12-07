@@ -4,14 +4,17 @@
 //
 // Wakes come from a record kept here as each wake is handed to the harness,
 // Usage on or off: one `[slug, at]` per wake, in one value per UTC day, kept
-// `WAKE_DAYS` days. A catch-up of many events is one wake.
+// `WAKE_DAYS` days. A catch-up of many events is one wake. The record began
+// when this device first ran a build that keeps it, so it also keeps when
+// that was: wakes before then are unknown, not none.
 //
 // Cost comes from the agent type's own `usage` read. Only a turn that a watch
 // ran on its own, in a session of its own whose key was kept (see
 // `standalone-sessions.ts`: kept only while Usage is on), can be told apart.
 // A watch that delivers into a conversation adds to that conversation's
 // session, which this does not split by watch, so its wakes have no cost
-// here. `cost_turns` says how many turns the cost covers.
+// here. Cost reads Usage's history, which can begin before the wake record;
+// `cost_turns` says how many turns the cost covers.
 import { loadPrices } from "../../bundled/usage/pricing";
 import {
   dayStart,
@@ -35,9 +38,9 @@ const DAY = 86_400_000;
  * call finds it done. */
 const READ_TIMEOUT_MS = 15_000;
 
-/** One watch's wakes in the period, and the cost of those it ran on its own
- * when known: `cost_turns` of them, `cost_partial` when a request among
- * them had no known price. */
+/** One watch's wakes in the period, and the cost of the `cost_turns` turns
+ * it ran on its own, when known; `cost_partial` when a request among them
+ * had no known price. */
 export type WatchSpend = Readonly<{
   wakes: number;
   cost_usd?: number;
@@ -45,9 +48,11 @@ export type WatchSpend = Readonly<{
   cost_partial?: true;
 }>;
 /** The period's spend, by watch slug. `since` is the period's start, in Unix
- * seconds. `note` says why cost is missing, when it is. */
+ * seconds; `wakes_since`, when later, is when wakes began to be counted.
+ * `note` says why no cost could be read. */
 export type AttentionSpend = Readonly<{
   since: number;
+  wakes_since?: number;
   watches: Readonly<Record<string, WatchSpend>>;
   note?: string;
 }>;
@@ -57,6 +62,8 @@ type Stored = { version: 1; wakes: Entry[] };
 
 const dayKey = (agent: AgentKey, day: number) =>
   `${WAKES_PREFIX}${agent}:${day}`;
+/** When the agent's wakes began to be recorded on this device. */
+const beganKey = (agent: AgentKey) => `${WAKES_PREFIX}${agent}:began`;
 
 function read(text: string | null): Entry[] {
   try {
@@ -85,7 +92,20 @@ export function attentionWakes(
       const day = key.slice(prefix.length);
       return /^\d{1,9}$/.test(day) ? [{ key, day: Number(day) }] : [];
     });
+  const began = () => {
+    const at = Number(storage.get(beganKey(agent)));
+    return Number.isFinite(at) && at > 0 ? at : undefined;
+  };
   return {
+    /** When wakes began to be recorded, marked now on first use. Wakes
+     * before it are unknown. */
+    async began() {
+      const at = began();
+      if (at !== undefined) return at;
+      const start = now();
+      await storage.set(beganKey(agent), String(start));
+      return start;
+    },
     /** How many wakes each watch slug had from `since` (milliseconds). */
     count(since: number) {
       const counts = new Map<string, number>();
@@ -111,6 +131,8 @@ export function attentionWakes(
           key,
           JSON.stringify({ version: 1, wakes } satisfies Stored),
         );
+        if (began() === undefined)
+          await storage.set(beganKey(agent), String(at));
         for (const { key } of past) await storage.set(key, null);
       } catch (error) {
         console.error("A watch's wake was not recorded", error);
@@ -151,13 +173,14 @@ export async function attentionSpend(
   now = Date.now(),
 ): Promise<AttentionSpend> {
   const start = dayStart(now, SPEND_DAYS - 1);
+  const wakes = attentionWakes(storage, key, () => now);
+  const began = await wakes.began();
   const watches: Record<string, WatchSpend> = Object.fromEntries(
-    [...attentionWakes(storage, key, () => now).count(start)].map(
-      ([slug, wakes]) => [slug, { wakes }],
-    ),
+    [...wakes.count(start)].map(([slug, wakes]) => [slug, { wakes }]),
   );
   const result = (note?: string): AttentionSpend => ({
     since: Math.floor(start / 1000),
+    ...(began > start ? { wakes_since: Math.floor(began / 1000) } : {}),
     watches,
     ...(note ? { note } : {}),
   });
@@ -174,9 +197,7 @@ export async function attentionSpend(
         (session) => session.wake !== undefined && session.at >= start - DAY,
       )
   )
-    return result(
-      "No turn in this period recorded the watch that ran it. Cost counts only turns a watch ran on its own while Usage was on.",
-    );
+    return result();
   let sessions: Awaited<ReturnType<NonNullable<RegisteredAgentType["usage"]>>>;
   try {
     // Usage's window, not just the week: a harness that shares one read

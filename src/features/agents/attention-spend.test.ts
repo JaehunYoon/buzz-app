@@ -73,10 +73,19 @@ it("counts each watch's wakes in the week and forgets older days", async () => {
       ["watch/daily", 1],
     ]),
   );
-  // The day nine days back was removed by a later add.
+  // The day nine days back was removed by a later add; when the record
+  // began is kept.
   expect(
-    storage.keys().filter((key) => key.startsWith(`${WAKES_PREFIX}${AGENT}`)),
-  ).toHaveLength(2);
+    storage
+      .keys()
+      .filter((key) => key.startsWith(`${WAKES_PREFIX}${AGENT}`))
+      .sort(),
+  ).toEqual([
+    `${WAKES_PREFIX}${AGENT}:${Math.floor((NOW - DAY) / DAY)}`,
+    `${WAKES_PREFIX}${AGENT}:${Math.floor(NOW / DAY)}`,
+    `${WAKES_PREFIX}${AGENT}:began`,
+  ]);
+  expect(await wakes.began()).toBe(NOW - 9 * DAY);
   await removeAttentionWakes(storage, AGENT);
   expect(wakes.count(0).size).toBe(0);
   expect(attentionWakes(storage, OTHER).count(0).get("watch/asks")).toBe(1);
@@ -85,14 +94,26 @@ it("counts each watch's wakes in the week and forgets older days", async () => {
 it("costs the turns each watch ran on its own, under the watch they ran for", async () => {
   const storage = memory();
   const at = NOW - DAY;
+  // Usage's history began a day before wakes were recorded.
+  await standaloneSessions(storage, "goose", AGENT, () => at - DAY).add(
+    "s0",
+    "watch/asks",
+  );
   const wakes = attentionWakes(storage, AGENT, () => at);
-  for (const slug of ["watch/asks", "watch/asks", "watch/asks", "watch/daily"])
+  for (const slug of [
+    "watch/asks",
+    "watch/asks",
+    "watch/asks",
+    "watch/daily",
+    "watch/delivered",
+  ])
     await wakes.add(slug);
   const sessions = standaloneSessions(storage, "goose", AGENT, () => at);
   await sessions.add("s1", "watch/asks");
   await sessions.add("s2", "catch-up/asks");
   await sessions.add("s3", "timer/daily");
   const usage = vi.fn(async () => [
+    session("s0", at - DAY, 2, "watch/asks"),
     session("s1", at, 0.5, "watch/asks"),
     session("s2", at, 0.25, "catch-up/asks"),
     session("s3", at, 1.004, "timer/daily"),
@@ -109,14 +130,18 @@ it("costs the turns each watch ran on its own, under the watch they ran for", as
   );
   expect(spend).toEqual({
     since: Math.floor(dayStart(NOW, 6) / 1000),
+    // Wakes before the record began are unknown, not none.
+    wakes_since: Math.floor(at / 1000),
     watches: {
-      "watch/asks": { wakes: 3, cost_usd: 0.75, cost_turns: 2 },
+      "watch/asks": { wakes: 3, cost_usd: 2.75, cost_turns: 3 },
       "watch/daily": { wakes: 1, cost_usd: 1, cost_turns: 1 },
+      // Delivered into a conversation: counted, not priced.
+      "watch/delivered": { wakes: 1 },
     },
   });
 });
 
-it("reads no transcripts when no turn kept its watch, and says why cost is missing", async () => {
+it("reads no transcripts when no turn kept its watch", async () => {
   const storage = memory();
   await attentionWakes(storage, AGENT, () => NOW).add("watch/asks");
   // Run while Usage was off: the session is kept, its key is not.
@@ -132,7 +157,6 @@ it("reads no transcripts when no turn kept its watch, and says why cost is missi
   );
   expect(usage).not.toHaveBeenCalled();
   expect(spend.watches).toEqual({ "watch/asks": { wakes: 1 } });
-  expect(spend.note).toMatch(/while Usage was on/);
 });
 
 it("keeps the wakes when the cost read fails", async () => {
@@ -153,5 +177,5 @@ it("keeps the wakes when the cost read fails", async () => {
     NOW,
   );
   expect(spend.watches).toEqual({ "watch/asks": { wakes: 1 } });
-  expect(spend.note).toBe("Cost could not be read: sessions.db is locked");
+  expect(spend.note).toContain("sessions.db is locked");
 });

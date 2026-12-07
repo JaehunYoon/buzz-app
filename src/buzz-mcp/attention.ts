@@ -26,7 +26,7 @@ import type { Tool } from "./tools";
 
 /** What `last_7_days` means, for each tool that reports it. */
 const SPEND =
-  "last_7_days, from local midnight six days ago: wakes is how many times the watch woke you on this device. cost_usd is the estimated cost of the cost_turns of them it ran on its own, without a delivery channel; a delivered wake's cost is in its conversation's and is not counted. A note says why cost is missing.";
+  "last_7_days covers local midnight six days ago to now, on this device. wakes: times the watch woke you, counted from last_7_days_wakes_since when that is later (earlier wakes are unknown, not none). cost_usd: estimated cost of the cost_turns turns it ran on its own (no delivery channel) while Usage was on; cost_partial: some request had no known price. No cost_usd means none of its turns could be priced: a delivered wake's cost is in its conversation's, and Usage off or a per-community session keeps no watch for a turn. last_7_days_note says why no cost could be read at all.";
 const str = { type: "string" } as const;
 const int = { type: "integer" } as const;
 const bool = { type: "boolean" } as const;
@@ -597,8 +597,12 @@ async function run(
 /** Watch `id`'s spend: no wakes when it has none recorded. */
 const spendOf = (spend: AttentionSpend, id: string): WatchSpend =>
   spend.watches[`watch/${id}`] ?? { wakes: 0 };
-const noted = (spend: AttentionSpend) =>
-  spend.note ? { last_7_days_note: spend.note } : {};
+const noted = (spend: AttentionSpend) => ({
+  ...(spend.wakes_since !== undefined
+    ? { last_7_days_wakes_since: spend.wakes_since }
+    : {}),
+  ...(spend.note ? { last_7_days_note: spend.note } : {}),
+});
 const cents = (usd: number) => Math.round(usd * 100) / 100;
 /** Several watches' spend added up, as an Interest's. */
 function together(spends: readonly WatchSpend[]): WatchSpend {

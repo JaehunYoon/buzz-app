@@ -589,6 +589,7 @@ describe("the attention tools", () => {
     const { call } = agent({
       spend: async () => ({
         since: 1,
+        wakes_since: 5,
         watches: {
           "watch/asks": { wakes: 40, cost_usd: 1.5, cost_turns: 3 },
           "watch/daily": { wakes: 2, cost_usd: 0.25, cost_turns: 2 },
@@ -621,6 +622,7 @@ describe("the attention tools", () => {
     });
     expect(await call("watch_show", { id: "asks" })).toMatchObject({
       last_7_days: { wakes: 40, cost_usd: 1.5, cost_turns: 3 },
+      last_7_days_wakes_since: 5,
       last_7_days_note: "Some cost is unknown.",
     });
     const list = await call("watch_list", { interest: "triage" });
