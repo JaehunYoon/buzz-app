@@ -10,8 +10,9 @@ import type {
   HostProcess,
   HostProcessOptions,
 } from "../../host/service";
+import { optionState } from "./options";
 import { AcpSession, type ConfigOptions } from "./session";
-import { allow, errorMessage } from "./steps";
+import { allow, errorMessage, HintedError } from "./steps";
 import type {
   AcpHooks,
   Choice,
@@ -90,6 +91,8 @@ type AcpLaunch = Readonly<{
   /** The id of a saved session to resume with `session/load`. It keeps
    * its name, so `title` and `named` are ignored. */
   load?: string;
+  /** The id of a saved session to reopen; see `open`. */
+  resume?: string;
   /** Given the session as soon as the harness has opened it, before it
    * is set up, so a caller can close one whose open then fails. */
   onSession?: (session: AcpSession) => void;
@@ -112,8 +115,14 @@ export class AcpProcess {
     };
   }
   private readonly sessions = new Map<string, AcpSession>();
-  /** Sessions whose close is in flight or failed, by id. */
-  private readonly closing = new Map<string, Promise<Error | undefined>>();
+  /** Sessions whose close is in flight or failed. Keyed by the session
+   * itself, so one resumed under the same id is torn down afresh. */
+  private readonly closing = new WeakMap<
+    AcpSession,
+    Promise<Error | undefined>
+  >();
+  /** How many of `closing` each session id has, for `load` to refuse. */
+  private readonly unclosed = new Map<string, number>();
   /** Saved sessions being resumed, each by one `open` at a time. */
   private readonly loading = new Set<string>();
   private readonly calls = new Map<number, Pending>();
@@ -123,6 +132,11 @@ export class AcpProcess {
   private alive = true;
   private code: number | null | undefined;
   private capabilities: Readonly<Record<string, unknown>> = {};
+  /** Updates for sessions read here without being opened: a transcript. */
+  private readonly listeners = new Map<
+    string,
+    (update: Record<string, unknown>) => void
+  >();
   /** Whether the harness names untitled sessions, read once. */
   private naming: Promise<boolean> | undefined;
 
@@ -189,7 +203,7 @@ export class AcpProcess {
       },
     }).catch((error: unknown) => {
       throw /os error 2|no such file|not found/i.test(errorMessage(error))
-        ? new Error(hooks.missing)
+        ? missingError(hooks)
         : error;
     });
     // A cancel while the host starts it rejects at once; the harness that
@@ -251,7 +265,7 @@ export class AcpProcess {
       await acp.stop(STOP_TIMEOUT_MS);
       // A program `env` cannot find or run exits before it answers.
       if (hooks.diagnoseStartup && MISSING_CODES.has(acp.code ?? 0))
-        throw new Error(hooks.missing);
+        throw missingError(hooks);
       throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -284,7 +298,11 @@ export class AcpProcess {
    * it names sessions, and `named` takes that name. `tools` answers its Buzz
    * tools; without them it has no tools at all. Each turn runs on the
    * provider and model `choice` gives as it starts. With `load`, it resumes
-   * that saved session instead, or fails: never a new one in its place. */
+   * that saved session instead, or fails: never a new one in its place.
+   * With `resume`, it opens that saved session instead, through
+   * `session/resume` when advertised, else a replayed `session/load`, and
+   * throws when neither is: it gets no instructions and no name, since it
+   * has both. */
   async open(launch: AcpLaunch): Promise<AcpSession> {
     const { load } = launch;
     if (load === undefined) return this.opening(launch);
@@ -303,7 +321,7 @@ export class AcpProcess {
     if (this.sessions.has(load) || this.loading.has(load))
       throw new Error(`This ${label} session is already open`);
     // Including a close the harness never acknowledged.
-    if (this.closing.has(load))
+    if (this.unclosed.has(load))
       throw new Error(`This ${label} session has not finished closing`);
     this.loading.add(load);
     try {
@@ -315,7 +333,16 @@ export class AcpProcess {
 
   private async opening(launch: AcpLaunch): Promise<AcpSession> {
     const { hooks } = this;
-    const { load, systemPrompt } = launch;
+    const { load, resume, systemPrompt } = launch;
+    const reopen = !resume
+      ? undefined
+      : this.advertises("resume")
+        ? "session/resume"
+        : this.capabilities.loadSession === true
+          ? "session/load"
+          : undefined;
+    if (resume && !reopen)
+      throw new Error(`This ${hooks.label} can't resume sessions`);
     const prompting = !!systemPrompt && !hooks.systemPrompt;
     const standard = prompting && this.advertises("systemPrompt");
     const named =
@@ -350,6 +377,37 @@ export class AcpProcess {
         void this.close(session);
       }
     });
+    if (resume && reopen) {
+      session = new AcpSession(this, resume, server, launch.choice, {
+        provider,
+        model: "",
+      });
+      session.resumed = true;
+      session.replaying = reopen === "session/load";
+      session.reopening = true;
+      this.sessions.set(resume, session);
+      launch.onSession?.(session);
+      try {
+        const result = (await this.request(
+          reopen,
+          {
+            sessionId: resume,
+            cwd: launch.cwd,
+            mcpServers: buzz ? [buzz] : [],
+          },
+          REQUEST_TIMEOUT_MS,
+        )) as { configOptions?: unknown } | undefined;
+        session.replaying = false;
+        session.reopening = false;
+        // An answer without options keeps what reopening reported.
+        session.replace(result?.configOptions);
+        if (stopped) throw new Error(STOPPED);
+      } catch (error) {
+        void this.close(session);
+        throw error;
+      }
+      return session;
+    }
     let sessionId: string;
     let opened: ConfigOptions;
     const timeout = launch.untimed ? undefined : REQUEST_TIMEOUT_MS;
@@ -404,6 +462,7 @@ export class AcpProcess {
     );
     session.offer(opened);
     session.named = named;
+    session.state = optionState(opened.configOptions);
     session.untimed = !!launch.untimed;
     this.sessions.set(sessionId, session);
     launch.onSession?.(session);
@@ -456,13 +515,19 @@ export class AcpProcess {
    * harness has exited the session counts as closed. An `untimed` session's
    * close waits for its answer without the harness deadline. */
   async close(session: AcpSession, strict = false) {
-    let ending = this.closing.get(session.id);
+    let ending = this.closing.get(session);
     if (!ending) {
       if (!this.sessions.delete(session.id)) return;
       ending = this.end(session);
-      this.closing.set(session.id, ending);
+      this.closing.set(session, ending);
+      const { id } = session;
+      this.unclosed.set(id, (this.unclosed.get(id) ?? 0) + 1);
       const settled = (failure?: unknown) => {
-        if (!failure) this.closing.delete(session.id);
+        if (failure) return;
+        this.closing.delete(session);
+        const left = (this.unclosed.get(id) ?? 1) - 1;
+        if (left) this.unclosed.set(id, left);
+        else this.unclosed.delete(id);
       };
       void ending.then(settled, settled);
     }
@@ -486,6 +551,19 @@ export class AcpProcess {
       console.warn(`${this.hooks.label} did not close a session`, error);
       return error instanceof Error ? error : new Error(String(error));
     }
+  }
+
+  /** Sends `sessionId`'s updates to `listener` until the returned stop is
+   * called: for a session read here, never opened. */
+  listen(
+    sessionId: string,
+    listener: (update: Record<string, unknown>) => void,
+  ) {
+    this.listeners.set(sessionId, listener);
+    return () => {
+      if (this.listeners.get(sessionId) === listener)
+        this.listeners.delete(sessionId);
+    };
   }
 
   kill() {
@@ -593,13 +671,15 @@ export class AcpProcess {
     void this.answer(id, method, message.params ?? {});
   }
   private update(params: Record<string, unknown>) {
-    const session = this.sessions.get(String(params.sessionId));
+    const id = String(params.sessionId);
     const update = params.update as Record<string, unknown> | undefined;
-    if (session && update && this.hooks.acceptSessionUpdate?.(update) !== false)
-      session.update(update);
+    if (!update) return;
+    if (this.hooks.acceptSessionUpdate?.(update) !== false)
+      this.sessions.get(id)?.update(update);
+    this.listeners.get(id)?.(update);
   }
   /** Answers what the harness asks its client: since tools run without
-   * asking, any permission prompt with allow. */
+   * asking, any permission prompt with allow, unless it only inspects. */
   private async answer(
     id: number | string,
     method: string,
@@ -607,7 +687,15 @@ export class AcpProcess {
   ) {
     let reply: Wire;
     if (method === "session/request_permission")
-      reply = { jsonrpc: "2.0", id, result: { outcome: allow(params) } };
+      reply = {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          outcome: this.hooks.readOnly
+            ? { outcome: "cancelled" }
+            : allow(params, this.hooks.allowOnce),
+        },
+      };
     else
       reply = {
         jsonrpc: "2.0",
@@ -626,12 +714,20 @@ export class AcpProcess {
   ): Promise<Wire | undefined> {
     const { id, method = "", params } = (message ?? {}) as Wire;
     if (id === undefined || id === null) return undefined;
-    const response = (await tools(
-      session?.conversation,
-      { id, method, params },
-      session?.signal ?? AbortSignal.abort(new Error("The turn has ended")),
-      session?.contextTokens,
-    )) as Wire;
+    const pinned = session?.parity?.pinned;
+    const request = { id, method, params };
+    const signal =
+      session?.signal ?? AbortSignal.abort(new Error("The turn has ended"));
+    const context = session?.contextTokens;
+    const response = (await (pinned === undefined
+      ? tools(session?.conversation, request, signal, context)
+      : tools(
+          session?.conversation,
+          request,
+          signal,
+          context,
+          pinned,
+        ))) as Wire;
     const call = (params ?? {}) as {
       name?: unknown;
       arguments?: { final?: unknown };
@@ -649,3 +745,7 @@ export class AcpProcess {
     return response;
   }
 }
+
+/** The missing program's error, with its hint when the hooks give one. */
+const missingError = ({ missing, missingHint }: AcpHooks) =>
+  missingHint ? new HintedError(missing, missingHint) : new Error(missing);

@@ -11,6 +11,9 @@ import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { AppearancePreview } from "./AppearancePreview";
+import { AppearanceAvatarPreview } from "./AppearanceAvatarPreview";
+import { Slider } from "../shared/design-system/ui/Slider";
+import { avatarMedia, avatarSource } from "../shared/avatar-source";
 import { Button } from "../shared/design-system/ui/Button";
 import {
   useCallback,
@@ -18,13 +21,20 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import type { Appearance } from "../shared/theme/service";
+import {
+  parseMessageAvatarSize,
+  type Appearance,
+} from "../shared/theme/service";
 
 import {
   setThreadPlacementPreference,
   useThreadPlacementPreference,
 } from "../features/messages/thread-preferences";
 
+import {
+  setDetailsDisplayPreference,
+  useDetailsDisplayPreference,
+} from "../features/messages/details-preference";
 import {
   useFollowUpBehaviorPreference,
   setFollowUpBehaviorPreference,
@@ -41,10 +51,6 @@ import {
   setUnreadFirstPreference,
   useUnreadFirstPreference,
 } from "../features/search/unread-first-preference";
-import {
-  setDeviceSearchPreference,
-  useDeviceSearchPreference,
-} from "../features/search/device-search-preference";
 import {
   setMessageSortPreference,
   useMessageSortPreference,
@@ -76,6 +82,25 @@ function useVerifiedCommunity(relay: Communities["relay"] | undefined) {
   );
 }
 
+/** The connected community's picture and name for the signed-in person, so
+ * the picture size sample shows someone they recognize. */
+function useOwnIdentity(relay: Communities["relay"] | undefined) {
+  const connection = useSyncExternalStore(relay?.subscribe ?? noRelay, () =>
+    relay?.snapshot(),
+  );
+  const session =
+    connection?.status === "ready" ? connection.session : undefined;
+  const profiles = session?.profiles;
+  const viewer = session?.viewer;
+  const profile = useSyncExternalStore(profiles?.subscribe ?? noRelay, () =>
+    viewer ? profiles?.snapshot().get(viewer) : undefined,
+  );
+  return {
+    name: profile?.name.trim() || "You",
+    picture: avatarMedia(avatarSource(profile?.picture), session?.media),
+  };
+}
+
 export function AppearanceSettings({
   appearance,
   active = true,
@@ -89,14 +114,15 @@ export function AppearanceSettings({
   communities?: Pick<Communities, "relay"> | undefined;
 }) {
   const followUp = useFollowUpBehaviorPreference();
+  const details = useDetailsDisplayPreference();
   const autocorrect = useMessageAutocorrectPreference();
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const unreadFirst = useUnreadFirstPreference();
-  const deviceSearch = useDeviceSearchPreference();
   const messageSort = useMessageSortPreference();
   const clock = useClockPreference();
   const names = useNamePreference();
   const verifiedCommunity = useVerifiedCommunity(communities?.relay);
+  const ownIdentity = useOwnIdentity(communities?.relay);
   const { placement, unsaved } = useThreadPlacementPreference();
   const increaseButton = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<HTMLButtonElement | null>(null);
@@ -127,6 +153,8 @@ export function AppearanceSettings({
     contrastError,
     density,
     densityError,
+    avatarSize,
+    avatarSizeError,
   } = useSyncExternalStore(appearance.subscribe, appearance.snapshot);
   return (
     <section aria-labelledby="appearance-settings-title">
@@ -386,6 +414,33 @@ export function AppearanceSettings({
         <div className="mt-4">
           <SettingsGroup>
             <PreferenceRow
+              title="Profile picture size"
+              trailing={(labelProps) => (
+                <Slider
+                  {...labelProps}
+                  value={avatarSize}
+                  options={[
+                    { value: "small", label: "Small" },
+                    { value: "medium", label: "Medium" },
+                    { value: "large", label: "Large" },
+                  ]}
+                  onValueChange={(value) =>
+                    appearance.setAvatarSize(parseMessageAvatarSize(value))
+                  }
+                />
+              )}
+            />
+            <AppearanceAvatarPreview
+              size={avatarSize}
+              density={density}
+              name={ownIdentity.name}
+              picture={ownIdentity.picture}
+            />
+          </SettingsGroup>
+        </div>
+        <div className="mt-4">
+          <SettingsGroup>
+            <PreferenceRow
               title="Message timestamps"
               subtitle="Hidden times stay available to screen readers."
               trailing={
@@ -440,6 +495,30 @@ export function AppearanceSettings({
                 }
               />
             )}
+            <PreferenceRow
+              title="Your agent’s latest message"
+              subtitle="When your agent’s latest message in a channel or thread is a longer one, open it in full or show its opening summary with Show more, like earlier ones."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Your agent’s latest message"
+                  value={details.display}
+                  groups={[
+                    {
+                      label: "Show",
+                      options: [
+                        { value: "open", label: "Open" },
+                        { value: "collapsed", label: "Collapsed" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "collapsed" || value === "open")
+                      setDetailsDisplayPreference(value);
+                  }}
+                />
+              }
+            />
             <PreferenceRow
               title="Follow-up behavior"
               subtitle="In Solo, send follow-ups immediately or queue them until the agent finishes its previous response."
@@ -514,12 +593,6 @@ export function AppearanceSettings({
               checked={unreadFirst.enabled}
               onCheckedChange={setUnreadFirstPreference}
             />
-            <SwitchPreferenceRow
-              label="Search this device as you type"
-              description="Search shows matching messages this device already received as you type, before the community’s results arrive."
-              checked={deviceSearch.enabled}
-              onCheckedChange={setDeviceSearchPreference}
-            />
             <PreferenceRow
               title="Sort messages by"
               subtitle="Where the relay supports sorting, new searches of one conversation start in this order. Sort messages in the search field changes only that search."
@@ -556,6 +629,19 @@ export function AppearanceSettings({
               onClick={() => appearance.setMessageWidth(messageWidth)}
             >
               Retry saving message width
+            </Button>
+          </ToastNotice>
+        )}
+        {active && details.unsaved && (
+          <ToastNotice
+            title="Latest message preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device."
+          >
+            <Button
+              size="sm"
+              onClick={() => setDetailsDisplayPreference(details.display)}
+            >
+              Retry saving latest message preference
             </Button>
           </ToastNotice>
         )}
@@ -632,20 +718,6 @@ export function AppearanceSettings({
             </Button>
           </ToastNotice>
         )}
-        {active && deviceSearch.unsaved && (
-          <ToastNotice
-            title="Device search preference wasn’t saved"
-            description="This choice is active, but could not be saved on this device. Try again."
-          >
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setDeviceSearchPreference(deviceSearch.enabled)}
-            >
-              Retry saving device search
-            </Button>
-          </ToastNotice>
-        )}
         {active && messageSort.unsaved && (
           <ToastNotice
             title="Message sort preference wasn’t saved"
@@ -691,6 +763,19 @@ export function AppearanceSettings({
           >
             <Button size="sm" onClick={() => appearance.setDensity(density)}>
               Retry saving message density
+            </Button>
+          </ToastNotice>
+        )}
+        {active && avatarSizeError && (
+          <ToastNotice
+            title="Profile picture size wasn’t saved"
+            description={avatarSizeError}
+          >
+            <Button
+              size="sm"
+              onClick={() => appearance.setAvatarSize(avatarSize)}
+            >
+              Retry saving profile picture size
             </Button>
           </ToastNotice>
         )}

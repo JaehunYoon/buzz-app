@@ -12,10 +12,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  usePanelTabHost,
-  usePanelTabTitle,
-} from "../../features/panels/PanelWorkspace";
+import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
 import {
   AgentSaveFooter,
   useAgentSaveState,
@@ -43,7 +40,6 @@ import {
   CheckIcon,
   CopyIcon,
   DotsThreeIcon,
-  XIcon,
 } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -54,6 +50,10 @@ import {
   PopoverPopup,
 } from "../../shared/design-system/ui/Popover";
 import type { CommunityReader } from "../../features/communities/service";
+import {
+  communityDestination,
+  RelayPolicyError,
+} from "../../features/communities/destination";
 import { communityPresentation } from "../../features/communities/community-icon";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -144,7 +144,6 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  const tabbed = !!usePanelTabHost();
   const reducedMotion = useReducedMotion();
   const identityTransition = {
     duration:
@@ -314,16 +313,8 @@ export function AgentDetails({
         ),
       }}
     >
-      <div className={styles.build}>
+      <div className={styles.build} data-full-bleed="">
         <div ref={content} className={styles.detailsScroll}>
-          {!tabbed && (
-            <IconButton
-              aria-label="Close"
-              size="sm"
-              icon={<XIcon size={16} />}
-              onClick={onRemoved}
-            />
-          )}
           <motion.aside
             className={`${hero.hero} ${hero.panelHero} ${styles.identityCard}`}
             aria-label={`${agent.name} identity`}
@@ -353,7 +344,7 @@ export function AgentDetails({
                     }
             }
           >
-            <ProfileBackdrop src={backdrop}>
+            <ProfileBackdrop src={backdrop} panelArtwork>
               {pack && <PackedAgentAvatar avatar={pack} fit="cover" />}
             </ProfileBackdrop>
             <motion.div
@@ -698,7 +689,16 @@ function SharedSettingsNotice({
   );
   const memberships = agents
     .memberships(agent.pubkey)
-    .filter((membership) => !membership.deleting)
+    .filter((membership) => {
+      if (membership.deleting) return false;
+      try {
+        communityDestination(membership.origin);
+        return true;
+      } catch (error) {
+        if (error instanceof RelayPolicyError) return false;
+        throw error;
+      }
+    })
     .sort((a, b) => Number(b.key === agent.key) - Number(a.key === agent.key));
   if (memberships.length < 2) return null;
   const items = memberships.map(({ origin }) => ({

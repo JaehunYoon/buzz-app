@@ -13,6 +13,8 @@ export type {
   HostResponse,
   HostByteRequest,
   HostByteResponse,
+  HostBytePostRequest,
+  HostBytePostResponse,
   HostSavedBytes,
   HostMcpServer,
   McpHandler,
@@ -31,20 +33,75 @@ export type {
   Pages,
   QuickView,
   QuickViewProps,
+  SearchSupplement,
+  SearchSupplementItem,
+  SearchSupplementRequest,
+  SearchSupplementResult,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
+export type {
+  TourKind,
+  TourDeclaration,
+  Tours,
+} from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
+export type {
+  DeviceSettings,
+  SettingSchema,
+  SettingState,
+  SettingValue,
+} from "../shared/device-settings";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
+  PluginAccordionItem,
+  PluginAccordionProps,
+  PluginAlertDialogProps,
+  PluginAvatarProps,
+  PluginAvatarStackProps,
+  PluginBadgeProps,
   PluginButtonProps,
+  PluginCheckboxProps,
+  PluginCountBadgeProps,
   PluginDialogProps,
+  PluginEmptyStateProps,
   PluginFieldProps,
+  PluginIconButtonProps,
+  PluginIdentityRowProps,
   PluginInputProps,
+  PluginKeyboardShortcutProps,
+  PluginLoadingRegionProps,
+  PluginMenuAction,
+  PluginMenuCheckbox,
+  PluginMenuGroup,
   PluginMenuItem,
+  PluginMenuNote,
   PluginMenuProps,
+  PluginMenuRadioGroup,
+  PluginMenuSeparator,
+  PluginMenuSubmenu,
+  PluginMessageListRowProps,
+  PluginNavigationItemProps,
+  PluginPanelHeaderProps,
+  PluginPopoverProps,
+  PluginPreferenceRowProps,
+  PluginPreviewCardProps,
+  PluginRadioGroupProps,
+  PluginRelativeTimeProps,
+  PluginSearchFieldProps,
+  PluginSelectOption,
+  PluginSelectProps,
+  PluginSettingsGroupExpandProps,
+  PluginSettingsGroupProps,
+  PluginSplitButtonProps,
+  PluginSwitchPreferenceRowProps,
   PluginSwitchProps,
+  PluginTab,
+  PluginTabsProps,
+  PluginTooltipProps,
   PluginUi,
+  PluginUserStatusProps,
+  PluginValueChipProps,
 } from "../features/plugin-ui/contract";
 export type {
   SidebarRow,
@@ -53,6 +110,9 @@ export type {
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";
 export type {
+  SidebarCardBodyProps,
+  SidebarCardContribution,
+  SidebarCardRowProps,
   SidebarSectionAction,
   SidebarSectionContribution,
   SidebarSectionRow,
@@ -80,6 +140,7 @@ export type {
 } from "../features/panels/service";
 export type { PanelSplit } from "../features/panels/usePanelSplit";
 export type { MarkdownProps } from "../features/messages/PluginMarkdown";
+export type { MessageBodyProps } from "../features/messages/PluginMessageBody";
 export type { ImageViewerProps } from "../features/messages/ImageViewer";
 export type { Conversation } from "../features/conversation/service";
 export type { ChannelMembersDialogProps } from "../bundled/channels/ChannelMembersDialog";
@@ -94,6 +155,7 @@ export type {
   DocumentEditorSelection,
 } from "../features/messages/DocumentEditor";
 export type {
+  NewChatProps,
   ConversationWorkspaceProps,
   WorkspaceSlots,
   WorkspaceAsideWidth,
@@ -196,13 +258,17 @@ export type {
   NavigationScope,
   JsonValue,
 } from "../features/navigation/targets";
-export type { PageNavigation } from "../features/navigation/service";
+export type {
+  PageNavigation,
+  PageReloadHandler,
+} from "../features/navigation/service";
 
 export type {
   Notifications,
   NotificationInput,
   NotificationCategoryDescriptor,
   NotificationGate,
+  NotificationDockBadge,
 } from "../features/notifications/service";
 
 export type { VoiceRecording } from "../features/relay/voice-media";
@@ -214,6 +280,7 @@ export type {
 export type {
   Agents,
   AgentAddedTab,
+  AgentAvatarSource,
   AgentHandle,
   AgentInstructions,
   AgentType,

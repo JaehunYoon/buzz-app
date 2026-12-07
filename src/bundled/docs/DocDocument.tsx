@@ -16,6 +16,10 @@ import {
 import type { DocsWorkspace } from "./workspace";
 import { useLiveUpdatesInterrupted } from "./live-updates";
 import { useIdentityNames } from "../../features/identity-names/react";
+import {
+  PanelHeading,
+  usePanelHeading,
+} from "../../features/panels/PanelHeading";
 import { isTransientFailure } from "../../features/relay/errors";
 import { avatarMedia } from "../../shared/avatar-source";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -54,6 +58,7 @@ import {
 import { DocTitle } from "./DocTitle";
 import readerStyles from "./DocsPage.module.css";
 import { DocMarkdown } from "./DocMarkdown";
+import { DocImageNotice, useDocImages } from "./doc-images";
 import styles from "./WorkingDocs.module.css";
 import type { DocumentView } from "./working-route";
 
@@ -69,6 +74,7 @@ export type CreatedDoc = {
   doc: Doc;
   focus: DocFocus | undefined;
   source: boolean;
+  imagesShown: boolean;
 };
 
 const nothing = () => {};
@@ -108,6 +114,7 @@ export function DocDocument({
   created?: CreatedDoc | undefined;
 }) {
   const notify = useToastNotification();
+  const panelHeading = usePanelHeading();
   const initialDoc = created?.doc;
   const cachedDraft = useRef(workspace.drafts.get(docKey(address))).current;
   const [doc, setDoc] = useState(cachedDraft?.base ?? initialDoc);
@@ -119,6 +126,13 @@ export function DocDocument({
   );
   const [localEditing, setLocalEditing] = useState(true);
   const [source, setSource] = useState(created?.source ?? false);
+  const { images, notice } = useDocImages({
+    session: workspace.session,
+    markdown,
+    channel: address.channel,
+    active,
+    initiallyShown: created?.imagesShown,
+  });
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const pendingFocus = useRef(created?.focus);
   const needsFocus = useRef(true);
@@ -155,7 +169,6 @@ export function DocDocument({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const [historySelection, setHistorySelection] = useState<{
     revision: string;
-    offset: number;
   }>();
   const shareTrigger = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -438,15 +451,10 @@ export function DocDocument({
     if (!deletedParent || retainedVersion) return;
     const controller = new AbortController();
     void workspace
-      .history(address, 0, controller.signal)
-      .then(({ revisions }) => {
+      .revision(address, deletedParent, controller.signal)
+      .then((revision) => {
         controller.signal.throwIfAborted();
-        setRetained(
-          revisions.find(
-            (revision) =>
-              revision.revision === deletedParent && !revision.deleted,
-          ),
-        );
+        if (!revision.deleted) setRetained(revision);
       })
       .catch(() => {
         if (!controller.signal.aborted) setRetainedReadFailed(true);
@@ -660,6 +668,35 @@ export function DocDocument({
       disabled={loading}
     />
   );
+  const heading = loading ? (
+    <LoadingRegion
+      pending
+      label="Loading doc…"
+      statusVisibility="screen-reader"
+    >
+      <div className={readerStyles.loadingHeader}>
+        <div
+          className={`${readerStyles.loadingTitle} text-heading`}
+          aria-hidden="true"
+        >
+          <span className="h-3 w-1/2 rounded-full bg-affordance-disabled" />
+        </div>
+        <DocBylinePlaceholder />
+      </div>
+    </LoadingRegion>
+  ) : doc && canEdit && !unavailable && !doc.deleted ? (
+    <DocTitle
+      ref={titleInput}
+      value={title}
+      onValueChange={setTitle}
+      disabled={blocking}
+      readOnly={!editing}
+    />
+  ) : (
+    <h2 className="m-0 text-heading">
+      {!unavailable && doc ? displayTitle : "Doc"}
+    </h2>
+  );
   return (
     <article
       className={styles.documentPane}
@@ -670,6 +707,7 @@ export function DocDocument({
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: blank-space clicks extend the existing textbox hit area; keyboard users reach that textbox with Tab. */}
       <section
         className={readerStyles.document}
+        data-heading-in-panel={!!panelHeading || undefined}
         aria-label="Doc contents"
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
@@ -697,34 +735,10 @@ export function DocDocument({
           editor.current?.focusEnd();
         }}
       >
-        {loading ? (
-          <LoadingRegion
-            pending
-            label="Loading doc…"
-            statusVisibility="screen-reader"
-          >
-            <div className={readerStyles.loadingHeader}>
-              <div
-                className={`${readerStyles.loadingTitle} text-heading`}
-                aria-hidden="true"
-              >
-                <span className="h-3 w-1/2 rounded-full bg-affordance-disabled" />
-              </div>
-              <DocBylinePlaceholder />
-            </div>
-          </LoadingRegion>
-        ) : doc && canEdit && !unavailable && !doc.deleted ? (
-          <DocTitle
-            ref={titleInput}
-            value={title}
-            onValueChange={setTitle}
-            disabled={blocking}
-            readOnly={!editing}
-          />
+        {panelHeading ? (
+          <PanelHeading withLabel>{heading}</PanelHeading>
         ) : (
-          <h2 className="text-heading">
-            {!unavailable && doc ? displayTitle : "Doc"}
-          </h2>
+          heading
         )}
         {doc && !unavailable && (
           <DocByline
@@ -832,14 +846,13 @@ export function DocDocument({
                   <DocHistoryMenu
                     doc={doc}
                     workspace={workspace}
-                    onSelect={(revision, offset) => {
-                      setHistorySelection({ revision, offset });
+                    onSelect={(revision) => {
+                      setHistorySelection({ revision });
                       setLocalDialog("history");
                       presentation.current.onViewChange?.({
                         edit: editing,
                         dialog: "history",
                         revision,
-                        offset,
                       });
                     }}
                   />
@@ -874,8 +887,10 @@ export function DocDocument({
             ref={body}
             className={source && editing ? styles.sourceBody : styles.stack}
           >
+            {notice && !(source && editing) && <DocImageNotice {...notice} />}
             <DocEditor
               ref={editor}
+              images={images}
               source={source}
               onSourceChange={setSource}
               toolbarTarget={toolbarTarget}
@@ -894,6 +909,7 @@ export function DocDocument({
                 community={community}
                 onOpen={onOpen}
                 session={workspace.session}
+                images={images}
                 openLink={onOpenLink}
               />
             </DocEditor>
@@ -1024,6 +1040,7 @@ export function DocDocument({
             }
           >
             <DocRevisionPreview
+              key={conflict.revision}
               revision={conflict}
               workspace={workspace}
               label="Latest revision"

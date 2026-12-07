@@ -20,12 +20,20 @@ import { useState } from "react";
 import type { EventTemplate } from "nostr-tools";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { LiveCallbacks } from "../relay/live";
-import type { RelayEvent } from "../relay/events";
+import type { ReadFilter, RelayEvent } from "../relay/events";
 import { createRelaySession } from "../relay/session";
-import { keypair, message, metadata, roster, signed } from "../relay/testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  threadWindowQuery,
+} from "../relay/testing";
 import { MediaReviewViewer } from "./MediaReviewViewer";
 import { mediaGroupKey, setMediaCollapsed } from "./collapsed-media";
 import { ThreadPanel } from "./ThreadPanel";
+import { HeldReplies, ReplyHold } from "./reply-hold";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -53,6 +61,8 @@ type ReviewFixtureOptions = {
   attachmentInReply?: boolean;
   openThreadTab?: () => boolean;
   media?: (url: string) => string | undefined;
+  /** Opens inside a page workspace that holds replies. */
+  held?: boolean;
 };
 
 function mime(kind: MediaKind) {
@@ -70,6 +80,7 @@ async function setupReview({
   attachmentInReply = false,
   openThreadTab,
   media = (url) => url,
+  held = false,
 }: ReviewFixtureOptions) {
   // The DOM emulator has no playback engine; keep native playback calls observable.
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
@@ -128,9 +139,16 @@ async function setupReview({
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       media,
       writer: { sign, publish },
       async query(filters) {
+        const window = threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          events,
+        );
+        if (window) return window;
         return filters.flatMap((filter) => {
           if (filter.kinds?.includes(0))
             return events.filter((event) => event.kind === 0);
@@ -153,12 +171,6 @@ async function setupReview({
             ];
           if (filter.ids)
             return events.filter((event) => filter.ids?.includes(event.id));
-          if (filter.depth_limit)
-            return replies.filter(
-              (event) =>
-                filter.thread_cursor === undefined ||
-                event.created_at > filter.thread_cursor,
-            );
           return [];
         });
       },
@@ -212,7 +224,21 @@ async function setupReview({
   }
   const tree = (key: number) => (
     <LinkThreadTabContext value={openThreadTab}>
-      <Harness key={key} />
+      {held ? (
+        <ReplyHold
+          id="review-task"
+          target="one"
+          held
+          session={owner.session}
+          channelId="one"
+        >
+          <HeldReplies>
+            <Harness key={key} />
+          </HeldReplies>
+        </ReplyHold>
+      ) : (
+        <Harness key={key} />
+      )}
     </LinkThreadTabContext>
   );
   const view = render(tree(0));
@@ -270,10 +296,20 @@ it.each([
     );
     let gate: ReturnType<typeof deferredRead> | undefined;
     let events = [root];
-    const query = vi.fn(async () => (gate ? gate.promise : events));
+    const query = vi.fn(async (filters: readonly ReadFilter[]) => {
+      const held = gate ? await gate.promise : events;
+      return (
+        threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          held,
+        ) ?? held
+      );
+    });
     const owner = createRelaySession({
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       media: (url) => url,
       query,
       subscribe(callbacks) {
@@ -473,7 +509,7 @@ it("keeps timed reactions on the exact video while moving through a gallery", as
   });
   fireEvent.durationChange(firstVideo);
   expect(
-    within(dialog).getByRole("button", { name: /^Seek to 0:11,/ }),
+    await within(dialog).findByRole("button", { name: /^Seek to 0:11,/ }),
   ).toBeVisible();
   expect(
     within(dialog).queryByRole("button", { name: /^Seek to 0:21,/ }),
@@ -756,7 +792,9 @@ it("keeps root-parented legacy timecodes visible across a reply-video gallery", 
     value: 60,
   });
   fireEvent.durationChange(firstVideo);
-  expect(within(dialog).getByRole("button", { name: "0:42" })).toBeVisible();
+  expect(
+    await within(dialog).findByRole("button", { name: "0:42" }),
+  ).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Next media" }));
   const secondVideo = dialog.querySelector("video");
@@ -766,7 +804,9 @@ it("keeps root-parented legacy timecodes visible across a reply-video gallery", 
     value: 60,
   });
   fireEvent.durationChange(secondVideo);
-  expect(within(dialog).getByRole("button", { name: "0:42" })).toBeVisible();
+  expect(
+    await within(dialog).findByRole("button", { name: "0:42" }),
+  ).toBeVisible();
 });
 
 it.each([false, true])(
@@ -905,6 +945,26 @@ it("shares legacy fractional timecodes between timeline markers and sidebar and 
   expect(
     await screen.findByRole("button", { name: /^Seek to 0:42,/ }),
   ).toBeInTheDocument();
+});
+
+it("a held video review sends no quick reaction and keeps its comment in its own draft", async () => {
+  const { user, sign } = await setupReview({ kind: "video", held: true });
+  expect(
+    await screen.findByRole("button", { name: "React 👍 at current frame" }),
+  ).toBeDisabled();
+  await user.type(
+    await screen.findByRole("textbox", { name: "Reply to thread" }),
+    "Comment words",
+  );
+  const saved = () =>
+    Object.keys(localStorage).filter((key) => key.startsWith("buzz-view.v1:"));
+  await waitFor(() =>
+    expect(saved().some((key) => key.includes('"draft:one:thread:'))).toBe(
+      true,
+    ),
+  );
+  expect(saved().some((key) => key.includes("reply-hold:"))).toBe(false);
+  expect(sign).not.toHaveBeenCalled();
 });
 
 it.each(["image", "video"] as const)(

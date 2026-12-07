@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { InboxItem } from "../relay/inbox";
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -20,6 +21,8 @@ import {
   useState,
 } from "react";
 import { SoloRegions } from "../../bundled/channels/SoloRegions";
+import { SidebarSectionsService } from "./sidebar-sections-service";
+import { PrimarySidebar } from "../../app/shell/sidebar-section-testing";
 import { TeamRowChannelGroup } from "./RegionChannelGroup";
 import { SoloInventory } from "../../bundled/channels/SoloInventory";
 import {
@@ -67,6 +70,7 @@ function mount(
   target: OpenTarget = { version: 1, kind: "home" },
   wrap: (children: ReactNode) => ReactNode = (children) => children,
   fallback?: ReactNode,
+  composeOrdinary?: Parameters<typeof SoloRegions>[0]["composeOrdinary"],
 ) {
   const open = vi.fn<Navigation["open"]>(async () => ({
     status: "opened" as const,
@@ -94,11 +98,13 @@ function mount(
         target={target}
         navigator={navigator}
         fallback={fallback}
+        composeOrdinary={composeOrdinary}
         sidebar={{
           list,
           savedLocation: undefined,
           collapsed,
           contributionOrder: order,
+          soloRegionOrder: undefined,
           setContributionOrder: (next) => setOrder([...next]),
           toggle,
           retryReveal,
@@ -1483,7 +1489,16 @@ it.each(["heading", "destination"])(
     const h = fixture();
     const source = await h.register({ component: Body });
     await h.register({ id: "other", title: "Other" });
-    mount(h);
+    mount(h, undefined, (children) => (
+      <>
+        <div data-sidebar-section="solo">
+          <details open>
+            <summary>Solo</summary>
+          </details>
+        </div>
+        {children}
+      </>
+    ));
     (focused === "heading"
       ? screen.getByLabelText("Work")
       : screen.getByRole("button", { name: "Owned" })
@@ -2031,9 +2046,9 @@ it("withholds every chat menu for a cached conversation", async () => {
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 });
 
-it.each(["priority", "activity"] as const)(
-  "the Unread part carries %s evidence inside the source's link",
-  async (indicator) => {
+it.each(["mention", "thread reply"] as const)(
+  "the Unread part carries a %s that needs you inside the source's link, as one status",
+  async (kind) => {
     const h = fixture();
     const unread = {
       ...h.session.unread.snapshot({ kind: "channel", channelId: "shared" }),
@@ -2041,28 +2056,25 @@ it.each(["priority", "activity"] as const)(
       observedCount: 1,
       attentionCount: 1,
     };
-    const activity = {
-      ...h.session.unread.activity("shared"),
-      items:
-        indicator === "activity"
-          ? [
-              {
-                channelId: "shared",
-                rootId: "thread",
-                latestMessageId: "reply",
-                authorId: "agent",
-                createdAt: 1,
-                preview: "Needs review",
-                unreadCount: 1,
-              },
-            ]
-          : [],
+    // Activity holds the mention, or the reply in a thread you follow.
+    const inbox = {
+      status: "ready" as const,
+      freshness: "observed" as const,
+      items: [
+        {
+          channelId: "shared",
+          unreadCount: 1,
+          manual: false,
+          mentioned: kind === "mention",
+          thread: kind === "thread reply",
+        } as InboxItem,
+      ],
     };
     Object.assign(h.session, {
       unread: {
         ...h.session.unread,
         snapshot: () => unread,
-        activity: () => activity,
+        inbox: () => inbox,
       },
     });
     await h.register({
@@ -2070,14 +2082,13 @@ it.each(["priority", "activity"] as const)(
     });
     mount(h);
     const row = screen.getByRole("button", { name: /^Shared/ });
-    expect(row).toContainElement(
-      screen.getByRole("img", { name: /^1 observed unread messages/ }),
-    );
-    const dot = row.querySelector(`[data-channel-${indicator}]`);
-    expect(dot).toBeInTheDocument();
-    if (indicator === "priority")
-      expect(dot).toHaveAttribute("aria-hidden", "true");
-    else expect(screen.getByRole("img", { name: "1 unread thread" })).toBe(dot);
+    // Needing you names the row once, in place of the observed count.
+    const status = screen.getByRole("img", { name: "1 unread" });
+    expect(row).toContainElement(status);
+    expect(within(row).getAllByRole("img", { name: /unread/ })).toHaveLength(1);
+    const cue = row.querySelector("[data-channel-needs-you]");
+    expect(cue).toBeInTheDocument();
+    expect(cue).toHaveAttribute("aria-hidden", "true");
   },
 );
 
@@ -2635,6 +2646,11 @@ it.each([false, true])(
       observedCount: 1,
       attentionCount: 0,
     };
+    const mutedInbox = {
+      status: "ready" as const,
+      freshness: "observed" as const,
+      items: [{ channelId: "owned", unreadCount: 1 } as InboxItem],
+    };
     const preferences = h.session.sidebarPreferences.snapshot();
     Object.assign(h.session, {
       sidebarPreferences: {
@@ -2644,7 +2660,12 @@ it.each([false, true])(
           data: { ...preferences.data, muted: ["owned"] },
         }),
       },
-      unread: { ...h.session.unread, snapshot: () => unread },
+      unread: {
+        ...h.session.unread,
+        snapshot: () => unread,
+        // Activity holds a mention, but the muted row never needs you.
+        inbox: () => mutedInbox,
+      },
     });
     if (!recovery)
       await h.register({
@@ -2655,17 +2676,22 @@ it.each([false, true])(
     expect(
       within(row).getByRole("img", { name: /^1 observed unread messages/ }),
     ).toBeInTheDocument();
-    expect(row.querySelector("[data-channel-priority]")).toBeNull();
+    expect(row.querySelector("[data-channel-needs-you]")).toBeNull();
   },
 );
 
-it("keeps a visible priority cue on a muted Solo recovery destination", () => {
+it("keeps unread evidence but no needs-you cue on a muted Solo recovery destination", () => {
   const h = fixture();
   const unread = {
     ...h.session.unread.snapshot({ kind: "channel", channelId: "owned" }),
     manual: "none" as const,
     observedCount: 1,
     attentionCount: 1,
+  };
+  const inbox = {
+    status: "ready" as const,
+    freshness: "observed" as const,
+    items: [{ channelId: "owned", unreadCount: 1 } as InboxItem],
   };
   const preferences = h.session.sidebarPreferences.snapshot();
   Object.assign(h.session, {
@@ -2676,11 +2702,18 @@ it("keeps a visible priority cue on a muted Solo recovery destination", () => {
         data: { ...preferences.data, muted: ["owned"] },
       }),
     },
-    unread: { ...h.session.unread, snapshot: () => unread },
+    unread: {
+      ...h.session.unread,
+      snapshot: () => unread,
+      inbox: () => inbox,
+    },
   });
   mount(h);
   const row = screen.getByRole("button", { name: /^Owned/ });
-  expect(row.querySelector("[data-channel-priority]")).toBeInTheDocument();
+  expect(row.querySelector("[data-channel-needs-you]")).toBeNull();
+  expect(
+    within(row).getByRole("img", { name: /^1 observed unread messages/ }),
+  ).toBeInTheDocument();
 });
 
 it("keeps native rename and selection with a source-owned destination", async () => {
@@ -2886,6 +2919,10 @@ it("shows channel actions with artwork and help below details for the row that s
   const keyboardAction = await screen.findByRole("menuitem", {
     name: "Inspect catalog",
   });
+  const keyboardMenu = screen.getByRole("menu");
+  await waitFor(() =>
+    expect(keyboardMenu.contains(document.activeElement)).toBe(true),
+  );
   await user.keyboard("{End}");
   expect(keyboardAction).toHaveFocus();
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
@@ -2897,7 +2934,10 @@ it("shows channel actions with artwork and help below details for the row that s
   expect(inspect).toHaveBeenCalledTimes(1);
 
   await user.keyboard("{ArrowDown}");
-  await screen.findByRole("menu");
+  const reopenedMenu = await screen.findByRole("menu");
+  await waitFor(() =>
+    expect(reopenedMenu.contains(document.activeElement)).toBe(true),
+  );
   await user.keyboard("{End}");
   await user.keyboard("{Enter}");
   expect(inspect).toHaveBeenCalledTimes(2);
@@ -3297,4 +3337,1363 @@ it("channel groups share a 3,000-record roster and retain the complete native me
     ...offered,
     "Channel actions unavailable on this connection",
   ]);
+});
+
+it("renders native workspace controls for an independent source without consuming ordinary chats", async () => {
+  const h = fixture();
+  const viewer = h.session.viewer;
+  assert(viewer);
+  h.roster([
+    ...h.session.channels.list().channels,
+    {
+      id: "team-work",
+      name: "Team work",
+      channelType: "stream",
+      members: [viewer],
+    },
+  ]);
+  let saved = {
+    sections: [
+      { id: "work", name: "Work", order: 0 },
+      { id: "other", name: "Other", order: 1 },
+    ],
+    assignments: { "team-work": "work" } as Record<string, string>,
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:work",
+      "channels",
+      "group:other",
+      "dms",
+    ],
+  };
+  let snap = { status: "ready" as const, data: saved };
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    snap = { status: "ready" as const, data: saved };
+    for (const listener of listeners) listener();
+  };
+  const reorderSections = vi.fn(
+    async (_sectionId: string, sectionIds: readonly string[]) => {
+      saved = { ...saved, sectionOrder: [...sectionIds] };
+      notify();
+      return saved;
+    },
+  );
+  const removeSection = vi
+    .fn(async (id: string) => {
+      saved = {
+        ...saved,
+        sections: saved.sections.filter((section) => section.id !== id),
+        sectionOrder: saved.sectionOrder.filter((key) => key !== `group:${id}`),
+      };
+      notify();
+      return saved;
+    })
+    .mockRejectedValueOnce(new Error("Delete refused"));
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    sectionRemovalWritable: true,
+    snapshot: () => snap,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reorderSections,
+    removeSection,
+  };
+  const select = vi.fn();
+  const create = vi.fn();
+  const custom = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("Action failed"));
+  const leadingActivate = vi.fn();
+  await h.register({
+    component: ({ ui }) => {
+      const [selected, setSelected] = useState<string>();
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      expect(ui.Chats).toBeUndefined();
+      expect(ui.ChatList).toBeUndefined();
+      return (
+        <>
+          <Workspace
+            id="work"
+            selected={selected === "work"}
+            onSelect={() => {
+              select("work");
+              setSelected("work");
+            }}
+            onNewTask={() => create("work")}
+            headerLeading={{
+              icon: <span>Lead</span>,
+              label: "Open Work summary",
+              onActivate: leadingActivate,
+            }}
+            headerAccessory={<button type="button">Accessory</button>}
+            headerMenuActions={
+              ui.headerMenuActions === true
+                ? [{ id: "pin", label: "Pin", onSelect: custom }]
+                : undefined
+            }
+          >
+            <button type="button">Work item</button>
+          </Workspace>
+          <Workspace id="other" onNewTask={() => create("other")}>
+            <button type="button">Other item</button>
+          </Workspace>
+        </>
+      );
+    },
+  });
+  mount(h);
+  const user = userEvent.setup();
+  const workTitle = screen.getByRole("button", { name: "Work" });
+  await user.click(workTitle);
+  expect(select).toHaveBeenCalledExactlyOnceWith("work");
+  expect(workTitle).toHaveAttribute("aria-current", "page");
+
+  await user.click(screen.getByRole("button", { name: "Hide tasks in Work" }));
+  expect(screen.queryByRole("button", { name: "Work item" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Show tasks in Work" }));
+  expect(screen.getByRole("button", { name: "Work item" })).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "New task in Work" }));
+  expect(create).toHaveBeenCalledExactlyOnceWith("work");
+
+  await user.click(screen.getByRole("button", { name: "Open Work summary" }));
+  expect(leadingActivate).toHaveBeenCalledTimes(1);
+
+  // Context menu stays suppressed on the independent accessory control.
+  const accessory = screen.getByRole("button", { name: "Accessory" });
+  accessory.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(screen.queryByRole("menu", { name: "Actions for Work" })).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  const workMenu = await screen.findByRole("menu", {
+    name: "Actions for Work",
+  });
+  expect(
+    within(workMenu).getByRole("menuitem", { name: "Move up" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(within(workMenu).getByRole("menuitem", { name: "Pin" }));
+  expect(custom).toHaveBeenCalledTimes(1);
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Workspace settings",
+    }),
+  );
+  const settings = await screen.findByRole("dialog", {
+    name: "Workspace settings",
+  });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(settings).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Work" })).toHaveFocus();
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Pin",
+    }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The action could not run.",
+  );
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Move down",
+    }),
+  );
+  expect(reorderSections).toHaveBeenCalledExactlyOnceWith("group:work", [
+    "pages",
+    "starred",
+    "solo",
+    "group:other",
+    "channels",
+    "group:work",
+    "dms",
+  ]);
+
+  // Removing a shared/mixed workspace prompts before clearing assignments.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Remove workspace",
+    }),
+  );
+  const removeDialog = await screen.findByRole("dialog", {
+    name: "Remove Work?",
+  });
+  expect(removeDialog).toHaveTextContent(
+    "1 conversation will return to their default sections.",
+  );
+  await waitFor(() =>
+    expect(
+      within(removeDialog).getByRole("button", { name: "Cancel" }),
+    ).toHaveFocus(),
+  );
+  await user.click(
+    within(removeDialog).getByRole("button", { name: "Cancel" }),
+  );
+  await waitFor(() => expect(removeDialog).not.toBeInTheDocument());
+  expect(removeSection).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Work" })).toHaveFocus(),
+  );
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Remove workspace",
+    }),
+  );
+  const retryDialog = await screen.findByRole("dialog", {
+    name: "Remove Work?",
+  });
+  await user.click(
+    within(retryDialog).getByRole("button", { name: "Remove workspace" }),
+  );
+  expect(await within(retryDialog).findByRole("alert")).toHaveTextContent(
+    "Delete refused",
+  );
+
+  await user.click(
+    within(retryDialog).getByRole("button", { name: "Remove workspace" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Work" })).toBeNull(),
+  );
+  expect(removeSection).toHaveBeenCalledTimes(2);
+  // Removing Work from confirmation recovers focus to the surviving sibling workspace.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Other" })).toHaveFocus(),
+  );
+});
+
+it("recovers focus, isolates keyed settings, and prevents duplicate context menus in independent workspaces", async () => {
+  const h = fixture();
+  let saved = {
+    sections: [
+      { id: "work", name: "Work", order: 0 },
+      { id: "other", name: "Other", order: 1 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+  };
+  let snap: ReturnType<typeof h.session.sidebarPreferences.snapshot> = {
+    status: "idle",
+  };
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  const ensure = vi.fn(async () => {
+    snap = { status: "ready", data: saved };
+    notify();
+  });
+  const reorderSections = vi.fn(
+    async (_sectionId: string, sectionIds: readonly string[]) => {
+      saved = {
+        ...saved,
+        sections: sectionIds
+          .map((id, order) => {
+            const match = saved.sections.find((item) => item.id === id);
+            return match ? { ...match, order } : undefined;
+          })
+          .filter((item): item is NonNullable<typeof item> => item != null),
+      };
+      snap = { status: "ready", data: saved };
+      notify();
+      return saved;
+    },
+  );
+  const removeSection = vi.fn(async (id: string) => {
+    saved = {
+      ...saved,
+      sections: saved.sections.filter((section) => section.id !== id),
+    };
+    snap = { status: "ready", data: saved };
+    notify();
+    return saved;
+  });
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    sectionRemovalWritable: true,
+    snapshot: () => snap,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    ensure,
+    reorderSections,
+    removeSection,
+  };
+  let switchId!: (next: string) => void;
+  await h.register({
+    component: ({ ui }) => {
+      const [activeId, setActiveId] = useState("work");
+      switchId = setActiveId;
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return (
+        <>
+          <Workspace
+            id={activeId}
+            headerMetadata={<time dateTime="PT2M">2m</time>}
+          >
+            <button type="button">Custom panel item</button>
+          </Workspace>
+          {activeId === "work" && (
+            <Workspace id="other">
+              <button type="button">Other panel item</button>
+            </Workspace>
+          )}
+        </>
+      );
+    },
+  });
+  mount(h);
+  const user = userEvent.setup();
+  expect(ensure).toHaveBeenCalled();
+  expect(await screen.findByRole("button", { name: "Work" })).toBeVisible();
+  expect(screen.getByText("2m")).toBeVisible();
+
+  // Shift+F10 on the header opens the context menu; Shift+F10 inside the
+  // overflow menu must not open a second context menu.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  const overflowMenu = await screen.findByRole("menu", {
+    name: "Actions for Work",
+  });
+  const firstItem = within(overflowMenu).getAllByRole("menuitem")[0];
+  assert(firstItem);
+  firstItem.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(
+    screen.getAllByRole("menu", { name: "Actions for Work" }),
+  ).toHaveLength(1);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  // Legacy sectionOrder: undefined passes bare section IDs to reorderSections.
+  const workHeader = screen.getByRole("button", { name: "Work" });
+  workHeader.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  await user.click(
+    within(
+      await screen.findByRole("menu", { name: "Actions for Work" }),
+    ).getByRole("menuitem", { name: "Move down" }),
+  );
+  expect(reorderSections).toHaveBeenCalledExactlyOnceWith("work", [
+    "other",
+    "work",
+  ]);
+
+  // Changing props.id without remounting resets settings state via key={props.id}.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Workspace settings",
+    }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Workspace settings" }),
+  ).toBeVisible();
+  act(() => switchId("other"));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Workspace settings" }),
+    ).toBeNull(),
+  );
+
+  // Removing the last workspace while a custom panel button holds focus
+  // recovers focus to the outer region summary (not document.body).
+  const customItem = screen.getByRole("button", { name: "Custom panel item" });
+  customItem.focus();
+  expect(customItem).toHaveFocus();
+  await act(async () => {
+    await removeSection("other");
+  });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Custom panel item" }),
+    ).toBeNull(),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="solo-region:example/work"] summary',
+      ),
+    ).toHaveFocus(),
+  );
+  expect(document.activeElement).not.toBe(document.body);
+
+  // Reappearing after a context-menu unmount must not pop open a ghost menu,
+  // and disappearing while a keyboard-opened context menu is open recovers focus.
+  act(() => {
+    saved = {
+      ...saved,
+      sections: [{ id: "other", name: "Other", order: 0 }],
+    };
+    snap = { status: "ready", data: saved };
+    notify();
+  });
+  const otherHeader = await screen.findByRole("button", { name: "Other" });
+  otherHeader.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(
+    await screen.findByRole("menu", { name: "Actions for Other" }),
+  ).toBeVisible();
+  await act(async () => {
+    await removeSection("other");
+  });
+  await waitFor(() =>
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="solo-region:example/work"] summary',
+      ),
+    ).toHaveFocus(),
+  );
+  act(() => {
+    saved = {
+      ...saved,
+      sections: [{ id: "other", name: "Other", order: 0 }],
+    };
+    snap = { status: "ready", data: saved };
+    notify();
+  });
+  expect(await screen.findByRole("button", { name: "Other" })).toBeVisible();
+  expect(screen.queryByRole("menu", { name: "Actions for Other" })).toBeNull();
+});
+
+it("keeps ui.Workspace absent for secondary composing sources without a composition provider", async () => {
+  const h = fixture();
+  const seen: Record<
+    string,
+    { workspace: boolean; chats: boolean; chatList: boolean }
+  > = {};
+  await h.register(
+    {
+      id: "first",
+      order: 0,
+      composeWorkspaces: true,
+      component: ({ ui }) => {
+        seen.first = {
+          workspace: Boolean(ui.Workspace),
+          chats: Boolean(ui.Chats),
+          chatList: Boolean(ui.ChatList),
+        };
+        return <div>Primary composing</div>;
+      },
+    },
+    "first",
+  );
+  await h.register(
+    {
+      id: "second",
+      order: 1,
+      composeWorkspaces: true,
+      component: ({ ui }) => {
+        seen.second = {
+          workspace: Boolean(ui.Workspace),
+          chats: Boolean(ui.Chats),
+          chatList: Boolean(ui.ChatList),
+        };
+        return <div>Secondary composing</div>;
+      },
+    },
+    "second",
+  );
+  mount(h, undefined, undefined, undefined, (compose) =>
+    compose({
+      ordinary: <div>Ordinary</div>,
+      chats: <div>Chats</div>,
+      chatList: <div>Chat list</div>,
+      workspaces: [],
+    }),
+  );
+  expect(screen.getByText("Primary composing")).toBeVisible();
+  expect(screen.getByText("Secondary composing")).toBeVisible();
+  expect(seen.first).toEqual({
+    workspace: true,
+    chats: true,
+    chatList: true,
+  });
+  expect(seen.second).toEqual({
+    workspace: false,
+    chats: false,
+    chatList: false,
+  });
+});
+
+it("recovers focus to a surviving sidebar heading when an independent region disappears while a dialog or menu is open", async () => {
+  const h = fixture();
+  const saved = {
+    sections: [{ id: "work", name: "Work", order: 0 }],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+  };
+  const snap = { status: "ready" as const, data: saved };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    sectionRemovalWritable: true,
+    snapshot: () => snap,
+    subscribe: () => () => {},
+  };
+  const source = await h.register({
+    id: "work",
+    order: 0,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return <Workspace id="work" />;
+    },
+  });
+  mount(h, undefined, (children) => (
+    <>
+      {children}
+      <div data-sidebar-section="solo">
+        <details open>
+          <summary tabIndex={0}>Solo</summary>
+        </details>
+      </div>
+    </>
+  ));
+  const user = userEvent.setup();
+  const soloSummary = document.querySelector<HTMLElement>(
+    '[data-sidebar-section="solo"] summary',
+  );
+  assert(soloSummary);
+
+  // Hiding the entire region while Workspace settings holds focus recovers to Solo.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Workspace settings",
+    }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Workspace settings" }),
+  ).toBeVisible();
+  act(() => {
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 2,
+      hidden: true,
+    });
+  });
+  await waitFor(() => expect(soloSummary).toHaveFocus());
+
+  // Reappear, open the context menu by keyboard, and hide the region again.
+  act(() => {
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 3,
+      hidden: false,
+    });
+  });
+  const workHeader = await screen.findByRole("button", { name: "Work" });
+  workHeader.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(
+    await screen.findByRole("menu", { name: "Actions for Work" }),
+  ).toBeVisible();
+  act(() => {
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 4,
+      hidden: true,
+    });
+  });
+  await waitFor(() => expect(soloSummary).toHaveFocus());
+});
+
+it("moves independent workspaces across their visible neighbors when the region renders a subset", async () => {
+  const h = fixture();
+  let saved = {
+    sections: [
+      { id: "b", name: "Beta", order: 0 },
+      { id: "a", name: "Alpha", order: 1 },
+      { id: "c", name: "Gamma", order: 2 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:b",
+      "group:a",
+      "channels",
+      "group:c",
+      "dms",
+    ],
+  };
+  let snap = { status: "ready" as const, data: saved };
+  const listeners = new Set<() => void>();
+  const reorderSections = vi.fn(
+    async (_sectionId: string, sectionIds: readonly string[]) => {
+      saved = { ...saved, sectionOrder: [...sectionIds] };
+      snap = { status: "ready", data: saved };
+      for (const listener of listeners) listener();
+      return saved;
+    },
+  );
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    snapshot: () => snap,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reorderSections,
+  };
+  await h.register({
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      const [order, setOrder] = useState<readonly string[]>(saved.sectionOrder);
+      useEffect(
+        () =>
+          h.session.sidebarPreferences.subscribe(() => {
+            const next =
+              h.session.sidebarPreferences.snapshot().data?.sectionOrder;
+            if (next) setOrder([...next]);
+          }),
+        [],
+      );
+      const visibleOrder = order
+        .filter((key) => key === "group:a" || key === "group:c")
+        .map((key) => key.slice(6));
+      return (
+        <>
+          {visibleOrder.map((id) => (
+            <Workspace key={id} id={id} />
+          ))}
+        </>
+      );
+    },
+  });
+  mount(h);
+  const user = userEvent.setup();
+
+  // Alpha is first in the region even though Beta precedes it in shared order.
+  await user.click(screen.getByRole("button", { name: "Actions for Alpha" }));
+  const alphaMenu = await screen.findByRole("menu", {
+    name: "Actions for Alpha",
+  });
+  expect(
+    within(alphaMenu).getByRole("menuitem", { name: "Move up" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  expect(
+    within(alphaMenu).getByRole("menuitem", { name: "Move down" }),
+  ).not.toHaveAttribute("aria-disabled", "true");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  // Moving Gamma up crosses visible neighbor Alpha (not hidden Beta).
+  await user.click(screen.getByRole("button", { name: "Actions for Gamma" }));
+  const gammaMenu = await screen.findByRole("menu", {
+    name: "Actions for Gamma",
+  });
+  expect(
+    within(gammaMenu).getByRole("menuitem", { name: "Move down" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(
+    within(gammaMenu).getByRole("menuitem", { name: "Move up" }),
+  );
+  expect(reorderSections).toHaveBeenLastCalledWith("group:c", [
+    "pages",
+    "starred",
+    "solo",
+    "group:b",
+    "group:c",
+    "channels",
+    "group:a",
+    "dms",
+  ]);
+
+  // Now Gamma is first visually; moving it down crosses Alpha back into [Beta, Alpha, Gamma].
+  await user.click(screen.getByRole("button", { name: "Actions for Gamma" }));
+  const movedGammaMenu = await screen.findByRole("menu", {
+    name: "Actions for Gamma",
+  });
+  await user.click(
+    within(movedGammaMenu).getByRole("menuitem", { name: "Move down" }),
+  );
+  expect(reorderSections).toHaveBeenLastCalledWith("group:c", [
+    "pages",
+    "starred",
+    "solo",
+    "group:b",
+    "group:a",
+    "channels",
+    "group:c",
+    "dms",
+  ]);
+});
+
+it("derives ordered workspace groups once per preference snapshot across many independent workspace rows", async () => {
+  const { deriveIndependentWorkspaceGroups } = await import(
+    "./WorkspaceComposition"
+  );
+  const count = 120;
+  const sections = Array.from({ length: count }, (_, index) => ({
+    id: `ws-${index}`,
+    name: `Workspace ${index}`,
+    order: index,
+  }));
+  const sectionOrder = [
+    "pages",
+    "starred",
+    "solo",
+    ...[...sections].reverse().map((section) => `group:${section.id}`),
+    "channels",
+    "dms",
+  ];
+  const saved = {
+    sections,
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder,
+  };
+  const first = deriveIndependentWorkspaceGroups(saved);
+  const second = deriveIndependentWorkspaceGroups(saved);
+  expect(second).toBe(first);
+  expect(first.groups.map((group) => group.id)).toEqual(
+    [...sections].reverse().map((section) => section.id),
+  );
+  expect(first.byId.get("ws-0")?.name).toBe("Workspace 0");
+  expect(first.byId.get(`ws-${count - 1}`)?.name).toBe(
+    `Workspace ${count - 1}`,
+  );
+  const updated = { ...saved, sectionOrder: [...sectionOrder].reverse() };
+  const next = deriveIndependentWorkspaceGroups(updated);
+  expect(next).not.toBe(first);
+  expect(next.groups.map((group) => group.id)).toEqual(
+    sections.map((section) => section.id),
+  );
+
+  const h = fixture();
+  const snap = { status: "ready" as const, data: saved };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    snapshot: () => snap,
+    subscribe: () => () => {},
+  };
+  await h.register({
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return (
+        <>
+          {first.groups.map((group) => (
+            <Workspace key={group.id} id={group.id} />
+          ))}
+        </>
+      );
+    },
+  });
+  const view = mount(h);
+  expect(view.container.querySelectorAll("[data-solo-workspace]")).toHaveLength(
+    count,
+  );
+  expect(screen.getByRole("button", { name: "Workspace 0" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: `Workspace ${count - 1}` }),
+  ).toBeVisible();
+});
+
+it.each([false, true])(
+  "moves independent region slots among native cards without remounting (hosted: %s)",
+  async (hosted) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const h = fixture();
+    function Body() {
+      const [clicks, setClicks] = useState(0);
+      return (
+        <button type="button" onClick={() => setClicks(clicks + 1)}>
+          Clicks {clicks}
+        </button>
+      );
+    }
+    const sections = new SidebarSectionsService(h.root);
+    const work = await h.register({ component: Body });
+    if (hosted) {
+      const card = h.root
+        .extend({ pluginOwner: { id: "example", revision: "one" } })
+        .plugin((ctx) => {
+          ctx.sidebarSections?.registerCard?.({
+            id: "work-card",
+            title: "Work",
+            soloRegion: work.handle,
+          });
+        });
+      await card.await();
+    }
+    await h.register({
+      id: "other",
+      title: "Other",
+      component: () => <p>Other region</p>,
+    });
+    h.roster(
+      [
+        {
+          id: "chat",
+          name: "Ordinary chat",
+          channelType: "solo",
+          creator: h.session.viewer,
+          labels: ["buzz.solo"],
+          cached: true,
+        },
+      ],
+      "ready",
+    );
+    const view = () => (
+      <ToastProvider>
+        <ChannelNavigationProvider relay={h.relay}>
+          <PrimarySidebar
+            sidebarSections={{
+              version: 1,
+              register: () => {},
+              snapshot: sections.snapshot,
+              subscribe: sections.subscribe,
+            }}
+            relay={h.relay}
+            navigator={h.navigator}
+            target={{ version: 1, kind: "home" }}
+          >
+            {null}
+          </PrimarySidebar>
+        </ChannelNavigationProvider>
+      </ToastProvider>
+    );
+    const mounted = render(view());
+    const user = userEvent.setup();
+    await screen.findByLabelText("Favorites", { selector: "summary" });
+    const heading = await screen.findByLabelText("Work", {
+      selector: "summary",
+    });
+    const key = heading
+      .closest("[data-sidebar-section]")
+      ?.getAttribute("data-sidebar-section");
+    assert(key);
+    if (hosted) expect(key).toBe("plugin:example/work-card");
+    const order = () =>
+      [...document.querySelectorAll("[data-sidebar-section]")].map((node) =>
+        node.getAttribute("data-sidebar-section"),
+      );
+    await user.click(screen.getByRole("button", { name: "Clicks 0" }));
+    const body = screen.getByRole("button", { name: "Clicks 1" });
+    const move = async (direction: "up" | "down") => {
+      const menu = screen.getByRole("button", {
+        name: "More actions for Work",
+      });
+      menu.focus();
+      await user.keyboard("{Enter}");
+      const item = await screen.findByRole("menuitem", {
+        name: direction === "up" ? /^Move up$/ : /^Move down$/,
+      });
+      item.focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    };
+    const initial = order();
+    expect(initial.indexOf(key)).toBeGreaterThan(initial.indexOf("solo"));
+    // The preference writer is unavailable in this fixture; region placement is local.
+    for (
+      let count = 0;
+      order().indexOf(key) > 0 && count < initial.length;
+      count++
+    )
+      await move("up");
+    expect(order()).toEqual([key, ...initial.filter((id) => id !== key)]);
+    await move("down");
+    expect(order().slice(0, 2)).toEqual([initial[0], key]);
+    await move("up");
+    expect(order()).toEqual([key, ...initial.filter((id) => id !== key)]);
+    expect(screen.getByRole("button", { name: "Clicks 1" })).toBe(body);
+    expect(screen.getByText("Other region")).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
+    ).toHaveLength(1);
+    const placed = order();
+    mounted.unmount();
+    render(view());
+    await screen.findByLabelText("Work", { selector: "summary" });
+    expect(order()).toEqual(placed);
+    expect(
+      screen.getAllByRole("button", { name: /^Ordinary chat(?: |$)/ }),
+    ).toHaveLength(1);
+  },
+);
+
+it("keeps the workspace-hosting Solo card active when moving built-ins after sync and keeps it above Team when an embedded workspace moves", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const h = fixture();
+  let savedPrefs = {
+    sections: [
+      { id: "ws1", name: "First WS", order: 0 },
+      { id: "ws2", name: "Second WS", order: 1 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:ws1",
+      "group:ws2",
+      "channels",
+      "dms",
+    ],
+  };
+  let prefSnap = { status: "ready" as const, data: savedPrefs };
+  const prefListeners = new Set<() => void>();
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    writable: true,
+    starWritable: true,
+    sectionOrderWritable: true,
+    snapshot: () => prefSnap,
+    subscribe: (listener) => {
+      prefListeners.add(listener);
+      return () => prefListeners.delete(listener);
+    },
+    reorderSections: vi.fn(
+      async (_sectionId: string, sectionIds: readonly string[]) => {
+        savedPrefs = { ...savedPrefs, sectionOrder: [...sectionIds] };
+        prefSnap = { status: "ready", data: savedPrefs };
+        for (const listener of prefListeners) listener();
+        return savedPrefs;
+      },
+    ),
+  };
+  await h.register({
+    id: "host",
+    title: "Host",
+    order: 0,
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      const Chats = ui.Chats;
+      assert(Workspace && Chats);
+      return (
+        <div data-host-composing="">
+          <Workspace id="ws1" />
+          <Workspace id="ws2" />
+          <Chats />
+        </div>
+      );
+    },
+  });
+  await h.register({
+    id: "indep",
+    title: "Indep",
+    order: 1,
+    component: () => <p>Indep region</p>,
+  });
+  h.roster(
+    [
+      {
+        id: "chat",
+        name: "Ordinary chat",
+        channelType: "solo",
+        creator: h.session.viewer,
+        labels: ["buzz.solo"],
+        cached: true,
+      },
+      {
+        id: "general",
+        name: "general",
+        channelType: "stream",
+        cached: true,
+      },
+      {
+        id: "dm-1",
+        name: "Alice",
+        channelType: "dm",
+        cached: true,
+      },
+    ],
+    "ready",
+  );
+  // Pre-seed synced order: Host after Favorites, Indep after Team; then sync moved Team above Favorites.
+  const hostKey = "solo-region:example/host";
+  const indepKey = "solo-region:example/indep";
+  writeView(h.scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: ["starred", hostKey, "channels", indepKey, "dms"],
+    scrollTop: 0,
+  });
+  savedPrefs = {
+    ...savedPrefs,
+    sectionOrder: [
+      "pages",
+      "channels",
+      "starred",
+      "solo",
+      "group:ws1",
+      "group:ws2",
+      "dms",
+    ],
+  };
+  prefSnap = { status: "ready", data: savedPrefs };
+  render(
+    <ToastProvider>
+      <ChannelNavigationProvider relay={h.relay}>
+        <PrimarySidebar
+          relay={h.relay}
+          navigator={h.navigator}
+          target={{ version: 1, kind: "home" }}
+        >
+          {null}
+        </PrimarySidebar>
+      </ChannelNavigationProvider>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  await screen.findByLabelText("Host", { selector: "summary" });
+  const topOrder = () =>
+    [...document.querySelectorAll("[data-sidebar-section]")]
+      .filter((el) => !el.parentElement?.closest("[data-sidebar-section]"))
+      .map((el) => el.getAttribute("data-sidebar-section"));
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain(indepKey);
+  expect(topOrder().indexOf(indepKey)).toBeLessThan(
+    topOrder().indexOf("starred"),
+  );
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+  // Move Direct messages up (only a built-in move): Host must stay workspace-hosting.
+  const clickMenu = async (label: string, item: RegExp) => {
+    const btn = screen.getByRole("button", { name: label });
+    btn.focus();
+    await user.keyboard("{Enter}");
+    const menuitem = await screen.findByRole("menuitem", { name: item });
+    menuitem.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  };
+  await clickMenu("More actions for Direct messages", /^Move up$/);
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+
+  // Move Favorites up across Indep (built-in move saving local card placement):
+  // Favorites crosses Indep visually while Host remains the workspace-hosting card.
+  await clickMenu("More actions for Favorites", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain(indepKey);
+  expect(topOrder().indexOf("starred")).toBeLessThan(
+    topOrder().indexOf(indepKey),
+  );
+  expect(topOrder().indexOf(indepKey)).toBeLessThan(
+    topOrder().indexOf(hostKey),
+  );
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+
+  // Move Direct messages up across Host so Host lands in the trailing bucket:
+  // Host still retains workspace composition even after trailing placement.
+  act(() => {
+    savedPrefs = {
+      ...savedPrefs,
+      sectionOrder: [
+        "pages",
+        "channels",
+        "solo",
+        "group:ws1",
+        "group:ws2",
+        "starred",
+        "dms",
+      ],
+    };
+    prefSnap = { status: "ready", data: savedPrefs };
+    for (const listener of prefListeners) listener();
+  });
+  await clickMenu("More actions for Direct messages", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder().indexOf("dms")).toBeLessThan(topOrder().indexOf(hostKey));
+  expect(document.querySelector("[data-host-composing]")).not.toBeNull();
+
+  // Put Team after the two embedded workspaces, move Host above Team, then
+  // Move down on Second WS: Host must stay above Team.
+  act(() => {
+    savedPrefs = {
+      ...savedPrefs,
+      sectionOrder: [
+        "pages",
+        "starred",
+        "solo",
+        "group:ws1",
+        "group:ws2",
+        "channels",
+        "dms",
+      ],
+    };
+    prefSnap = { status: "ready", data: savedPrefs };
+    for (const listener of prefListeners) listener();
+  });
+  for (
+    let guard = 0;
+    topOrder().indexOf(hostKey) > topOrder().indexOf("channels") && guard < 10;
+    guard++
+  )
+    await clickMenu("More actions for Host", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain("channels");
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(
+    topOrder().indexOf("channels"),
+  );
+  await clickMenu("Actions for Second WS", /^Move down$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain("channels");
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(
+    topOrder().indexOf("channels"),
+  );
+
+  // Built-in Solo remains a top-level target while Host composes workspaces:
+  // Host can move above Solo and stays there.
+  for (
+    let guard = 0;
+    topOrder().indexOf(hostKey) > topOrder().indexOf("solo") && guard < 10;
+    guard++
+  )
+    await clickMenu("More actions for Host", /^Move up$/);
+  expect(topOrder()).toContain(hostKey);
+  expect(topOrder()).toContain("solo");
+  expect(topOrder().indexOf(hostKey)).toBeLessThan(topOrder().indexOf("solo"));
+});
+
+it("renders the Solo fallback once when multiple sourceless recovery regions render per-slot", () => {
+  const h = fixture();
+  h.roster([
+    {
+      id: "first",
+      name: "First recovery",
+      channelType: "solo",
+      creator: h.session.viewer,
+      labels: ["buzz.solo", "buzz.region:example:alpha"],
+      cached: true,
+    },
+    {
+      id: "second",
+      name: "Second recovery",
+      channelType: "solo",
+      creator: h.session.viewer,
+      labels: ["buzz.solo", "buzz.region:example:beta"],
+      cached: true,
+    },
+  ]);
+  const sidebar = {
+    list: { current: null },
+    savedLocation: undefined,
+    collapsed: [] as string[],
+    contributionOrder: [] as string[],
+    soloRegionOrder: undefined,
+    setContributionOrder: () => {},
+    toggle: () => {},
+    retryReveal: () => {},
+    revealAgain: () => {},
+    adjustScrollAnchor: () => {},
+    captureScrollAnchor: { current: undefined },
+  };
+  render(
+    <ToastProvider>
+      <SoloRegions
+        session={h.session}
+        scope={h.scope}
+        target={{ version: 1, kind: "home" }}
+        navigator={h.navigator}
+        sidebar={sidebar}
+        regionKey="example/alpha"
+        fallback={<div data-solo-fallback="">Ordinary fallback</div>}
+      />
+      <SoloRegions
+        session={h.session}
+        scope={h.scope}
+        target={{ version: 1, kind: "home" }}
+        navigator={h.navigator}
+        sidebar={sidebar}
+        regionKey="example/beta"
+        fallback={<div data-solo-fallback="">Ordinary fallback</div>}
+      />
+    </ToastProvider>,
+  );
+  expect(screen.getAllByText("Ordinary fallback")).toHaveLength(1);
+});
+
+it("keeps unembedded top-level workspace headings in Solo card move order when a composing plugin omits them", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const h = fixture();
+  let savedPrefs = {
+    sections: [
+      { id: "ws1", name: "Embedded WS", order: 0 },
+      { id: "ws2", name: "Top Level WS", order: 1 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:ws1",
+      "group:ws2",
+      "channels",
+      "dms",
+    ],
+  };
+  let prefSnap = { status: "ready" as const, data: savedPrefs };
+  const prefListeners = new Set<() => void>();
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    writable: true,
+    starWritable: true,
+    sectionOrderWritable: true,
+    snapshot: () => prefSnap,
+    subscribe: (listener) => {
+      prefListeners.add(listener);
+      return () => prefListeners.delete(listener);
+    },
+    reorderSections: vi.fn(
+      async (_sectionId: string, sectionIds: readonly string[]) => {
+        savedPrefs = { ...savedPrefs, sectionOrder: [...sectionIds] };
+        prefSnap = { status: "ready", data: savedPrefs };
+        for (const listener of prefListeners) listener();
+        return savedPrefs;
+      },
+    ),
+  };
+  await h.register({
+    id: "host",
+    title: "Host",
+    order: 0,
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      const Chats = ui.Chats;
+      assert(Workspace && Chats);
+      return (
+        <div data-embedded-ws="">
+          <Workspace id="ws1" />
+          <Chats />
+        </div>
+      );
+    },
+  });
+  await h.register({
+    id: "indep",
+    title: "Indep",
+    order: 1,
+    component: () => <p>Indep region</p>,
+  });
+  h.roster(
+    [
+      {
+        id: "chat",
+        name: "Ordinary chat",
+        channelType: "solo",
+        creator: h.session.viewer,
+        labels: ["buzz.solo"],
+        cached: true,
+      },
+      {
+        id: "general",
+        name: "general",
+        channelType: "stream",
+        cached: true,
+      },
+    ],
+    "ready",
+  );
+  const hostKey = "solo-region:example/host";
+  const indepKey = "solo-region:example/indep";
+  writeView(h.scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "pages",
+      "starred",
+      hostKey,
+      "solo",
+      "group:ws2",
+      indepKey,
+      "channels",
+      "dms",
+    ],
+    scrollTop: 0,
+  });
+  render(
+    <ToastProvider>
+      <ChannelNavigationProvider relay={h.relay}>
+        <PrimarySidebar
+          relay={h.relay}
+          navigator={h.navigator}
+          target={{ version: 1, kind: "home" }}
+        >
+          {null}
+        </PrimarySidebar>
+      </ChannelNavigationProvider>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  await screen.findByLabelText("Top Level WS", { selector: "summary" });
+  expect(document.querySelector("[data-embedded-ws]")).not.toBeNull();
+  const topOrder = () =>
+    [...document.querySelectorAll("[data-sidebar-section]")]
+      .filter((el) => !el.parentElement?.closest("[data-sidebar-section]"))
+      .map((el) => el.getAttribute("data-sidebar-section"));
+  expect(topOrder()).toContain("group:ws2");
+  expect(topOrder()).toContain(indepKey);
+  expect(topOrder().indexOf("group:ws2")).toBeLessThan(
+    topOrder().indexOf(indepKey),
+  );
+  const btn = screen.getByRole("button", { name: "More actions for Indep" });
+  btn.focus();
+  await user.keyboard("{Enter}");
+  const moveUp = await screen.findByRole("menuitem", { name: /^Move up$/ });
+  moveUp.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(topOrder().indexOf(indepKey)).toBeLessThan(
+    topOrder().indexOf("group:ws2"),
+  );
 });

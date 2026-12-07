@@ -19,6 +19,12 @@ mod enterprise_relay_url;
 mod federated_identity_config;
 #[path = "src/nsec_backup_config.rs"]
 mod nsec_backup_config;
+#[allow(dead_code)]
+#[path = "src/relay_policy.rs"]
+mod relay_policy;
+#[path = "src/update_channel_config.rs"]
+#[allow(dead_code)]
+mod update_channel_config;
 
 #[cfg_attr(test, allow(dead_code))]
 fn main() {
@@ -26,6 +32,20 @@ fn main() {
         std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"),
     );
     build_identity::configure_native_build(&root);
+    const POLICY: &str = "BUZZ_BUILD_RELAY_POLICY";
+    println!("cargo:rerun-if-env-changed={POLICY}");
+    let policy = match std::env::var(POLICY) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => panic!("BUZZ_BUILD_RELAY_POLICY must be valid UTF-8"),
+    };
+    relay_policy::RelayPolicy::parse(policy.as_deref()).unwrap_or_else(|error| panic!("{error}"));
+    if let Some(policy) = policy {
+        // Cargo directives occupy one line even when the input JSON is formatted.
+        let value: serde_json::Value =
+            serde_json::from_str(&policy).expect("Validated relay policy");
+        println!("cargo:rustc-env={POLICY}={value}");
+    }
     configure_nsec_backup();
     configure_federated_identity();
     configure_enterprise_auth();
@@ -35,6 +55,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_ENDPOINT");
     println!("cargo:rustc-check-cfg=cfg(buzz_updater_enabled)");
     let configured = |name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_CHANNELS");
+    update_channel_config::parse(
+        std::env::var("BUZZ_UPDATER_CHANNELS").ok().as_deref(),
+        std::env::var("BUZZ_UPDATER_ENDPOINT").ok().as_deref(),
+        configured("BUZZ_UPDATER_PUBLIC_KEY"),
+    )
+    .expect("Invalid update channel configuration");
     if configured("BUZZ_UPDATER_PUBLIC_KEY") && configured("BUZZ_UPDATER_ENDPOINT") {
         println!("cargo:rustc-cfg=buzz_updater_enabled");
     }
@@ -157,6 +184,7 @@ fn main() {
             "relay_agent_log_proof",
             "relay_agent_observer",
             "relay_archive",
+            "seen_merge",
             "relay_agent_memories_read",
             "relay_agent_library",
             "relay_upload_begin",
@@ -203,12 +231,25 @@ fn main() {
             "plugin_host_call_context",
             "plugin_host_request",
             "plugin_host_request_bytes",
+            "plugin_host_post_bytes",
             "plugin_host_read_page",
             "plugin_host_upload_bytes_once",
             "plugin_host_save_bytes",
             "plugin_host_delete_managed_file",
             "plugin_host_upload",
             "plugin_host_process_spawn",
+            "plugin_host_managed_install",
+            "plugin_host_managed_current",
+            "plugin_host_managed_use",
+            "plugin_host_managed_lock",
+            "plugin_host_managed_unlock",
+            "plugin_host_list_files",
+            "plugin_host_stat",
+            "plugin_host_read_file_page",
+            "plugin_host_platform",
+            "plugin_host_private_folder",
+            "plugin_host_env_present",
+            "plugin_host_proxy_environment",
             "plugin_host_process_write",
             "plugin_host_process_kill",
             "plugin_host_process_bind_agent",
@@ -227,6 +268,14 @@ fn main() {
             "plugin_host_read_file",
             "plugin_host_resolve_directory",
             "plugin_host_repository_folders",
+            "plugin_host_write_file",
+            "plugin_host_copy_file",
+            "plugin_host_remove_file",
+            "plugin_host_delete_private",
+            "plugin_host_link",
+            "plugin_host_read_link",
+            "plugin_host_list_entries",
+            "plugin_host_env_folder",
             "app_agent_list",
             "app_agent_set_protection",
             "app_agent_protection_defaults",
@@ -270,6 +319,7 @@ fn main() {
             "notification_show",
             "notification_permission_state",
             "request_notification_access",
+            "open_notification_settings",
             "dock_permission",
             "unread_indicator_set",
             "keep_awake_set",
@@ -283,6 +333,8 @@ fn main() {
             "terminal_close",
             "terminal_close_owner",
             "update_restart",
+            "update_channels",
+            "update_channel_check",
             "browser_attach",
             "browser_set_bounds",
             "browser_set_media_suspended",

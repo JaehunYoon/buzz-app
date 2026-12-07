@@ -177,6 +177,7 @@ fn native_command_permissions_isolate_webviews() {
         "plugin_recover",
         "plugin_host_run_command",
         "plugin_host_request",
+        "plugin_host_post_bytes",
         "plugin_host_upload",
         "plugin_host_process_spawn",
         "plugin_host_process_write",
@@ -235,6 +236,8 @@ fn native_command_permissions_isolate_webviews() {
         "notification_permission_state",
         #[cfg(target_os = "macos")]
         "request_notification_access",
+        #[cfg(target_os = "macos")]
+        "open_notification_settings",
         "dock_permission",
         "unread_indicator_set",
         "keep_awake_set",
@@ -248,6 +251,8 @@ fn native_command_permissions_isolate_webviews() {
         "terminal_close",
         "terminal_close_owner",
         "update_restart",
+        "update_channels",
+        "update_channel_check",
         "browser_attach",
         "browser_set_bounds",
         "browser_set_media_suspended",

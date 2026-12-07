@@ -181,6 +181,3 @@ export function createNotificationPreferences(
     },
   };
 }
-export type NotificationPreferencesService = ReturnType<
-  typeof createNotificationPreferences
->;
