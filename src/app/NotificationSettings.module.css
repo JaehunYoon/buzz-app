@@ -30,10 +30,6 @@
   margin-block: var(--space-3);
   padding: var(--space-3);
   border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--text-subtle);
-}
-.permission[data-warning] {
   --text-standard: var(--text-warning);
   background: var(--affordance-warning);
   color: var(--text-warning);

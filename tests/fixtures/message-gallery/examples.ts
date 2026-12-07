@@ -1038,6 +1038,17 @@ export const groups: Group[] = [
             "Connection interrupted. Reconnect to confirm delivery.",
         },
       ),
+      single(
+        "delivery-too-old",
+        "Too old to retry",
+        "A message refused as too old says so in place of Retry.",
+        "Can someone check the relay?",
+        {
+          delivery: "unknown",
+          deliveryError:
+            "Retry blocked: This event is too old to retry and was not found on the relay. Check the conversation before sending it again.",
+        },
+      ),
     ],
   },
   {

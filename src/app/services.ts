@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArtifactStorageService } from "../features/artifact-storage/service";
 import { provideArtifactStoreSync } from "../features/relay/artifact-store-sync";
 import { createAdminAccess } from "../bundled/admin-access";
@@ -23,12 +24,16 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
+import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   bindDeepLinks,
   createRejectedLinks,
 } from "../features/navigation/deep-links";
 import { bindSearchUsage } from "../features/search/usage";
-import { communityDestination } from "../features/communities/destination";
+import {
+  communityDestination,
+  resolveCommunity,
+} from "../features/communities/destination";
 import { NotificationsService } from "../features/notifications/service";
 import {
   bindMessageNotifications,
@@ -39,7 +44,7 @@ import { ShortcutsService } from "../features/shortcuts/service";
 import { DecisionsService } from "../features/decisions/service";
 import { SpeechService } from "../features/speech/service";
 import { AgentsService } from "../features/agents/service";
-import { deviceSettings } from "./device-settings";
+import { deviceSettings, provideDeviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
 import { ConversationService } from "../features/conversation/service";
 import { createAppearance } from "../shared/theme/service";
@@ -67,7 +72,7 @@ import { PanelsService } from "../features/panels/service";
 import { BackdropsService } from "../features/backdrops/service";
 import { NoticesService } from "../features/notices/service";
 import { SubjectLiftService } from "../features/messages/subject-lift";
-import { pluginUi } from "../features/plugin-ui/service";
+import { createPluginUi } from "../features/plugin-ui/service";
 import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
@@ -125,8 +130,7 @@ export function createServices() {
   const pluginInstallCore = createPluginInstallCore({
     plugins,
     requests: pluginInstallRequests,
-    openPlugins: () =>
-      navigation.open({ version: 1, kind: "settings", section: "plugins" }),
+    openPlugins: () => openPluginsForRequest(navigation),
   });
   createPluginInstallerService(ctx, { core: pluginInstallCore });
   const sidebarScope = new SidebarScopeService(ctx);
@@ -135,7 +139,8 @@ export function createServices() {
   const backdrops = new BackdropsService(ctx);
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
-  ctx.provide("ui", pluginUi);
+  const settings = deviceSettings(appearance);
+  provideDeviceSettings(ctx, settings);
   const accountActions = new AccountActionsService(ctx);
   const conversation = new ConversationService(ctx);
   const settingsCards = new SettingsCardsService(ctx);
@@ -153,7 +158,13 @@ export function createServices() {
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
   );
-  const seen = new SeenService(ctx, communities);
+  const seen = new SeenService(
+    ctx,
+    communities,
+    isTauri()
+      ? (viewer, marks) => invoke<string[]>("seen_merge", { viewer, marks })
+      : undefined,
+  );
   new ToursService(ctx, seen, identity);
   ctx.provide("communityReader", {
     snapshot: communities.snapshot,
@@ -173,6 +184,11 @@ export function createServices() {
     builderlabPhone(firstRunFederatedIdentity, identity),
   );
   const relay = communities.relay;
+  // Views that read a community, such as `UserStatus`, use the host's session.
+  ctx.provide(
+    "ui",
+    createPluginUi(() => relay),
+  );
   const artifactStorage = new ArtifactStorageService(ctx);
   provideArtifactStoreSync(ctx, artifactStorage);
   // Expose v2 only with the complete label/projection/frame/Destination/guard slice.
@@ -193,7 +209,7 @@ export function createServices() {
     localActivity,
     decisions,
     undefined,
-    deviceSettings(appearance),
+    settings,
   );
   ctx.effect(() =>
     localAgents.bind({
@@ -268,11 +284,11 @@ export function createServices() {
     // opens its community.
     open(invite: JoinRequest, viewer: string) {
       const { memberships } = communities.snapshot();
-      const id = communityDestination(invite.community).id;
+      const id = resolveCommunity(invite.community).id;
       if (invite.code || !memberships.some((m) => m.id === id)) {
         openJoin(viewer, {
           viewer,
-          community: communityDestination(invite.community).url,
+          community: resolveCommunity(invite.community).url,
           code: invite.code,
           connect: invite.submitted === true,
         });

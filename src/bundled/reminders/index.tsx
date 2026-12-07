@@ -280,6 +280,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerMessageAction({
     id: "remind-me",
     title: "Remind me",
+    group: "primary",
     icon: () => <AlarmIcon size={16} aria-hidden="true" />,
     matches: (_message, session) => !!session.reminders,
     component: RemindDialog,

@@ -1562,8 +1562,24 @@ function ThreadMessages({
     untargeted.current = replyRequest;
     setReplyTarget(session, scope, targetKey, undefined);
   }, [replyRequest, session, scope, targetKey]);
+  // Assigned once the reply box's prospects are known, below.
+  const replyBoxComing = useRef(false);
   useEffect(() => {
-    if (focusRequest) setReplyFocus((value) => value + 1);
+    if (!focusRequest) return;
+    if (replyBoxComing.current) {
+      setReplyFocus((value) => value + 1);
+      return;
+    }
+    // A thread with no reply box (a preview, an archived or read-only
+    // channel, a Solo thread) gives the request to its history, as joining
+    // as a guest does, unless focus is already in it.
+    const history = scroller.current;
+    if (
+      history?.isConnected &&
+      !history.closest("[inert]") &&
+      !history.contains(document.activeElement)
+    )
+      history.focus({ preventScroll: true });
   }, [focusRequest]);
   const pendingReplyFocus = usePendingRequest(replyFocus);
   const [mediaSeek, setMediaSeek] = useState<{
@@ -1741,12 +1757,14 @@ function ThreadMessages({
       revealed.current = navigation.signal;
       navigation.complete({ status: "opened" });
     }
+    // The height is read last: it lays out the commit, which only an
+    // unhandled request to open at the latest reply needs.
     const openLatest =
       active &&
-      element.clientHeight > 0 &&
       latestRequest &&
       !latestRequest.aborted &&
-      positionedLatestRequest.current !== latestRequest;
+      positionedLatestRequest.current !== latestRequest &&
+      element.clientHeight > 0;
     if (
       (revealSelected && !inlineReveal) ||
       (revealSignal && revealed.current !== revealSignal) ||
@@ -2567,6 +2585,7 @@ function ThreadMessages({
         (snapshot.status === "idle" ||
           snapshot.status === "loading" ||
           snapshot.targetStatus === "loading")));
+  replyBoxComing.current = composerExpected;
   const composerHandle = composerView?.handle;
   useLayoutEffect(() => {
     composerHandle?.expect(composerExpected);

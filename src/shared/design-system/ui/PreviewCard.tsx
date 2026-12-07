@@ -2,13 +2,13 @@ import { PreviewCard as BasePreviewCard } from "@base-ui/react/preview-card";
 import {
   useCallback,
   useRef,
-  useState,
   type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
 import { behindActiveOverlay, observeOverlays } from "../overlayLayer";
 import { hoverOpenTiming } from "./hoverIntent";
+import { anchor, node, oneOf, pluginProps, str } from "../plugin-props";
 
 export type PreviewCardProps = {
   /** The one interactive element that anchors and reveals this preview. */
@@ -82,12 +82,8 @@ export function PreviewCard({
   "aria-label": label,
 }: PreviewCardProps) {
   const triggerRef = useRef<HTMLAnchorElement>(null);
-  const [boundary, setBoundary] = useState<HTMLElement>();
   const rememberTrigger = useCallback((element: HTMLAnchorElement | null) => {
     triggerRef.current = element;
-    setBoundary(
-      element?.closest<HTMLElement>("[data-overlay-boundary]") ?? undefined,
-    );
   }, []);
   const actions = useRef<BasePreviewCard.Root.Actions>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -290,8 +286,8 @@ export function PreviewCard({
         }}
       />
       <BasePreviewCard.Portal>
-        <BasePreviewCard.Positioner
-          collisionBoundary={boundary}
+        <PreviewCardPositioner
+          triggerRef={triggerRef}
           side={side}
           // Keep supplemental controls reachable when no side has enough room.
           sticky={sticky}
@@ -338,8 +334,29 @@ export function PreviewCard({
           >
             {children}
           </BasePreviewCard.Popup>
-        </BasePreviewCard.Positioner>
+        </PreviewCardPositioner>
       </BasePreviewCard.Portal>
     </BasePreviewCard.Root>
   );
 }
+/** Mounted only inside Portal while open or exiting so closed triggers avoid
+ * DOM walks while the first open frame still receives its pane boundary. */
+function PreviewCardPositioner({
+  triggerRef,
+  ...props
+}: Omit<BasePreviewCard.Positioner.Props, "collisionBoundary"> & {
+  triggerRef: RefObject<HTMLAnchorElement | null>;
+}) {
+  const boundary =
+    triggerRef.current?.closest<HTMLElement>("[data-overlay-boundary]") ??
+    undefined;
+  return <BasePreviewCard.Positioner {...props} collisionBoundary={boundary} />;
+}
+
+export const plugin = pluginProps<PreviewCardProps>()({
+  trigger: anchor,
+  children: node,
+  side: oneOf("top", "right", "bottom", "left").or("bottom"),
+  align: oneOf("start", "center", "end").or("start"),
+  "aria-label": str,
+});

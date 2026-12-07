@@ -72,6 +72,17 @@ export interface ProfileQueries {
   /** The community's current verified-profile authority, or undefined while
    * it advertises none. Subscribers are notified when it changes. */
   verifiedAuthority?(): VerifiedProfileAuthority | undefined;
+  /** Identities whose current verified-profile read completed, including an
+   * absent head. Published with the profile snapshot; cached heads alone do
+   * not establish that aliases are complete. */
+  verifiedChecked?(): ReadonlySet<string>;
+  /** Published alias evidence for a current discovery. Undefined means pending. */
+  verifiedEvidence?():
+    | {
+        authority: VerifiedProfileAuthority | undefined;
+        checked: ReadonlySet<string>;
+      }
+    | undefined;
   /** Whether the published shared snapshot holds a head for `pubkey`. Its
    * profile's `verified`, present or not, then outranks a search's answer:
    * a newer inactive or malformed head revokes an older name. */
@@ -173,6 +184,7 @@ export function createProfileDirectory(
   const listeners = new Set<() => void>();
   let snapshot: ReadonlyMap<string, Profile> = new Map();
   let publishedVerifiedHeads: ReadonlySet<string> = new Set();
+  let publishedVerifiedChecked: ReadonlySet<string> = new Set();
   // Replaced, never mutated, so stores can compare it like `snapshot`.
   let unnamed: ReadonlySet<string> = new Set();
   // Absences this connection has read. Background enrichment does not
@@ -192,6 +204,7 @@ export function createProfileDirectory(
   // every profile. Coalesce them to one publish per macrotask so socket frames,
   // input and paint run between refolds instead of behind a burst.
   let verifiedFlush: ReturnType<typeof setTimeout> | undefined;
+  let verifiedReplaySettled = false;
   let verifiedRevision = 0;
   // The revision that published each subject's latest accepted head, oldest
   // first, so a search can tell a head the cache has already dropped.
@@ -202,7 +215,8 @@ export function createProfileDirectory(
     createVerifiedProfileDirectory(
       verification.authority,
       verification.subscribe,
-      () => {
+      (replaySettled = false) => {
+        verifiedReplaySettled ||= replaySettled;
         verifiedFlush ??= setTimeout(flushVerified);
       },
       verification.refresh,
@@ -259,6 +273,7 @@ export function createProfileDirectory(
   let preference: NamePreference | undefined;
   let publishedAuthority: VerifiedProfileAuthority | undefined;
   let publishedRevision = 0;
+  let publishedDiscoveryReady = !verified;
   /** Notifies on display changes, on winning-event changes for `event()`
    * readers, and on verified-authority and head changes for
    * `verifiedAuthority()`, `verifiedHeld()` and `verifiedRevision()`. */
@@ -272,7 +287,14 @@ export function createProfileDirectory(
   /** Publishes the snapshot; true when a verified collision wants archives. */
   function fold(headChanged = false): boolean {
     folded = false;
+    const replaySettled = verifiedReplaySettled;
+    verifiedReplaySettled = false;
     const authority = verified?.authority();
+    const discoveryReady = verified?.discoveryReady() ?? true;
+    const checked = verified?.checked() ?? new Set<string>();
+    const checkedChanged =
+      checked.size !== publishedVerifiedChecked.size ||
+      [...checked].some((key) => !publishedVerifiedChecked.has(key));
     const held = new Set(
       (verified?.heads(limit) ?? []).flatMap((event) => {
         const subject = authority && verifiedProfileSubject(event, authority);
@@ -401,13 +423,18 @@ export function createProfileDirectory(
         unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
     } else if (
       !headChanged &&
+      !replaySettled &&
       !headsChanged &&
-      publishedAuthority === verified?.authority() &&
+      !checkedChanged &&
+      publishedDiscoveryReady === discoveryReady &&
+      publishedAuthority === authority &&
       publishedRevision === verifiedRevision
     )
       return collision;
     publishedVerifiedHeads = held;
-    publishedAuthority = verified?.authority();
+    if (checkedChanged) publishedVerifiedChecked = checked;
+    publishedAuthority = authority;
+    publishedDiscoveryReady = discoveryReady;
     publishedRevision = verifiedRevision;
     for (const listener of listeners) notify(listener);
     return collision;
@@ -771,6 +798,28 @@ export function createProfileDirectory(
     limit: () => opened,
     evictions: () => events.evictions + cancelled,
     verifiedAuthority: () => verified?.authority(),
+    verifiedChecked: () => publishedVerifiedChecked,
+    verifiedEvidence() {
+      if (
+        !publishedDiscoveryReady ||
+        verifiedReplaySettled ||
+        (verified &&
+          (!verified.discoveryReady() ||
+            verified.hasUnpublishedHeads() ||
+            verified.authority() !== publishedAuthority))
+      )
+        return undefined;
+      const current = verified?.checked();
+      if (
+        current &&
+        [...publishedVerifiedChecked].some((key) => !current.has(key))
+      )
+        return undefined;
+      return {
+        authority: publishedAuthority,
+        checked: publishedVerifiedChecked,
+      };
+    },
     // Held evidence and its projection become visible in the same publication.
     verifiedHeld: (pubkey: string) => publishedVerifiedHeads.has(pubkey),
     verifiedRevision: () => verifiedRevision,

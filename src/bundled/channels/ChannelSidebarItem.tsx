@@ -58,17 +58,24 @@ import {
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { avatarMedia } from "../../shared/avatar-source";
+import { dmIdentity } from "../../features/identity-names/participant-order";
 import {
   sidebarHome,
   sidebarRowKind,
   type SidebarRowKind,
 } from "./sidebar-sections";
 
+const everyonePerson = new Map<string, never>();
+
 type ItemProps = {
   chatIcon?: ChatIcon["component"] | undefined;
   rowContributions?: readonly RegisteredSidebarRows[] | undefined;
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
+  /** A DM's avatar, by `dmIdentity`: the one member it shows, whose profile
+   * is `profile`, or how many it counts. Without either, every member counts. */
+  dmFace?: string | undefined;
+  dmCount?: number | undefined;
   profile?: Profile | undefined;
   session: RelaySession;
   working: boolean;
@@ -182,6 +189,8 @@ function ChannelSidebarItemCore({
   chatIcon: ChatIconComponent,
   onHiddenChange,
   channel,
+  dmFace,
+  dmCount,
   profile,
   session,
   selected,
@@ -220,10 +229,15 @@ function ChannelSidebarItemCore({
   muted: boolean;
 }) {
   const present = useIsPresent();
-  const peer =
-    channel.channelType === "dm" && channel.participants?.length === 1
-      ? channel.participants[0]
+  const dm =
+    channel.channelType === "dm"
+      ? dmFace
+        ? { face: dmFace }
+        : dmCount
+          ? { count: dmCount }
+          : dmIdentity(channel.participants ?? [], everyonePerson)
       : undefined;
+  const peer = dm && "face" in dm ? dm.face : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
   const menuLabel = `Actions for ${channel.name}`;
   const channelActions = sidebarHome(channel) === "channels";
@@ -324,7 +338,7 @@ function ChannelSidebarItemCore({
             channelId={channel.id}
             agents={agents}
           >
-            {channel.participants?.length === 1 ? (
+            {peer ? (
               <span className={styles.dmAvatar} data-dm-identity="">
                 <Avatar
                   src={avatarMedia(profile?.picture, session.media)}
@@ -335,15 +349,15 @@ function ChannelSidebarItemCore({
                   statusBadge={presence === "unknown" ? undefined : presence}
                 />
               </span>
-            ) : (channel.participants?.length ?? 0) > 1 ? (
+            ) : dm && "count" in dm ? (
               <span
                 className={styles.dmCount}
                 data-dm-identity=""
                 data-dm-participant-count=""
-                title={`${channel.participants?.length} other participants`}
+                title={`${dm.count} other participants`}
                 aria-hidden="true"
               >
-                {channel.participants?.length}
+                {dm.count}
               </span>
             ) : (
               <Icon size={16} />
@@ -362,11 +376,10 @@ function ChannelSidebarItemCore({
         )
       }
       nameAccessory={
-        channel.channelType === "dm" &&
-        channel.participants?.length === 1 && (
+        peer && (
           <UserStatusDisplay
             session={session}
-            userId={channel.participants[0] ?? ""}
+            userId={peer}
             compact
             focusable={false}
           />

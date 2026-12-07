@@ -99,6 +99,7 @@ export type NotificationSnapshot = Readonly<{
   preferencesError: string | null;
   platform: string;
   systemManaged: boolean;
+  opensSettings: boolean;
   developmentPaused: boolean;
 }>;
 
@@ -155,6 +156,7 @@ export class NotificationsService extends Service implements Notifications {
       requesting: false,
       platform: platform.label,
       systemManaged: platform.systemManaged ?? false,
+      opensSettings: !!platform.openSettings,
       developmentPaused: import.meta.env.VITE_BUZZ_NOTIFICATIONS_PAUSED === "1",
     });
     ctx.effect(() => {
@@ -396,6 +398,10 @@ export class NotificationsService extends Service implements Notifications {
       this.publish({ requesting: false });
     }
     return this.permissionRequest ?? Promise.resolve();
+  }
+  /** Returning to Buzz focuses its window, and that focus re-reads the status. */
+  openSettings() {
+    void this.platform.openSettings?.().catch(this.reportError);
   }
   /** Sends the one automatic system prompt per device. Its caller has a
    * status the OS itself just reported as not yet asked. A person who is not

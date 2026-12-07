@@ -177,6 +177,7 @@ fn native_command_permissions_isolate_webviews() {
         "plugin_recover",
         "plugin_host_run_command",
         "plugin_host_request",
+        "plugin_host_post_bytes",
         "plugin_host_upload",
         "plugin_host_process_spawn",
         "plugin_host_process_write",
@@ -219,6 +220,11 @@ fn native_command_permissions_isolate_webviews() {
         "app_agent_remember",
         "app_agent_claim",
         "app_agent_release",
+        "agent_mcp_env_status",
+        "agent_mcp_env_values",
+        "agent_mcp_env_set",
+        "agent_env_status",
+        "agent_env_set",
         "claude_api_key_status",
         "claude_api_key_set",
         "claude_api_key_clear",
@@ -235,6 +241,8 @@ fn native_command_permissions_isolate_webviews() {
         "notification_permission_state",
         #[cfg(target_os = "macos")]
         "request_notification_access",
+        #[cfg(target_os = "macos")]
+        "open_notification_settings",
         "dock_permission",
         "unread_indicator_set",
         "keep_awake_set",

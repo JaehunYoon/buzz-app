@@ -334,11 +334,6 @@ test("channel sidebar resizes from the full gutter and persists", async ({
     geometry.panelGap,
     0,
   );
-  // The resize target begins at the conversation card's edge, a panel gap
-  // past the sidebar, outside sidebar action targets.
-  expect(grip.x).toBeCloseTo(before.x + before.width + geometry.panelGap, 0);
-  expect(grip.width).toBe(8);
-  expect(grip.height).toBeGreaterThan(500);
   // The scrollport reaches the joined panel seam without an inner border.
   expect(before.x + before.width - (listBox.x + listBox.width)).toBeCloseTo(
     0,
@@ -360,18 +355,18 @@ test("channel sidebar resizes from the full gutter and persists", async ({
       };
     });
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-  // Hover must resolve to the resize target across the grip and both gutter edges.
+  // The resize target can be grabbed just inside or outside the sidebar edge.
   expect(
-    await handle.evaluate((element) => {
+    await handle.evaluate((element, edge) => {
       const bounds = element.getBoundingClientRect();
-      return [1, bounds.width / 2, bounds.width - 1].map((offset) => {
+      return [-4, 0, 4].map((offset) => {
         const hit = document.elementFromPoint(
-          bounds.left + offset,
+          edge + offset,
           bounds.top + bounds.height / 2,
         );
         return hit === element && getComputedStyle(hit).cursor === "ew-resize";
       });
-    }),
+    }, before.x + before.width),
   ).toEqual([true, true, true]);
   await expect.poll(async () => (await tooltip()).delay).toBe("0.6s");
   await expect.poll(tooltip).toMatchObject({
@@ -383,17 +378,13 @@ test("channel sidebar resizes from the full gutter and persists", async ({
   await expect
     .poll(async () => (await sidebar.boundingBox())?.width)
     .toBeGreaterThan(before.width);
-  const keyboardWidth = (await sidebar.boundingBox()).width;
+  const afterKeyboard = await sidebar.boundingBox();
+  const keyboardWidth = afterKeyboard.width;
   const movedGrip = await handle.boundingBox();
-  await page.mouse.move(
-    movedGrip.x + movedGrip.width / 2,
-    movedGrip.y + movedGrip.height / 2,
-  );
+  const dragStart = afterKeyboard.x + keyboardWidth - 4;
+  await page.mouse.move(dragStart, movedGrip.y + movedGrip.height / 2);
   await page.mouse.down();
-  await page.mouse.move(
-    movedGrip.x + movedGrip.width / 2 + 120,
-    movedGrip.y + movedGrip.height / 2,
-  );
+  await page.mouse.move(dragStart + 120, movedGrip.y + movedGrip.height / 2);
   await expect
     .poll(() =>
       page.evaluate(() => {

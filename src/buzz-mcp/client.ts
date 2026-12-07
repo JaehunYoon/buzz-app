@@ -197,6 +197,15 @@ export interface BuzzClient {
   ): Promise<readonly BuzzEvent[] | undefined>;
   /** Signs `event` as the agent and posts it. */
   publish(event: Template, options?: PublishOptions): Promise<BuzzEvent>;
+  /** Adds a synchronous, repeatable veto before handing the event to the
+   * signer. Only literal true proceeds; a throw or any other result refuses.
+   * Callers requiring this check must refuse when this method is absent,
+   * never fall back to publish. It cannot withdraw an event after handoff. */
+  publishChecked?(
+    event: Template,
+    isCurrent: () => boolean,
+    options?: PublishOptions,
+  ): Promise<BuzzEvent>;
   /** Uploads a file; `mime` is a hint, and the community decides the type. */
   upload(data: Uint8Array, mime: string): Promise<Upload>;
   /** Uploads an image for an avatar, without its metadata, as the owner's
