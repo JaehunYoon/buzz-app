@@ -1,3 +1,4 @@
+import type { AttentionPrototypeRoute } from "./attention-runner-prototype";
 import { createHuddleVoices } from "../huddle/voice";
 import type { RelayData } from "../relay/service";
 import { AcpProcess } from "../agent-harness/acp/process";
@@ -280,6 +281,7 @@ async function setup({
     | undefined,
   resumes = false,
   invocationRouting = false,
+  sessionAdmission = undefined as AgentType<Config>["sessionAdmission"],
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
@@ -296,6 +298,7 @@ async function setup({
   /** Whether another plugin is still starting after setup, so startup is not
    * over. */
   starting = false,
+  attentionPrototypeRoute = undefined as AttentionPrototypeRoute | undefined,
   /** The Buzz settings agents' runs can change. */
   deviceSettings = undefined as DeviceSettings | undefined,
   /** The echo type's plugin revision: "bundled" for a bundled harness. */
@@ -369,6 +372,7 @@ async function setup({
     decisions,
     binding,
     deviceSettings,
+    attentionPrototypeRoute,
   );
   const example = Object.freeze({
     id: "example",
@@ -381,6 +385,7 @@ async function setup({
     vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
   const type: AgentType<Config> = {
     ...(invocationRouting ? { invocationRouting: true } : {}),
+    ...(sessionAdmission ? { sessionAdmission } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     id: typeId,
     title: "Echo",
@@ -507,6 +512,296 @@ async function setup({
     ctx,
   };
 }
+
+const prototypeInterest = {
+  type: "interest",
+  instructions: "Inspect the release.",
+} as const;
+const prototypeTimer = (armedAt: number) =>
+  ({
+    type: "timer",
+    interest_id: "default",
+    prompt: "Timer checkpoint",
+    channel,
+    enabled: true,
+    interval_secs: 60,
+    armed_at: armedAt,
+    max_occurrences: 1,
+    expires_at: null,
+  }) as const;
+
+describe("the disabled Attention runner prototype", () => {
+  it("runs saved timer and watch wakes with their own read/send sessions under the agent identity", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const completions: string[] = [];
+    const sessionIds = new Set<string>();
+    const authorize: AttentionPrototypeRoute = ({ agent, model }) => {
+      if (agent.key !== bot || model !== "fast") return undefined;
+      return async ({ sessionId, tools, history, instructions }) => {
+        expect(tools.map(({ name }) => name).sort()).toEqual(["read", "send"]);
+        const send = tools.find(({ name }) => name === "send");
+        expect(send?.inputSchema.properties).not.toHaveProperty("path");
+        expect(send?.inputSchema.properties).not.toHaveProperty("files");
+        expect(instructions).toContain("Inspect the release.");
+        expect(instructions).toContain(`Buzz destination: channel ${channel}`);
+        sessionIds.add(sessionId);
+        const inline = {
+          id: "send",
+          name: "send",
+          arguments: { text: "Prototype report", audience: "everyone" },
+        };
+        const calls = [
+          { id: "read", name: "read", arguments: {} },
+          { id: "extra", name: "search", arguments: { q: "release" } },
+          {
+            id: "path",
+            name: "send",
+            arguments: { path: "report.md", audience: "everyone" },
+          },
+          {
+            id: "files",
+            name: "send",
+            arguments: {
+              text: "File report",
+              files: ["report.md"],
+              audience: "everyone",
+            },
+          },
+          inline,
+          inline,
+        ];
+        if (history.length === calls.length) {
+          expect(history.map(({ result }) => result.ok)).toEqual([
+            true,
+            false,
+            false,
+            false,
+            true,
+            true,
+          ]);
+          expect(history[4]?.result).toEqual(history[5]?.result);
+          completions.push(instructions);
+        }
+        return calls[history.length];
+      };
+    };
+    const prepare = vi.fn(async (_: { invocationId: string }) => ({
+      association: "ordinary",
+    }));
+    const f = await setup({
+      attentionPrototypeRoute: authorize,
+      sessionAdmission: true,
+      answer: async ({ prepareSession }) => {
+        const destination = { channelId: channel };
+        await prepareSession?.({
+          source: destination,
+          conversation: destination,
+        });
+      },
+    });
+    await f.ctx
+      .extend({ pluginOwner: { id: "ordinary", revision: "one" } })
+      .plugin((plugin) =>
+        plugin.agents.registerSessionRouter({
+          id: "ordinary",
+          ready: async () => {},
+          matches: () => true,
+          route: async () => undefined,
+          prepare,
+        }),
+      )
+      .await();
+    await f.service.create({
+      type: "example/echo",
+      name: "Echo",
+      config: { reply: "Agent instructions." },
+    });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/default": prototypeInterest,
+        "watch/timer": prototypeTimer(1000),
+        "watch/channel": {
+          type: "event",
+          interest_id: "default",
+          enabled: true,
+          since: 1,
+          channels: [channel],
+          channel,
+          kinds: [9],
+          tags: { t: ["deploy"] },
+        },
+      },
+    });
+    f.emit({
+      events: [
+        event("b1", {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
+    f.emit({
+      events: [
+        event("b2", {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["t", "deploy"],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(completions).toHaveLength(2));
+    expect(completions[0]).toContain("Timer checkpoint");
+    expect(completions[1]).toContain("Agent instructions.");
+    expect(completions[1]).toContain("deploy");
+    expect(sessionIds.size).toBe(2);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(prepare).toHaveBeenCalledOnce();
+    f.emit({
+      events: [
+        event("b3", {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
+    expect(prepare.mock.calls.map(([input]) => input.invocationId)).toEqual([
+      event("b1").id,
+      event("b3").id,
+    ]);
+    expect(f.run.mock.calls.map(([delivery]) => delivery.trigger.type)).toEqual(
+      ["mention", "mention"],
+    );
+    expect(sessionIds.size).toBe(2);
+    const reports = (await published(f.native, 9)).filter(
+      ({ content }) => content === "Prototype report",
+    );
+    expect(reports).toHaveLength(2);
+    expect(
+      reports.every(
+        ({ pubkey, tags }) =>
+          pubkey === bot &&
+          tags.some(
+            ([name, value]: string[]) => name === "h" && value === channel,
+          ),
+      ),
+    ).toBe(true);
+  });
+
+  it("invalidates a pending send after editing and restoring a saved Interest", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const entered = runnerGate();
+    const release = runnerGate();
+    const complete = vi
+      .fn<NonNullable<ReturnType<AttentionPrototypeRoute>>>(
+        async () => undefined,
+      )
+      .mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return {
+          id: "send",
+          name: "send",
+          arguments: { text: "Stale send", audience: "everyone" },
+        };
+      })
+      .mockResolvedValueOnce({
+        id: "send",
+        name: "send",
+        arguments: { text: "Fresh send", audience: "everyone" },
+      });
+    const f = await setup({ attentionPrototypeRoute: () => complete });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/default": prototypeInterest,
+        "watch/timer": prototypeTimer(1000),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await entered.promise;
+    try {
+      await f.service.save(bot, {
+        attention: {
+          "interest/default": { ...prototypeInterest, paused: true },
+        },
+      });
+      await f.service.save(bot, {
+        attention: { "interest/default": prototypeInterest },
+      });
+    } finally {
+      release.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(
+        f.activity.reader.work().some((work) => work.state === "error"),
+      ).toBe(true),
+    );
+    expect(await published(f.native, 9)).toEqual([]);
+    await f.service.save(bot, {
+      attention: { "watch/fresh": prototypeTimer(1060) },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() =>
+      expect(f.activity.reader.work()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            attentionTimerId: "watch/fresh",
+            state: "done",
+          }),
+        ]),
+      ),
+    );
+    expect(
+      (await published(f.native, 9)).map(({ content }) => content),
+    ).toEqual(["Fresh send"]);
+    expect(complete.mock.calls[0]?.[0].sessionId).not.toEqual(
+      complete.mock.calls[1]?.[0].sessionId,
+    );
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("refuses an Attention wake when its configured model or account has no authorized route", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const authorize = vi.fn<AttentionPrototypeRoute>(() => undefined);
+    const f = await setup({ attentionPrototypeRoute: authorize });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/default": prototypeInterest,
+        "watch/timer": prototypeTimer(1000),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() =>
+      expect(
+        f.activity.reader.work().some((work) => work.state === "error"),
+      ).toBe(true),
+    );
+    expect(authorize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "fast",
+        agent: expect.objectContaining({ key: bot, owner: viewer }),
+      }),
+    );
+    expect(f.run).not.toHaveBeenCalled();
+    expect(await published(f.native, 9)).toEqual([]);
+  });
+});
 
 /** Explicit operation gates for runner lifecycle regressions. */
 function runnerGate<T = void>() {

@@ -1,3 +1,4 @@
+import type { AttentionPrototypeRoute } from "./attention-runner-prototype";
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import { hasMember } from "../relay/membership";
 import type { PublishOptions } from "../../buzz-mcp/client";
@@ -2991,6 +2992,7 @@ export class AgentsService extends Service implements Agents {
     private readonly bindingFor?: (agent: Agent) => ConfigBinding,
     /** The Buzz settings on this device that agents' runs can change. */
     private readonly deviceSettings?: DeviceSettings,
+    attentionPrototypeRoute?: AttentionPrototypeRoute,
   ) {
     super(ctx, "agents");
     this.sessionAdmissions = createSessionAdmissions(
@@ -3126,6 +3128,8 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     this.runners = new AgentRunners({
+      ...(import.meta.env.MODE === "test" &&
+        attentionPrototypeRoute && { attentionPrototypeRoute }),
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
       routeConversation: (
