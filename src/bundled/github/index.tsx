@@ -308,6 +308,9 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
     enabled ? states.get(url) : undefined,
   );
   const held = typeof state === "object" ? state.details : undefined;
+  const diffDrops = useSyncExternalStore(subscribe, () =>
+    enabled ? states.diffDrops(url) : 0,
+  );
   const [error, setError] = useState<string>();
   useEffect(() => {
     if (!enabled) return;
@@ -342,7 +345,7 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
       .catch(() => {});
   }, [states, url]);
   const loaded: GitHubObject | string | undefined = held ?? error;
-  return { loaded, load };
+  return { loaded, load, diffDrops };
 }
 
 const labels = {
@@ -506,6 +509,8 @@ function ObjectPanel({
       ? stateIcons[state as keyof typeof stateIcons]
       : undefined;
   const [owner, repositoryName] = reference.repository.split("/");
+  // Asked to, a failed diff is read again.
+  const [diffAttempt, retryDiff] = useState(0);
   // The store keeps the diff, so a panel opened again shows it at once.
   const readDiff = useCallback<GitHubDiff>(
     (pull) => states.diff(reference.url, pull),
@@ -523,6 +528,8 @@ function ObjectPanel({
               : undefined,
           id: loaded.checklist.id,
           size: loaded.checklist.size,
+          // Its kept diff dropped for lost access: read again, not left shown.
+          drops: pull.diffDrops,
           diff: readDiff,
         }
       : undefined;
@@ -665,13 +672,14 @@ function ObjectPanel({
       {files && changesShown && (
         <div hidden={!showChanges}>
           <PullFiles
-            key={`${files.base}...${files.head}:${files.merged}:${files.size?.files ?? ""}:${files.size?.additions ?? ""}:${files.size?.deletions ?? ""}`}
+            key={`${files.base}...${files.head}:${files.merged}:${files.size?.files ?? ""}:${files.size?.additions ?? ""}:${files.size?.deletions ?? ""}:${files.drops}:${diffAttempt}`}
             url={reference.url}
             pull={files}
             diff={files.diff}
             review={gh && { gh, id: files.id }}
             refresh={load}
             visible={showChanges}
+            retry={() => retryDiff((count) => count + 1)}
           />
         </div>
       )}

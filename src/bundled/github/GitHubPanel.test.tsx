@@ -2311,6 +2311,52 @@ it("reads a merged pull request's changes by its number", async () => {
   );
 });
 
+it("stops showing kept changes once GitHub refuses the pull request", async () => {
+  const user = userEvent.setup();
+  let refused = false;
+  const gh = vi.fn(async () => {
+    // GitHub refuses the whole query, as under SSO enforcement.
+    if (refused) throw new GitHubError("Could not resolve", "NOT_FOUND");
+    return pullData();
+  });
+  const diff = vi.fn(async () => {
+    if (refused) throw new GitHubError("Could not resolve", "NOT_FOUND");
+    return patch;
+  });
+  const memory = createPanelMemory();
+  const states = createPullStates(gh as unknown as GitHubCli, diff);
+  const panel = () => (
+    <GitHubPanel
+      target={pull}
+      close={() => {}}
+      gh={gh as unknown as GitHubCli}
+      diff={diff}
+      states={states}
+      memory={memory}
+    />
+  );
+  const first = render(panel(), { wrapper: ToastProvider });
+  await screen.findByRole("heading", { name: "Private change #9" });
+  await user.click(screen.getByRole("tab", { name: /^Changes/ }));
+  await screen.findByRole("region", { name: "src/app.ts" });
+  first.unmount();
+
+  refused = true;
+  render(panel(), { wrapper: ToastProvider });
+  // The kept diff may show at once, but not past GitHub's refusal.
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("region", { name: "src/app.ts" }),
+  ).not.toBeInTheDocument();
+  expect(diff).toHaveBeenCalledTimes(2);
+  // Once GitHub answers again, asking reads it again.
+  refused = false;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(
+    await screen.findByRole("region", { name: "src/app.ts" }),
+  ).toBeVisible();
+});
+
 it("points to GitHub when the changes cannot be shown", async () => {
   const user = userEvent.setup();
   const gh = vi.fn(async () => pullData());
@@ -2330,6 +2376,10 @@ it("points to GitHub when the changes cannot be shown", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "This diff is too large to show here.",
   );
+  // Reading it again would not make it smaller.
+  expect(
+    screen.queryByRole("button", { name: "Retry" }),
+  ).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
     "href",
     `${pull}/files`,

@@ -57,6 +57,7 @@ function fakeStates(initial?: PullState | "failed") {
     readAt: () => undefined,
     read: () => Promise.reject(new Error("Links do not read")),
     diff: () => Promise.reject(new Error("Links do not read")),
+    diffDrops: () => 0,
     unwatch,
     set(next: PullState | "failed" | undefined) {
       value = next;

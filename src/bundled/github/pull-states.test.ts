@@ -2082,7 +2082,11 @@ it("keeps a pull request's diff until its head or size changes, sharing a read i
 });
 
 it("does not let a replaced read's late failure drop the read that replaced it", async () => {
-  const gh = ghFor(() => ({ r0: full() }));
+  let refused = false;
+  const gh = ghFor(() => {
+    if (refused) throw new GitHubError("refused", "FORBIDDEN");
+    return { r0: full() };
+  });
   const reads: {
     signal: AbortSignal | undefined;
     resolve: (diff: string) => void;
@@ -2106,6 +2110,159 @@ it("does not let a replaced read's late failure drop the read that replaced it",
   expect(await second).toBe("new");
   expect(await states.diff(pull, { ...head, head: "def456" })).toBe("new");
   expect(readDiff).toHaveBeenCalledTimes(2);
+  // A read dropped as GitHub refuses its pull request is stopped too, and
+  // its late sign-out drops neither the read that replaced it nor the rest.
+  const other = "https://github.com/block/buzz-app/pull/8";
+  const kept = states.diff(other, head);
+  reads[2]?.resolve("other");
+  await kept;
+  const later = { ...head, head: "fed789" };
+  const dropped = states.diff(pull, later);
+  refused = true;
+  await states.read(pull, { maxAge: 0, level: "state" }).catch(() => {});
+  expect(reads[3]?.signal?.aborted).toBe(true);
+  refused = false;
+  const again = states.diff(pull, later);
+  reads[4]?.resolve("fed");
+  reads[3]?.reject(new GhUnavailable("signed out"));
+  await expect(dropped).rejects.toThrow("signed out");
+  expect(await again).toBe("fed");
+  expect(await states.diff(pull, later)).toBe("fed");
+  expect(await states.diff(other, head)).toBe("other");
+  expect(readDiff).toHaveBeenCalledTimes(5);
+});
+
+it("drops a kept diff when any read of its pull request fails", async () => {
+  let answer: () => Record<string, unknown> = () => ({ r0: full() });
+  const gh = ghFor(() => answer());
+  const readDiff = vi.fn(async () => "diff");
+  const states = createPullStates(gh, readDiff);
+  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+  const other = "https://github.com/block/buzz-app/pull/8";
+  await states.read(pull, { maxAge: 0, level: "state" });
+  await states.diff(pull, head);
+  await states.diff(other, head);
+  // Not found for its part, refused whole, an outage, and gh unavailable,
+  // which drops every kept diff, read or not.
+  const failures = [
+    () => ({ r0: null }),
+    () => {
+      throw new GitHubError("refused", "NOT_FOUND");
+    },
+    () => {
+      throw new GitHubError("down", "SERVICE_UNAVAILABLE");
+    },
+    () => {
+      throw new GhUnavailable("error connecting to api.github.com");
+    },
+  ];
+  for (const [i, failure] of failures.entries()) {
+    answer = failure;
+    await states.read(pull, { maxAge: 0, level: "state" }).catch(() => {});
+    expect(states.diffDrops(pull)).toBe(i + 1);
+    await states.diff(pull, head);
+    expect(readDiff).toHaveBeenCalledTimes(i + 3);
+  }
+  expect(states.diffDrops(other)).toBe(1);
+});
+
+it("keeps a diff for a pull request left unread while reads are public", async () => {
+  let offline = false;
+  const gh = ghFor(() => {
+    if (offline) throw new GhUnavailable("error connecting to api.github.com");
+    return { r0: full() };
+  });
+  const states = createPullStates(
+    gh,
+    vi.fn(async () => "diff"),
+  );
+  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+  offline = true;
+  await states.read(pull, { maxAge: 0, level: "state" }).catch(() => {});
+  await states.diff(pull, head);
+  // Only an agent's feedback watch, which public reads cannot serve.
+  states.watch(pull, () => {}, "feedback");
+  await vi.waitFor(() =>
+    expect(states.readAt(pull)?.error?.message).toBe(
+      "Reading feedback needs gh",
+    ),
+  );
+  expect(states.diffDrops(pull)).toBe(0);
+});
+
+it("tells a pull request whose reads keep failing once", async () => {
+  let refused = false;
+  const gh = ghFor(() => (refused ? { r0: null } : { r0: full() }));
+  const states = createPullStates(
+    gh,
+    vi.fn(async () => {
+      if (refused) throw new GitHubError("Not Found (HTTP 404)");
+      return "diff";
+    }),
+  );
+  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+  await states.read(pull, { maxAge: 0, level: "state" });
+  await states.diff(pull, head);
+  refused = true;
+  await states.read(pull, { maxAge: 0, level: "state" });
+  expect(states.diffDrops(pull)).toBe(1);
+  // Told, it reads again and fails: nothing is kept, so polls after leave it.
+  await expect(states.diff(pull, head)).rejects.toThrow("Not Found");
+  await states.read(pull, { maxAge: 0, level: "state" });
+  expect(states.diffDrops(pull)).toBe(1);
+});
+
+it("does not let a read pushed out of the kept diffs drop its own later read", async () => {
+  let failFirst: (error: Error) => void = () => {};
+  let first = true;
+  const readDiff = vi.fn(
+    (p: { head: string }) =>
+      new Promise<string>((resolve, reject) => {
+        if (p.head === "h5" && first) {
+          first = false;
+          failFirst = reject;
+        } else resolve(`diff:${p.head}`);
+      }),
+  );
+  const states = createPullStates(
+    ghFor(() => ({ r0: full() })),
+    readDiff,
+  );
+  const pr = (n: number) => `https://github.com/block/buzz/pull/${n}`;
+  const args = (n: number) => ({
+    repository: "block/buzz",
+    base: "main",
+    head: `h${n}`,
+  });
+  const pushedOut = states.diff(pr(5), args(5));
+  for (const n of [1, 2, 3, 4]) await states.diff(pr(n), args(n));
+  expect(await states.diff(pr(5), args(5))).toBe("diff:h5");
+  failFirst(new GhUnavailable("gh auth login"));
+  await expect(pushedOut).rejects.toThrow("gh auth login");
+  expect(states.diffDrops(pr(5))).toBe(0);
+  expect(await states.diff(pr(5), args(5))).toBe("diff:h5");
+});
+
+it("drops the other kept diffs when a diff read finds gh unavailable", async () => {
+  const readDiff = vi.fn(async (p: { head: string }) => {
+    if (p.head === "gone") throw new GhUnavailable("gh auth login");
+    return "diff";
+  });
+  const states = createPullStates(
+    ghFor(() => ({ r0: full() })),
+    readDiff,
+  );
+  const other = "https://github.com/block/buzz-app/pull/8";
+  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+  await states.diff(other, head);
+  await expect(states.diff(pull, { ...head, head: "gone" })).rejects.toThrow(
+    "gh auth login",
+  );
+  // Its own reader shows why; the other's is told to read again.
+  expect(states.diffDrops(pull)).toBe(0);
+  expect(states.diffDrops(other)).toBe(1);
+  await states.diff(other, head);
+  expect(readDiff).toHaveBeenCalledTimes(3);
 });
 
 it("shares one diff read for a pull request named in any case", async () => {
