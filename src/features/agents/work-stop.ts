@@ -14,7 +14,9 @@ export type WorkStop = {
 type Scope = {
   channelId: string;
   messageId: string;
-  threadRootId?: string | undefined;
+  /** null: the turn is confirmed to run at the channel's top level, which
+   * only a DM's agent elsewhere can be stopped at. */
+  threadRootId?: string | null | undefined;
 };
 type Activity = RelaySession["agentActivity"];
 
@@ -43,17 +45,55 @@ export function workStop(
         activity.interrupt(work.agent, scope.channelId, scope.messageId),
     };
   }
-  const root = scope.threadRootId ?? scope.messageId;
-  if (!root || !work.working || !agents?.interruptible(work.agent)) return;
+  const root =
+    scope.threadRootId === null
+      ? null
+      : (scope.threadRootId ?? scope.messageId);
+  if (
+    root === "" ||
+    !work.working ||
+    !agents ||
+    !(root === null
+      ? agents.interruptible(work.agent, activity, scope.channelId)
+      : agents.interruptible(work.agent, activity))
+  )
+    return;
   return {
     key,
     lifecycle: false,
     interrupt: () =>
-      agents.interrupt(work.agent, {
-        channelId: scope.channelId,
-        threadRootId: root,
-      }),
+      agents.interrupt(
+        work.agent,
+        { channelId: scope.channelId, threadRootId: root },
+        activity,
+      ),
   };
+}
+
+/** The root a request's Stop names: null when its agent elsewhere runs the
+ * live turn at the channel's top level, so only a DM offers Stop there. */
+export function requestStopRoot(
+  work: Pick<RequestWork, "agent" | "lifecycle" | "turns">,
+  records: Parameters<typeof activityTranscript>[0],
+  channelId: string,
+  root: string,
+): string | null {
+  if (work.lifecycle) return root;
+  const live = work.turns.filter(
+    (turn) => turn.state === "working" && !turn.threadRootId,
+  );
+  if (!live.length) return root;
+  const { turns } = activityTranscript(records, {
+    agent: work.agent,
+    channelId,
+  });
+  return live.some((turn) =>
+    turns.some(
+      (raw) => raw.turnId === turn.turnId && raw.threadRootId === null,
+    ),
+  )
+    ? null
+    : root;
 }
 
 export function conversationWorkStops(
@@ -92,11 +132,14 @@ export function conversationWorkStops(
     agent,
     channelId,
   }).turns;
+  // A turn confirmed at the channel's top level (null) may stop there, as in
+  // a DM; one of unknown scope names nowhere to stop.
   const roots = new Set(
     turns.flatMap((turn) =>
       !turn.endedAt &&
-      typeof turn.threadRootId === "string" &&
-      (!threadRootId || turn.threadRootId === threadRootId) &&
+      (typeof turn.threadRootId === "string"
+        ? !threadRootId || turn.threadRootId === threadRootId
+        : turn.threadRootId === null && !threadRootId) &&
       snapshot.turns.some(
         (live) =>
           live.agent === agent &&
@@ -104,17 +147,17 @@ export function conversationWorkStops(
           live.turnId === turn.turnId &&
           live.state === "working",
       )
-        ? [turn.threadRootId]
+        ? [turn.threadRootId as string | null]
         : [],
     ),
   );
   return [...roots].flatMap((root) => {
     const control = workStop(
       { agent, lifecycle: false, working: true, state: "working" },
-      { channelId, messageId: root, threadRootId: root },
+      { channelId, messageId: root ?? "", threadRootId: root },
       activity,
       agents,
     );
-    return control ? [{ control, threadRootId: root }] : [];
+    return control ? [{ control, threadRootId: root ?? undefined }] : [];
   });
 }

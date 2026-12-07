@@ -82,12 +82,16 @@ export function answerShownCommunities() {
  * that sidebar, where the tour hasn't been answered. Solo was already trimmed
  * there, so it keeps the default.
  */
+const tourStartKeys = [tourStartKey, sizesKey] as const;
+
 export function useSidebarCardSize(scope: string, card: string) {
   const seen = useSeen();
-  const saved = useSyncExternalStore(
-    (change) => subscribeView(scope, change),
-    () => savedSizes(scope)[card],
+  const subscribeSizes = useCallback(
+    (change: () => void) => subscribeView(scope, change, sizesKey),
+    [scope],
   );
+  const getSaved = useCallback(() => savedSizes(scope)[card], [scope, card]);
+  const saved = useSyncExternalStore(subscribeSizes, getSaved, getSaved);
   // Someone who used the earlier sidebar: the tour is still due, or they
   // answered it. A new account has neither.
   const earlierPerson = useSyncExternalStore(
@@ -96,8 +100,11 @@ export function useSidebarCardSize(scope: string, card: string) {
       seen?.has(sidebarTourKey) === false ||
       seen?.has(fromEarlierSidebarKey) === true,
   );
-  const start = useSyncExternalStore(
-    (change) => subscribeView(scope, change),
+  const subscribeStart = useCallback(
+    (change: () => void) => subscribeView(scope, change, tourStartKeys),
+    [scope],
+  );
+  const getStart = useCallback(
     () =>
       tourStart(scope) ??
       (!earlierPerson
@@ -105,7 +112,9 @@ export function useSidebarCardSize(scope: string, card: string) {
         : Object.keys(savedSizes(scope)).length === 0
           ? "earlier"
           : "sized"),
+    [scope, earlierPerson],
   );
+  const start = useSyncExternalStore(subscribeStart, getStart, getStart);
   // Keep where the community stood the first time it shows, so sizing a card
   // later doesn't change it.
   useEffect(() => {
@@ -711,13 +720,53 @@ function clip(
   landed?: () => void,
 ): number {
   unpin(list);
-  const ends = stops(list);
-  const total = ends.length;
-  const laidOut = (ends.at(-1) ?? 0) > 0;
-  const shown = shownAt(ends, size ?? DEFAULT_SIZE);
-  const clipped = shown < total;
-  const end = ends[shown - 1] ?? 0;
   const rows = [...list.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const total = rows.length;
+  const wanted = Math.min(size ?? DEFAULT_SIZE, total);
+  let shown: number;
+  let laidOut: boolean;
+  let end = 0;
+  let ends: number[] | undefined;
+  let listTop: number | undefined;
+  if (wanted >= total) {
+    // Full/unclipped card needs no per-row geometry reads at all.
+    shown = total;
+    laidOut = true;
+  } else if (
+    wanted > 0 &&
+    !rows.some((row) => row.hasAttribute("data-card-leaving"))
+  ) {
+    // Fast path for vertical lists (and exact tile-row boundaries): when no
+    // rows are exiting (AnimatePresence mode="popLayout" keeps leaving rows at
+    // their old tops while survivors reflow underneath), if the row right after
+    // `wanted` starts strictly below `rows[wanted - 1]`, `wanted` already ends
+    // a line and no rows past it need measuring.
+    listTop = list.getBoundingClientRect().top - list.scrollTop;
+    const lastRow = rows[wanted - 1];
+    const nextRow = rows[wanted];
+    const lastTop = lastRow
+      ? lastRow.getBoundingClientRect().top - listTop - slideOffset(lastRow)
+      : 0;
+    const nextTop = nextRow
+      ? nextRow.getBoundingClientRect().top - listTop - slideOffset(nextRow)
+      : 0;
+    if (nextTop > lastTop + 1) {
+      end = Math.round(nextTop);
+      laidOut = end > 0;
+      shown = wanted;
+    } else {
+      ends = stops(list);
+      laidOut = (ends.at(-1) ?? 0) > 0;
+      shown = shownAt(ends, size ?? DEFAULT_SIZE);
+      end = ends[shown - 1] ?? 0;
+    }
+  } else {
+    ends = stops(list);
+    laidOut = (ends.at(-1) ?? 0) > 0;
+    shown = wanted > 0 ? shownAt(ends, size ?? DEFAULT_SIZE) : wanted;
+    end = shown > 0 ? (ends[shown - 1] ?? 0) : 0;
+  }
+  const clipped = shown < total;
   // The open conversation never hides past the edge: it shows as one more row
   // (or tile line) under the last one, until another is opened. A row held in
   // view, one just moved here, takes that place first while it is held.
@@ -728,8 +777,13 @@ function clip(
     );
     return index >= shown ? index : -1;
   };
-  const held = past(HELD);
-  const open = held >= 0 ? held : past('[aria-current="page"]');
+  const held = clipped && laidOut ? past(HELD) : -1;
+  const open =
+    clipped && laidOut
+      ? held >= 0
+        ? held
+        : past('[aria-current="page"]')
+      : -1;
   const outside = clipped && laidOut && open >= 0 ? rows[open] : undefined;
   // Pinned while the edge still glides, every row past it would hide at once
   // and leave the card blank until it lands. It stays in its place until then,
@@ -757,10 +811,31 @@ function clip(
     }
   }
   const pinned = gliding.has(list) ? undefined : outside;
+  if (!!pinned !== list.hasAttribute("data-card-has-pinned"))
+    list.toggleAttribute("data-card-has-pinned", !!pinned);
   let room = 0;
   if (outside) {
-    const top = list.getBoundingClientRect().top - list.scrollTop;
-    room = (ends[open] ?? 0) - (outside.getBoundingClientRect().top - top);
+    const top = listTop ?? list.getBoundingClientRect().top - list.scrollTop;
+    const outsideRect = outside.getBoundingClientRect();
+    let openEnd: number;
+    if (ends) {
+      openEnd = ends[open] ?? 0;
+    } else {
+      const outsideTop = outsideRect.top - top - slideOffset(outside);
+      let nextLine = list.scrollHeight;
+      for (let i = open + 1; i < rows.length; i++) {
+        const afterRow = rows[i];
+        if (!afterRow) continue;
+        const afterTop =
+          afterRow.getBoundingClientRect().top - top - slideOffset(afterRow);
+        if (afterTop > outsideTop + 1) {
+          nextLine = afterTop;
+          break;
+        }
+      }
+      openEnd = Math.round(nextLine);
+    }
+    room = openEnd - (outsideRect.top - top);
   }
   if (pinned) {
     // Writes only what changed: style and attribute writes wake the unread cue.
@@ -792,6 +867,7 @@ function clip(
 function unpin(list: HTMLElement) {
   const pinned = list.querySelector<HTMLElement>("[data-card-pinned]");
   pinned?.removeAttribute("data-card-pinned");
+  list.removeAttribute("data-card-has-pinned");
   return !!pinned;
 }
 
@@ -931,10 +1007,32 @@ function stops(list: HTMLElement) {
   const tops = [...list.querySelectorAll<HTMLElement>("[data-card-row]")].map(
     (row) => row.getBoundingClientRect().top - top - slideOffset(row),
   );
-  return tops.map((own, index) => {
-    const next = tops.find((other, later) => later > index && other > own + 1);
-    return Math.round(next ?? list.scrollHeight);
-  });
+  const scrollHeight = list.scrollHeight;
+  let monotonic = true;
+  for (let i = 1; i < tops.length; i++) {
+    if ((tops[i] ?? 0) < (tops[i - 1] ?? 0)) {
+      monotonic = false;
+      break;
+    }
+  }
+  if (!monotonic) {
+    return tops.map((own, index) => {
+      const next = tops.find(
+        (other, later) => later > index && other > own + 1,
+      );
+      return Math.round(next ?? scrollHeight);
+    });
+  }
+  const result = new Array<number>(tops.length);
+  // Single O(N) backward pass for monotonic tops (all normal lists & tile grids).
+  let groupEnd = scrollHeight;
+  for (let i = tops.length - 1; i >= 0; i--) {
+    const own = tops[i] ?? 0;
+    if (i < tops.length - 1 && (tops[i + 1] ?? 0) > own + 1)
+      groupEnd = tops[i + 1] ?? scrollHeight;
+    result[i] = Math.round(groupEnd);
+  }
+  return result;
 }
 
 /** How far a sliding row's transform has it from its place. */

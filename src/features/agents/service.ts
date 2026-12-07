@@ -152,6 +152,7 @@ import {
   workflowMarked,
   type AgentReads,
 } from "./reads";
+import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
 import { createToolOperation, type AgentToolProvider } from "./tool-operation";
 import {
@@ -1440,6 +1441,29 @@ export type AgentType<Config = unknown> = {
   /** How many days back, today included, `usage` can still read: the
    * harness deletes older sessions. Absent, it keeps them all. */
   usageDays?: number;
+  /** Runs the owner's list of MCP servers for each agent, by these
+   * transports; `inherited` names the servers its own config has, which
+   * the owner can turn on but not edit. Without it, the type has none. */
+  mcpServers?: Readonly<{
+    transports: readonly McpTransport[];
+    /** The harness's name, as its config changes are described. */
+    label: string;
+    /** How the harness picks up changes to its own config, when no restart
+     * is needed for them. */
+    note?: string;
+    /** `changed` when one of the agent's running processes started with
+     * other servers of the harness's own than its config has now; `taken`,
+     * more names its config holds that the agent's servers can't use. */
+    inherited?(agent: Agent): Promise<
+      Readonly<{
+        servers: readonly McpInherited[];
+        changed?: boolean;
+        taken?: readonly string[];
+      }>
+    >;
+    /** Names the harness keeps for its own built-in tools. */
+    reserved?: readonly string[];
+  }>;
   /** The settings that sync across devices and how they merge into this
    * device's config. Without it, the type's settings never sync. */
   syncedSettings?: Readonly<{
@@ -2265,6 +2289,11 @@ export type Agents = {
   /** Saves the owner's change. Its name and config change in every
    * community the agent is in; its picture and attention only in this one. */
   save(agent: AgentKey, change: AgentChange): Promise<void>;
+  /** Saves `list` as the agent's MCP servers with its settings, which sync
+   * it. */
+  setMcp?(agent: AgentKey, list: McpList): Promise<void>;
+  /** The list the agent starts with now, from its live config. */
+  currentMcp?(agent: AgentKey): McpStatus | undefined;
   /** The History of each of the agent's synced config sides; undefined while
    * none syncs here. */
   configHistory(agent: AgentKey): ConfigHistory | undefined;
@@ -2325,8 +2354,19 @@ export type Agents = {
   /** Takes the agent out of its community, as Delete does, and keeps it in
    * its others. Refused for its last one, which only Delete leaves. */
   leave(agent: AgentKey): Promise<void>;
-  /** Whether the owner can stop a hosted agent's turns through its provider. */
-  interruptible(agent: AgentKey): boolean;
+  /** Whether the owner can stop the agent's turns from here: a hosted
+   * agent's through its provider, or one on another of the owner's devices
+   * with a NIP-AO stop frame. That one is asked through `conversation`,
+   * the agent activity of the conversation's own session, and must be proven
+   * the owner's there: its telemetry reached that session, or the owner's
+   * agent list in that community has it elsewhere. A turn confirmed at the
+   * top level of the `channelLevel` channel stops only the second way, and
+   * only in a DM: elsewhere a rootless stop reaches every thread. */
+  interruptible(
+    agent: AgentKey,
+    conversation?: RelaySession["agentActivity"],
+    channelLevel?: string,
+  ): boolean;
   /** A hosted agent's instructions, through its provider; undefined unless
    * the agent is hosted here and its provider offers them. Each call stops
    * with the agent's community connection. */
@@ -2406,11 +2446,15 @@ export type Agents = {
     agent: AgentKey,
     place: SessionPlace,
   ): Promise<Readonly<Record<string, ConversationSection>> | undefined>;
-  /** Has a hosted agent's provider stop its turn in one conversation. False
-   * when nothing there was running. */
+  /** Stops the agent's turn in one conversation: through a hosted agent's
+   * provider, or by asking the device running it. True once the turn was
+   * told to stop, which may end a little later; false when nothing there was
+   * running. Rejects when the agent's device doesn't answer. A null
+   * `threadRootId` is a turn confirmed at a DM's top level. */
   interrupt(
     agent: AgentKey,
-    place: Readonly<{ channelId: string; threadRootId: string }>,
+    place: Readonly<{ channelId: string; threadRootId: string | null }>,
+    conversation?: RelaySession["agentActivity"],
   ): Promise<boolean>;
   /** Leaves private context for the agent's next turn in a conversation: text at
    * the end of that turn's prompt that nobody else sees, such as what the
@@ -2650,6 +2694,14 @@ export function teamPrompt(
 export { fromOwner, mentionAuthority } from "./owner-attestation";
 import type { MentionRefusal } from "./owner-attestation";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  clearMcpFailures,
+  type McpInherited,
+  type McpList,
+  type McpStatus,
+  type McpTransport,
+  mcpStatus,
+} from "./mcp-servers";
 
 /** What Agents needs of the communities: the viewer, the selected one, and
  * a connection to any joined one without selecting it. */
@@ -3319,6 +3371,8 @@ export class AgentsService extends Service implements Agents {
         if (!inbox) throw new Error("The agent has no reads of its own here");
         return inbox.mentions(filter, signal);
       },
+      profile: (agent, pubkey) =>
+        ownerReads(this.relay(agent.key), agent.pubkey)?.profile(pubkey),
       ownerHidden: (agent, event) => {
         const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
         const channels = this.bindingOf(agent)?.session.channels;
@@ -4812,6 +4866,7 @@ export class AgentsService extends Service implements Agents {
         );
     await runnersOf(this).restart(agent.key, agent.name, async () => {
       for (const member of members) await type.retire?.(member.key);
+      clearMcpFailures(pubkey);
     });
   }
   async switchToAutomatic(agent: Agent, options: NoteChange = {}) {
@@ -6860,7 +6915,9 @@ export class AgentsService extends Service implements Agents {
     return {
       read: config.read,
       sides,
-      ...(schema && { settings: { agentType: agent.type, schema } }),
+      ...(schema && {
+        settings: { agentType: agent.type, schema, owner: agent.owner },
+      }),
       settingsProblem: this.otherType(agent)
         ? "These settings belong to another harness. Use a client with that harness to change or restore them."
         : undefined,
@@ -6898,15 +6955,55 @@ export class AgentsService extends Service implements Agents {
   ) {
     if (!change.config || typeof change.config !== "object")
       return this.saveAs(key, change, onRevision);
-    const { pluginNotes: _, ...config } = change.config as {
+    // Its MCP servers change only through `setMcp` too: a save keeps the
+    // list the owner published, and drops one they didn't, never signing it.
+    const {
+      pluginNotes: _,
+      mcpServers: __,
+      mcpPaused: ___,
+      ...config
+    } = change.config as {
       pluginNotes?: unknown;
+      mcpServers?: unknown;
+      mcpPaused?: unknown;
     };
-    const notes = notesOf(this.liveAgent(key)?.config);
+    const live = this.liveAgent(key)?.config as
+      | { mcpServers?: unknown; mcpPaused?: unknown }
+      | undefined;
+    const notes = notesOf(live);
     return this.saveAs(
       key,
-      { ...change, config: notes ? { ...config, pluginNotes: notes } : config },
+      {
+        ...change,
+        config: {
+          ...config,
+          ...(notes && { pluginNotes: notes }),
+          mcpServers: live?.mcpPaused ? undefined : live?.mcpServers,
+        },
+      },
       onRevision,
     );
+  }
+  async setMcp(key: AgentKey, list: McpList) {
+    const agent = this.liveAgent(key);
+    if (!agent) throw new Error("This agent isn't here");
+    // A type without synced settings, like Pi, keeps its list on this device.
+    const synced = this.types().find(
+      (type) => type.key === agent.type,
+    )?.syncedSettings;
+    // Bound to its config channel too, or the save stays on this device.
+    if (
+      synced &&
+      (!this.communityConfigs.get(this.configHome(agent)) ||
+        !isSynced(this.configStore, this.configBinding(agent).settings))
+    )
+      throw new Error("MCP servers can be set once this agent's config syncs");
+    const { mcpPaused: _, ...config } = agent.config as { mcpPaused?: unknown };
+    await this.saveAs(key, { config: { ...config, mcpServers: list } });
+  }
+  currentMcp(key: AgentKey) {
+    const agent = this.liveAgent(key);
+    return agent ? mcpStatus(agent.config) : undefined;
   }
   private liveAgent(key: AgentKey) {
     const { agents, running } = this.snapshot();
@@ -6999,7 +7096,13 @@ export class AgentsService extends Service implements Agents {
         subject &&
         isSynced(this.configStore, binding[side]) &&
         applies(side) &&
-        changes(side, agent, config, this.configStore.state(subject).head)
+        changes(
+          side,
+          agent,
+          config,
+          this.configStore.state(subject).head,
+          identity.owner,
+        )
       );
     });
     if (!edited.length) return;
@@ -7516,15 +7619,55 @@ export class AgentsService extends Service implements Agents {
 
   /** Whether the owner can stop a hosted agent's turn: its provider can. A
    * hosted agent's key is its pubkey. */
-  interruptible(pubkey: AgentKey) {
+  interruptible(
+    pubkey: AgentKey,
+    conversation?: RelaySession["agentActivity"],
+    channelLevel?: string,
+  ) {
+    if (channelLevel !== undefined) {
+      const binding = this.remoteStop(pubkey, conversation);
+      const channels = binding?.session.channels;
+      const summary =
+        channels?.list().channels.find((item) => item.id === channelLevel) ??
+        channels?.get?.(channelLevel);
+      return summary?.channelType === "dm";
+    }
     const agent = this.state.agents.find(
       (entry) =>
         entry.pubkey === pubkey &&
         entry.place === "hosted" &&
         !entry.unfinished,
     );
-    return !!this.types().find((entry) => entry.key === agent?.type)?.remote
-      ?.interrupt;
+    return (
+      !!this.types().find((entry) => entry.key === agent?.type)?.remote
+        ?.interrupt || !!this.remoteStop(pubkey, conversation)
+    );
+  }
+  /** The live session through which the owner can ask the device running
+   * `pubkey` to stop it: the conversation's own, when it sends control
+   * frames and the agent is the owner's there, listed elsewhere in its
+   * community or proven by its telemetry. Never for an agent here or hosted,
+   * which stop their own way. */
+  private remoteStop(
+    pubkey: string,
+    conversation: RelaySession["agentActivity"] | undefined,
+  ) {
+    if (!conversation) return undefined;
+    const listed = this.state.agents.filter((entry) => entry.pubkey === pubkey);
+    if (listed.some((entry) => entry.place !== "elsewhere")) return undefined;
+    const viewer = this.communities.snapshot().viewer;
+    const binding = [...this.bound.values()].find(
+      (entry) => entry.binding?.session.agentActivity === conversation,
+    )?.binding;
+    if (!binding?.session.agentControl || binding.viewer !== viewer)
+      return undefined;
+    const owned = listed.some(
+      (entry) =>
+        entry.owner === viewer &&
+        !entry.unfinished &&
+        this.bindingOf(entry) === binding,
+    );
+    return owned || conversation.reports(pubkey) ? binding : undefined;
   }
   hostedInstructions(pubkey: AgentKey): HostedInstructions | undefined {
     const agent = this.state.agents.find(
@@ -7558,16 +7701,66 @@ export class AgentsService extends Service implements Agents {
   /** Stops the hosted agent's turn in `place`; false when none was running. */
   async interrupt(
     pubkey: AgentKey,
-    place: Readonly<{ channelId: string; threadRootId: string }>,
+    place: Readonly<{ channelId: string; threadRootId: string | null }>,
+    conversation?: RelaySession["agentActivity"],
   ) {
+    const elsewhere = this.remoteStop(pubkey, conversation);
+    if (elsewhere) return this.interruptElsewhere(pubkey, elsewhere, place);
     const { agent, remote, binding } = this.hosted(pubkey);
-    if (!remote.interrupt) throw new Error("This agent can't be stopped here");
+    const { channelId, threadRootId } = place;
+    if (!remote.interrupt || threadRootId === null)
+      throw new Error("This agent can't be stopped here");
     return remote.interrupt({
       pubkey,
       community: agent.relay,
-      ...place,
+      channelId,
+      threadRootId,
       signal: binding.controller.signal,
     });
+  }
+
+  /** Asks the device running the owner's agent to stop its turn in `place`.
+   * A DM is one conversation on every host, so it names no thread. Anywhere
+   * else a stop with no thread would reach the agent's turns in every
+   * thread, so a top-level turn there isn't stopped. A Solo
+   * chat keeps its thread: a host may run its threads as separate sessions,
+   * and maps the thread to its one conversation when it doesn't. */
+  private async interruptElsewhere(
+    pubkey: string,
+    binding: Binding,
+    place: Readonly<{ channelId: string; threadRootId: string | null }>,
+  ) {
+    const control = binding.session.agentControl;
+    if (!control) throw new Error("This agent can't be stopped here");
+    const { signal } = binding.controller;
+    const relay = this.bound.get(binding.origin)?.relay;
+    const { channelId, threadRootId: root } = place;
+    const dm = !!(await ownerReads(relay, pubkey)?.channel(channelId))?.dm;
+    if (root === null && !dm)
+      throw new Error("This agent can't be stopped here");
+    const name =
+      this.state.agents.find((entry) => entry.pubkey === pubkey)?.name ??
+      binding.session.profiles.snapshot().get(pubkey)?.name ??
+      "The agent";
+    let status: CancelTurnStatus;
+    try {
+      status = await control.cancelTurn(
+        pubkey,
+        root === null || dm ? { channelId } : { channelId, threadRootId: root },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof ControlUnanswered)
+        throw new Error(
+          `${name} didn't respond. Its device may be offline or need an update.`,
+        );
+      throw error;
+    }
+    if (status === "ambiguous_target")
+      throw new Error(
+        "Its device runs a version too old to stop one thread. Update it there.",
+      );
+    return status === "sent";
   }
 
   /** A hosted agent shown now, its provider, and its community's live session. */
@@ -9878,6 +10071,7 @@ export class AgentsService extends Service implements Agents {
       store: this.configStore,
       local: local as object,
       agentType: agent.type,
+      owner: agent.owner,
       ...(settings && merge
         ? {
             settings: {

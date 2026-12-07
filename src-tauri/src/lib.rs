@@ -116,6 +116,7 @@ use identity::{
     identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
+use relay::relay_agent_control;
 use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
     relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
@@ -845,6 +846,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_archive,
         seen::seen_merge,
         relay_agent_observer,
+        relay_agent_control,
         relay_agent_memories_read,
         relay_agent_library,
         relay_upload_begin,
@@ -972,6 +974,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_release,
         agent_env::agent_env_status,
         agent_env::agent_env_set,
+        agent_env::agent_mcp_env_status,
+        agent_env::agent_mcp_env_values,
+        agent_env::agent_mcp_env_set,
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,

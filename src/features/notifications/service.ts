@@ -5,6 +5,7 @@ import { isBundledContribution } from "../../plugins/provenance";
 import { parseOpenTarget, type OpenTarget } from "../navigation/targets";
 import type { Navigation } from "../navigation/controller";
 import {
+  OWN_AGENT_MESSAGES,
   createNotificationPreferences,
   type NotificationPreferences,
 } from "./preferences";
@@ -86,6 +87,7 @@ const categories = Object.freeze([
   { key: "direct", label: "Direct messages" },
   { key: "thread", label: "Thread replies" },
   { key: "agent", label: "Solo chat completions" },
+  { key: OWN_AGENT_MESSAGES, label: "Messages from your agents" },
 ]);
 const FRESH_MS = 120_000;
 export type NotificationSnapshot = Readonly<{

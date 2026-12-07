@@ -42,7 +42,7 @@ import type {
   StepOrigin,
   WorkOutcome,
 } from "./local-activity";
-import type { MentionRefusal } from "./owner-attestation";
+import { mayDirect, type MentionRefusal } from "./owner-attestation";
 import type { MentionPlacement } from "./mention-placement";
 import { threadReference } from "../relay/thread-reference";
 import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
@@ -640,6 +640,8 @@ export type RunnerHost = {
   ): Promise<void>;
   /** Whether the event is in a DM only the agent, not its owner, can read. */
   ownerHidden?(agent: Agent, event: RelayEvent): boolean;
+  /** A profile the agent's community has already read, with no new read. */
+  profile?(agent: Agent, pubkey: string): RelayEvent | undefined;
   /** Whether the event's channel is a DM between the agent and one other. */
   dm(agent: Agent, event: RelayEvent): boolean;
   /** Whether the event came as it would have with no watch keeping channels
@@ -2460,13 +2462,20 @@ export class AgentRunners {
                 `Agent ${name()} skipped the oldest events ${slug} missed: catch-up reads at most ${CATCH_UP_PAGES} pages`,
               );
             progress(stream.key, window.checkpoint);
-            // A mention the owner's app would not hear for the owner wakes
-            // only watches, which their own pass reads: the mention pass
-            // passes it, so a full Interest cannot hold up the mentions.
+            // A mention the owner's app would not hear for the owner, or
+            // from someone who can't direct the agent, wakes only watches,
+            // which their own pass reads: the mention pass passes it, so a
+            // full Interest cannot hold up the mentions, and the watch's own
+            // checkpoint moves past it. A one-to-one DM stays a mention.
+            const agent = this.host.agent(runner.key);
             const events = window.events.filter(
               (event) =>
                 inStream(stream, event) &&
-                (!stream.mentions || !!this.readAddressable.get(event)),
+                (!stream.mentions ||
+                  (!!agent &&
+                    !!this.readAddressable.get(event) &&
+                    (this.takesAsMention(agent, event) ||
+                      (event.kind === 9 && this.host.dm(agent, event))))),
             );
             let skipped = window.skipped;
             for (let index = 0; index < events.length; ) {
@@ -3088,11 +3097,13 @@ export class AgentRunners {
     // An addressed event the owner's app hears for the owner never reaches a
     // watch. Only conversation starts a run, not an encrypted DM (kind 4) it
     // cannot read yet. A reaction to its message is not addressed, so a watch
-    // can still hear it.
-    if (addressable && addressedTo(event, agent.pubkey))
-      return CHAT_KINDS.includes(event.kind)
-        ? { triggers: [{ type: "mention", event }] }
-        : { triggers: [] };
+    // can still hear it. One from someone who can't direct the agent is heard
+    // as if untagged: a watch takes it only as what it watches for.
+    if (addressable && addressedTo(event, agent.pubkey)) {
+      if (!CHAT_KINDS.includes(event.kind)) return { triggers: [] };
+      if (this.takesAsMention(agent, event))
+        return { triggers: [{ type: "mention", event }] };
+    }
     // Nor does one a plugin delivered as a mention.
     if (runner.delivered.has(event.id)) return { triggers: [] };
     // An agent whose Attention waits for startup, or for its attention on the
@@ -3151,6 +3162,16 @@ export class AgentRunners {
       ),
       ...(destinations.includes(undefined) ? { held: true as const } : {}),
     };
+  }
+  /** Whether a tagged chat event goes to the agent's mention path: one that
+   * may be its owner's (`mayDirect`), or in a DM its owner can't read, which
+   * no watch hears. */
+  private takesAsMention(agent: Agent, event: RelayEvent) {
+    return (
+      mayDirect(event, agent.owner, agent.pubkey, (pubkey) =>
+        this.host.profile?.(agent, pubkey),
+      ) || !!this.host.ownerHidden?.(agent, event)
+    );
   }
   /** The job as it should run now, or undefined when it should not run: a
    * watch's event is matched again against the agent's current attention, so
