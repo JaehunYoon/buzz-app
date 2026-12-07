@@ -190,6 +190,7 @@ export const DEFAULT_CONFIG: Config = Object.freeze({
   workspace: "~/.buzz",
   scope: "thread",
 });
+const NATIVE_OPERATION_PROVIDER = "openai";
 export const config = (value: unknown): Config => ({
   ...DEFAULT_CONFIG,
   ...(value && typeof value === "object" ? (value as Partial<Config>) : {}),
@@ -2072,7 +2073,8 @@ export class GooseRuntime {
         conversation &&
         current?.() &&
         !signal.aborted &&
-        entry.sessions.serving(conversation)?.provider === "openai"
+        entry.sessions.serving(conversation)?.provider ===
+          NATIVE_OPERATION_PROVIDER
           ? turn
           : undefined;
       const client = () =>
@@ -2211,16 +2213,22 @@ export class GooseRuntime {
       // as its next turn starts. A changed compaction threshold reaches only
       // new sessions, in a goose started with it: open ones keep their
       // history in theirs.
-      fingerprint: () =>
-        JSON.stringify([
-          entry.config.provider.trim() ? 0 : this.defaultsRevision,
+      fingerprint: () => {
+        const provider = entry.config.provider.trim();
+        const added = this.added();
+        return JSON.stringify([
+          provider ? 0 : this.defaultsRevision,
           entry.config.workspace,
           entry.config.scope,
           // A session starts its MCP servers once: a new list needs a new one.
           mcpId(entry),
           mcpGeneration(pubkeyOf(agent)),
-          addedKey(this.added()),
-        ]),
+          addedKey(added),
+          // Goose caches the tool catalog for its session.
+          provider === NATIVE_OPERATION_PROVIDER &&
+            added.some((tool) => tool.operation),
+        ]);
+      },
       launch: (conversation) => this.launch(agent, entry, conversation),
     });
     this.agents.set(agent, entry);
