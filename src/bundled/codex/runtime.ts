@@ -5523,6 +5523,7 @@ export class CodexRuntime {
         signal.throwIfAborted();
         if (request.current && !request.current()) {
           restoreNotes(request);
+          if (request.unaddressed) request.dropWake?.("refused");
           request.answered();
           this.status(agent.key, key, "Idle");
           active.finished = true;
@@ -5563,6 +5564,7 @@ export class CodexRuntime {
           restoreNotes(request);
           if (again) active.requests = [];
           else {
+            if (request.unaddressed) request.dropWake?.("refused");
             request.answered();
             this.status(agent.key, key, "Idle");
           }

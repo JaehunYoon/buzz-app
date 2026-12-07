@@ -9725,39 +9725,46 @@ it.each(["conversation", "community"] as const)(
   },
 );
 
-it("drops standalone output invalidated while core memory loads", async () => {
-  const f = fixture();
-  let current = true;
-  const dropWake = vi.fn();
-  const received = vi.fn();
-  f.core.mockImplementationOnce(async () => {
-    current = false;
-    return null;
-  });
-  let finished = false;
-  const running = f.runtime
-    .runOnce({
-      delivery: {
-        ...f.delivery("output"),
-        current: () => current,
-        dropWake,
-        received,
-      },
-      key: "source/check",
-      signal: new AbortController().signal,
-      prompt: async () => "cancelled output",
-    })
-    .finally(() => {
-      finished = true;
+it.each(["conversation", "community"] as const)(
+  "reports standalone output invalidated while core memory loads as refused in %s scope",
+  async (scope) => {
+    const f = fixture();
+    let current = true;
+    const dropWake = vi.fn();
+    const received = vi.fn();
+    f.core.mockImplementationOnce(async () => {
+      current = false;
+      return null;
     });
-  await vi.waitFor(() => expect(finished || f.starts().length > 0).toBe(true));
-  if (f.starts().length) await f.complete(0, "");
-  await running;
-  expect(f.starts()).toEqual([]);
-  expect(dropWake).toHaveBeenCalledWith("refused");
-  expect(received).not.toHaveBeenCalled();
-  f.runtime.dispose();
-});
+    const initial = f.delivery("output");
+    let finished = false;
+    const running = f.runtime
+      .runOnce({
+        delivery: {
+          ...initial,
+          config: { ...config(initial.config), scope },
+          current: () => current,
+          dropWake,
+          received,
+        },
+        key: "source/check",
+        signal: new AbortController().signal,
+        prompt: async () => "cancelled output",
+      })
+      .finally(() => {
+        finished = true;
+      });
+    await vi.waitFor(() =>
+      expect(finished || f.starts().length > 0).toBe(true),
+    );
+    if (f.starts().length) await f.complete(0, "");
+    await running;
+    expect(f.starts()).toEqual([]);
+    expect(dropWake).toHaveBeenCalledExactlyOnceWith("refused");
+    expect(received).not.toHaveBeenCalled();
+    f.runtime.dispose();
+  },
+);
 
 it("allows an addressed channel turn to reply in an existing thread", async () => {
   const f = fixture();
