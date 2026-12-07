@@ -41,6 +41,7 @@ test("link previews draw web cards below messages and let a plugin claim its own
     const heights = () =>
       page.evaluate(() => window.linkPreviewFixture.heights);
     expect(await heights()).toHaveLength(1);
+    await first.getByRole("button", { name: "Show 1 more preview" }).click();
     await expect(first.locator("[data-tracker-card]")).toHaveText(
       "Tracker issue 42 · In progress",
     );
@@ -49,6 +50,7 @@ test("link previews draw web cards below messages and let a plugin claim its own
     ).toHaveCount(0);
 
     const second = rows.nth(1);
+    await second.getByRole("button", { name: "Show 1 more preview" }).click();
     await expect(
       second.getByRole("link", { name: /Docs reached through a redirect/ }),
     ).toBeVisible();
@@ -92,11 +94,11 @@ test("link previews draw web cards below messages and let a plugin claim its own
     expect(await spoof.evaluate((card) => card.children.length)).toBe(1);
 
     const third = rows.nth(3);
-    await expect(third.getByRole("link")).toHaveCount(3);
-    await third.getByRole("button", { name: "Show 2 more previews" }).click();
+    await expect(third.getByRole("link")).toHaveCount(1);
+    await third.getByRole("button", { name: "Show 4 more previews" }).click();
     await expect(third.getByRole("link")).toHaveCount(5);
     await third.getByRole("button", { name: "Show fewer previews" }).click();
-    await expect(third.getByRole("link")).toHaveCount(3);
+    await expect(third.getByRole("link")).toHaveCount(1);
 
     // On a narrow card, the site name and then the subdomains give way, but
     // the label that identifies the host and its suffix stay whole.

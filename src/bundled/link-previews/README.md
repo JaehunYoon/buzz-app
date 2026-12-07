@@ -4,7 +4,7 @@ Shows a card below a message for each web page it links to, with the page's site
 
 ## Getting started
 
-Paste a link to a web page into a message. Links to GitHub, Google Drive, Figma and other services Buzz already labels inline get no card. Up to three cards show at once; the rest fold behind **Show N more previews**. Write a link as `<https://…>` to send it without a card.
+Paste a link to a web page into a message. Links to GitHub, Google Drive, Figma and other services Buzz already labels inline get no card. One card shows per message; the rest fold behind **Show N more previews**. Write a link as `<https://…>` to send it without a card.
 
 Your Buzz reads each linked page itself, so the site sees your IP address, as it would if you opened the link. No cookies are sent, local and private network addresses are refused, and only the page's title, description, site name and image come back. Turn this plugin off to stop reading pages. Desktop only.
 

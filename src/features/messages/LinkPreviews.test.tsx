@@ -68,12 +68,13 @@ it("lets the lowest order claim a link ahead of the default card", () => {
       onOpenLink={() => true}
     />,
   );
+  fireEvent.click(screen.getByRole("button", { name: "Show 1 more preview" }));
   expect(screen.getByText("web https://a.example/")).toBeTruthy();
   expect(screen.getByText("special https://special.example/")).toBeTruthy();
   expect(screen.queryByText("web https://special.example/")).toBeNull();
 });
 
-it("folds past three cards and opens links through the host", () => {
+it("folds a sent message past one card and opens links through the host", () => {
   const onOpenLink = vi.fn(() => true);
   const urls = [1, 2, 3, 4, 5].map((n) => `https://${n}.example/`);
   render(
@@ -84,15 +85,15 @@ it("folds past three cards and opens links through the host", () => {
       onOpenLink={onOpenLink}
     />,
   );
-  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(3);
-  fireEvent.click(screen.getByRole("button", { name: "Show 2 more previews" }));
+  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Show 4 more previews" }));
   expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(5);
   fireEvent.click(
     screen.getByRole("button", { name: "web https://5.example/" }),
   );
   expect(onOpenLink).toHaveBeenCalledWith("https://5.example/");
   fireEvent.click(screen.getByRole("button", { name: "Show fewer previews" }));
-  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(3);
+  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(1);
 });
 
 it("lets a card open its plugin's own target while its link opens as before", () => {
@@ -198,6 +199,7 @@ it("drops a card whose renderer throws and keeps the rest", () => {
       onOpenLink={() => true}
     />,
   );
+  fireEvent.click(screen.getByRole("button", { name: "Show 1 more preview" }));
   expect(screen.getByText("web https://ok.example/")).toBeTruthy();
 });
 
@@ -271,6 +273,7 @@ it("draws a setup card that opens the plugin's Settings card while a renderer ne
       settings={settingsWith(onOpenSettings)}
     />,
   );
+  fireEvent.click(screen.getByRole("button", { name: "Show 1 more preview" }));
   const setups = screen.getAllByRole("button", {
     name: "Set up Tracker for previews tracker.example · Open Settings",
   });
@@ -304,6 +307,7 @@ it("swaps every card from a renderer once it reports ready, and draws none while
   );
   expect(screen.queryAllByRole("button")).toHaveLength(0);
   act(() => state.set("needs-setup"));
+  fireEvent.click(screen.getByRole("button", { name: "Show 1 more preview" }));
   expect(
     screen.getAllByRole("button", { name: /^Set up Tracker/ }),
   ).toHaveLength(2);
@@ -405,9 +409,9 @@ it("folds only the links that draw, and keeps folded links' status live", () => 
   act(() => state.set("needs-setup"));
   expect(
     screen.getAllByRole("button", { name: /^Set up Tracker/ }),
-  ).toHaveLength(3);
+  ).toHaveLength(1);
   expect(screen.queryByText("web https://web.example/")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Show 2 more previews" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show 4 more previews" }));
   act(() => state.set("checking"));
   expect(screen.queryAllByRole("button", { name: /^Set up/ })).toHaveLength(0);
   expect(screen.getByText("web https://web.example/")).toBeTruthy();

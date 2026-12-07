@@ -25,8 +25,11 @@ import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
 
-/** A message shows this many cards before the rest fold behind one button. */
-export const FOLD_AFTER = 3;
+/** A sent message shows one card before the rest fold behind one button, so
+ * a message with several links doesn't become a stack of cards. */
+export const FOLD_AFTER = 1;
+/** A draft shows more, so its author can see and remove cards before sending. */
+export const DRAFT_FOLD_AFTER = 3;
 
 const none: readonly Contribution<LinkPreviewRenderer>[] = [];
 const noSubscribe = () => () => {};
@@ -235,7 +238,8 @@ export function LinkPreviews({
     root.focus({ preventScroll: true });
   });
   if (!registry || !matched.length) return null;
-  const shown = open ? cards : cards.slice(0, FOLD_AFTER);
+  const foldAfter = messageId === undefined ? DRAFT_FOLD_AFTER : FOLD_AFTER;
+  const shown = open ? cards : cards.slice(0, foldAfter);
   const hidden = cards.length - shown.length;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
@@ -296,7 +300,7 @@ export function LinkPreviews({
           </ContributionBoundary>
         );
       })}
-      {(hidden > 0 || (open && cards.length > FOLD_AFTER)) && (
+      {(hidden > 0 || (open && cards.length > foldAfter)) && (
         <Button
           variant="ghost"
           size="sm"
