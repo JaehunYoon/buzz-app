@@ -493,7 +493,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "mem_set",
-    "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates.",
+    "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates. A write replaces the whole entry: write the full new text once, never placeholder text over an existing slug.",
     { slug: str, text: str, path, expected: str },
     ["slug"],
   ),
