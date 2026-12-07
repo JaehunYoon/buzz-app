@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentIdentity } from "./native";
 import type { AgentType, Delivery } from "./service";
 import { fileStore, type AgentStore } from "./state";
-import { readSavedRecord, setAttention, writeRecord } from "./store";
+import {
+  readSavedRecord,
+  recordKey,
+  setAttention,
+  TIMER_RETRY_FENCES_PREFIX,
+  writeRecord,
+} from "./store";
 import {
   WAKE_PREFIX,
   WakeLedger,
@@ -4341,26 +4347,75 @@ describe("saved timer occurrences", () => {
     }
   });
 
-  it.each(["Interest", "config"] as const)(
-    "voids a live timer retry after merging another copy's saved cancellation during a %s edit",
-    async (edit) => {
+  it.each([
+    "Interest edit",
+    "config edit",
+    "failed edit",
+    "failed progress",
+  ] as const)(
+    "voids a live timer retry after merging another copy's saved cancellation during a %s",
+    async (change) => {
       const disk = sharedFiles();
+      const { store, when } = gated(disk.open());
       const preparing = runnerGate();
+      const background = runnerGate();
       const sent = vi.fn();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       let attempts = 0;
-      const active = await armed(disk.open(), async (delivery) => {
-        const attempt = ++attempts;
-        if (attempt === 2) await preparing.promise;
-        if (!(await delivery.dispatching?.({ payload: "check in" }))) return;
-        if (attempt === 1) delivery.dropWake?.("refused");
-        else {
-          sent();
-          delivery.received?.();
-        }
-      });
+      let gatedAnchor: string | undefined;
+      let onFenceRead: (() => Promise<void>) | undefined;
+      const active = await armed(
+        {
+          ...store,
+          read: async (key, options) => {
+            if (
+              key.startsWith(TIMER_RETRY_FENCES_PREFIX) &&
+              !options &&
+              onFenceRead
+            ) {
+              const beforeRead = onFenceRead;
+              onFenceRead = undefined;
+              await beforeRead();
+            }
+            return store.read(key, options);
+          },
+        },
+        async (delivery) => {
+          const attempt = ++attempts;
+          if (attempt > 2) {
+            await background.promise;
+            return;
+          }
+          if (attempt === 2) {
+            if (delivery.trigger.type === "attention")
+              gatedAnchor = delivery.trigger.id;
+            await preparing.promise;
+          }
+          if (!(await delivery.dispatching?.({ payload: "check in" }))) return;
+          if (attempt === 1) delivery.dropWake?.("refused");
+          else {
+            if (attempt === 2) sent();
+            delivery.received?.();
+          }
+        },
+      );
       try {
         await active.service.save(bot, {
-          attention: { "watch/tick": timer({ channel, max_occurrences: 1 }) },
+          attention: {
+            "watch/tick": timer({ channel, max_occurrences: 1 }),
+            ...(change === "failed progress" && {
+              "interest/other": {
+                type: "interest",
+                instructions: "Other work",
+              },
+              "watch/other": timer({
+                channel,
+                interval_secs: 120,
+                interest_id: "other",
+                max_occurrences: 2,
+              }),
+            }),
+          },
         });
         await vi.advanceTimersByTimeAsync(60_000);
         const [notice] = active.service.interruptedWakes(bot);
@@ -4370,42 +4425,90 @@ describe("saved timer occurrences", () => {
         expect(attempts).toBe(2);
 
         const other = disk.open();
-        const saved = await readSavedRecord(other, bot);
-        const interest = saved?.attention["interest/default"]?.value;
-        if (!saved || interest?.type !== "interest")
-          throw new Error("Expected the timer's saved Interest");
-        const paused = setAttention(saved, "interest/default", {
-          ...interest,
-          paused: true,
+        const retry = (await new WakeLedger(other).load(bot)).find(
+          ({ record }) => record?.retryOf === notice.id,
+        );
+        if (!retry) throw new Error("Expected a prepared retry");
+        expect(retry.record?.anchor.id).toBe(gatedAnchor);
+        expect(stateOf(retry)).toBe("prepared");
+        const cancel = async () => {
+          const saved = await readSavedRecord(other, bot);
+          const interest = saved?.attention["interest/default"]?.value;
+          if (!saved || interest?.type !== "interest")
+            throw new Error("Expected the timer's saved Interest");
+          const paused = setAttention(saved, "interest/default", {
+            ...interest,
+            paused: true,
+          });
+          await writeRecord(other, paused, saved);
+          await writeRecord(
+            other,
+            setAttention(paused, "interest/default", interest),
+            paused,
+          );
+        };
+        const error = new Error("Settings write failed");
+        const fail = vi.fn((key: string) => {
+          if (key === recordKey(bot)) throw error;
         });
-        await writeRecord(other, paused, saved);
-        await writeRecord(
-          other,
-          setAttention(paused, "interest/default", interest),
-          paused,
-        );
-        await active.service.save(
-          bot,
-          edit === "config"
-            ? { config: { reply: "updated" } }
-            : {
-                attention: {
-                  "interest/other": {
-                    type: "interest",
-                    instructions: "Other work",
+        if (change === "failed progress") {
+          let progressRejected = false;
+          warn.mockImplementation((_, failure) => {
+            if (failure !== error) return;
+            progressRejected = true;
+            queueMicrotask(() => preparing.resolve());
+          });
+          onFenceRead = cancel;
+          when(fail);
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(onFenceRead).toBeUndefined();
+          expect(fail).toHaveBeenCalledWith(recordKey(bot));
+          expect(progressRejected).toBe(true);
+          expect(
+            (await readSavedRecord(other, bot))?.timers?.["watch/other"]
+              ?.used ?? 0,
+          ).toBe(0);
+        } else {
+          await cancel();
+          if (change === "failed edit") {
+            when(fail);
+            await expect(
+              active.service.save(bot, { config: { reply: "updated" } }),
+            ).rejects.toThrow(error);
+            expect(
+              (await readSavedRecord(other, bot))?.config,
+            ).not.toMatchObject({ reply: "updated" });
+          } else {
+            await active.service.save(
+              bot,
+              change === "config edit"
+                ? { config: { reply: "updated" } }
+                : {
+                    attention: {
+                      "interest/other": {
+                        type: "interest",
+                        instructions: "Other work",
+                      },
+                    },
                   },
-                },
-              },
-        );
+            );
+          }
+        }
         preparing.resolve();
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(5_000);
         expect(sent).not.toHaveBeenCalled();
-        expect(active.service.interruptedWakes(bot)).toMatchObject([
-          { id: notice.id },
-        ]);
+        const settled = (await new WakeLedger(other).load(bot)).find(
+          ({ id }) => id === retry.id,
+        );
+        expect(settled && stateOf(settled)).toBe("cancelled");
+        expect(active.service.interruptedWakes(bot)).toContainEqual(
+          expect.objectContaining({ id: notice.id }),
+        );
       } finally {
         preparing.resolve();
+        background.resolve();
         await active.ctx.fiber.dispose();
+        warn.mockRestore();
       }
     },
   );

@@ -319,7 +319,6 @@ import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
   readArchiveUnchecked,
   cancelTimerReservations,
-  keepSavedRetryFences,
   readRecords,
   readSavedRecord,
   recordKey,
@@ -9833,7 +9832,9 @@ export class AgentsService extends Service implements Agents {
         if (!base || !next) return;
         await this.commit(key, base, next).catch((error) => {
           console.warn(`Agent ${key} timer state was not saved`, error);
-          this.records = { ...this.records, [key]: next };
+          const current = this.records[key];
+          const progress = current && withProgress(current, ran);
+          if (progress) this.records = { ...this.records, [key]: progress };
         });
         this.update();
       } finally {
@@ -9870,16 +9871,9 @@ export class AgentsService extends Service implements Agents {
     if (given === base) return given;
     let next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
     if (next) {
-      try {
-        next = await writeRecord(this.storage, next, base);
-      } catch (error) {
-        if (base)
-          this.records = {
-            ...this.records,
-            [key]: keepSavedRetryFences(this.storage, base),
-          };
-        throw error;
-      }
+      next = await writeRecord(this.storage, next, base, (recovered) => {
+        this.records = { ...this.records, [key]: recovered };
+      });
       await this.settleTimerWakes(key, next).catch((error) =>
         console.warn("A saved timer's waiting wake was not settled", error),
       );

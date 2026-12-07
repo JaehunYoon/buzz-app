@@ -330,13 +330,6 @@ function withRetryFences(record: AgentRecord, text: string | null) {
   };
 }
 
-export function keepSavedRetryFences(storage: AgentStore, record: AgentRecord) {
-  return withRetryFences(
-    record,
-    storage.get(timerRetryFencesKey(record.pubkey)),
-  );
-}
-
 const PUBKEY = /^[0-9a-f]{64}$/;
 /** Whether an older reader cannot apply this Interest: it is paused, or has a
  * title or summary its validator rejects. Its watches are saved in an envelope
@@ -365,7 +358,11 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
   const records: Record<string, AgentRecord> = {};
   for (const [key, record] of Object.entries(stored)) {
     const read = readRecord(key, record);
-    if (read) records[key] = keepSavedRetryFences(storage, read);
+    if (read)
+      records[key] = withRetryFences(
+        read,
+        storage.get(timerRetryFencesKey(read.pubkey)),
+      );
   }
   return records;
 }
@@ -700,11 +697,13 @@ function skippedValue(
   return watch;
 }
 
-/** Saves one record, when it changed. */
+/** Saves one record, when it changed. On failure, keep the known durable
+ * cancellation fences on the previous settings. */
 export async function writeRecord(
   storage: AgentStore,
   record: AgentRecord,
   previous?: AgentRecord,
+  onFailure?: (recovered: AgentRecord) => void,
 ) {
   // Older writers replace the settings record but leave this key alone.
   // Save cancellation first so a partial write cannot reenable a retry.
@@ -713,29 +712,32 @@ export async function writeRecord(
   const prior = timerRetryFences(previous, previous?.attention ?? {});
   const next = JSON.stringify(fences);
   const changed = next !== JSON.stringify(prior);
-  let saved =
-    changed || storage.shared
-      ? await storage.read(fenceKey)
-      : storage.get(fenceKey);
-  while (changed || (next !== "{}" && saved === null)) {
-    const merged = JSON.stringify(
-      mergeRetryFences(readRetryFences(saved) ?? prior, prior, fences),
-    );
-    if (merged === saved) break;
-    if (!storage.compareAndSwap) {
-      await storage.set(fenceKey, merged);
-      saved = merged;
-      break;
+  let saved = storage.get(fenceKey);
+  try {
+    if (changed || storage.shared) saved = await storage.read(fenceKey);
+    while (changed || (next !== "{}" && saved === null)) {
+      const merged = JSON.stringify(
+        mergeRetryFences(readRetryFences(saved) ?? prior, prior, fences),
+      );
+      if (merged === saved) break;
+      if (!storage.compareAndSwap) {
+        await storage.set(fenceKey, merged);
+        saved = merged;
+        break;
+      }
+      saved = await storage.compareAndSwap(fenceKey, saved, merged);
+      if (saved === merged) break;
     }
-    saved = await storage.compareAndSwap(fenceKey, saved, merged);
-    if (saved === merged) break;
+    const effective = withRetryFences(record, saved);
+    const text = recordText(effective);
+    const key = recordKey(record.pubkey);
+    if (storage.get(key) !== text || (await storage.read(key)) !== text)
+      await storage.set(key, text);
+    return effective;
+  } catch (error) {
+    if (previous && onFailure) onFailure(withRetryFences(previous, saved));
+    throw error;
   }
-  const effective = withRetryFences(record, saved);
-  const text = recordText(effective);
-  const key = recordKey(record.pubkey);
-  if (storage.get(key) !== text || (await storage.read(key)) !== text)
-    await storage.set(key, text);
-  return effective;
 }
 
 /** Replaces or deletes (`value: null`) one attention object, after validating it
