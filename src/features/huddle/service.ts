@@ -12,7 +12,7 @@ import type { RelayData, RelaySnapshot } from "../relay/service";
 import type {
   HuddleBridge,
   HuddleDestination,
-  HuddleTranscription,
+  HuddlePostTarget,
   HuddleUpdate,
 } from "./bridge";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
@@ -43,7 +43,7 @@ export type HuddleSnapshot = Readonly<{
 }>;
 type TranscriptDestination = NonNullable<ChannelSummary["huddleTranscript"]>;
 export type HuddleJoinTranscription = Readonly<{
-  mode: Exclude<HuddleTranscription, "off">;
+  mode: HuddlePostTarget;
   destination: TranscriptDestination;
 }>;
 
@@ -57,7 +57,8 @@ function joinTranscription(
     channel.cached ||
     channel.parentChannelId !== parent ||
     !channel.huddleTranscript ||
-    channel.huddleTranscription === "off"
+    channel.huddleTranscription === "off" ||
+    channel.huddleTranscription === "off-room"
   )
     return;
   return channel.huddleTranscription === "room"
@@ -506,7 +507,8 @@ export function createHuddles(
       (room
         ? !!consent
         : destination.transcription !== undefined &&
-          destination.transcription !== "off");
+          destination.transcription !== "off" &&
+          destination.transcription !== "off-room");
     let transcriptLookupFailed = false;
     let transcriptLookupPending = false;
     const transcriptError = (error: unknown) => {

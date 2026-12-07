@@ -80,6 +80,8 @@ struct TranscriptOrigin {
 #[serde(rename_all = "lowercase")]
 enum Transcription {
     Off,
+    #[serde(rename = "off-room")]
+    OffRoom,
     Room,
     Origin,
 }
@@ -184,6 +186,9 @@ fn create(
     if let Some(origin) = origin {
         let label = match origin.transcription {
             Some(Transcription::Off) => "huddle:transcription:off",
+            // Older clients keep chat in the room and leave transcription
+            // disabled when they encounter an unrecognized route label.
+            Some(Transcription::OffRoom) => "huddle:transcription:off-room",
             Some(Transcription::Room) => "huddle:transcription:room",
             Some(Transcription::Origin) | None => "huddle:transcripts",
         };
@@ -575,7 +580,7 @@ async fn run(
                 // the channel window's fold that suppresses Huddle cards.
                 start.content = json!({
                     "ephemeral_channel_id": room,
-                    "transcripts_in_origin": !matches!(origin.transcription, Some(Transcription::Off | Transcription::Room)),
+                    "transcripts_in_origin": !matches!(origin.transcription, Some(Transcription::Off | Transcription::OffRoom | Transcription::Room)),
                     "thread_root": origin.root,
                     "card_id": card_id,
                 }).to_string();
@@ -970,6 +975,7 @@ mod tests {
         assert_eq!(channel_route.tags[6..], [["t", "huddle:transcripts"]]);
         for (transcription, label) in [
             (Transcription::Off, "huddle:transcription:off"),
+            (Transcription::OffRoom, "huddle:transcription:off-room"),
             (Transcription::Room, "huddle:transcription:room"),
         ] {
             let event = create(

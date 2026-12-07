@@ -1,4 +1,4 @@
-import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
+import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
 import { tag } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import { createPcmSender } from "./sender";
@@ -51,7 +51,7 @@ export function createHuddleVoices(
     transcriptDestination:
       | NonNullable<ReturnType<Huddles["snapshot"]>["transcriptDestination"]>
       | undefined,
-    transcription: "off" | "room" | undefined,
+    transcription: ChannelSummary["huddleTranscription"],
     route: string,
     legacyDestination: ReturnType<Huddles["snapshot"]>["transcriptDestination"],
     launchConversation: ReturnType<Huddles["snapshot"]>["launchConversation"],
@@ -250,7 +250,9 @@ export function createHuddleVoices(
               huddles.trackVoiceTranscript?.(call, final),
           }),
           ownerTranscriptDisabled: true,
-          ...(transcription === "off" && { transcriptDisabled: true }),
+          ...((transcription === "off" || transcription === "off-room") && {
+            transcriptDisabled: true,
+          }),
           ...(transcriptDestination && {
             transcriptDestination:
               transcription === "room"

@@ -153,7 +153,8 @@ export function createHuddleDiscussion(
     session.channels.get?.(room) ??
     session.channels.list().channels.find((c) => c.id === room);
   const conversationFor = (metadata: ChannelSummary | undefined) =>
-    metadata?.huddleTranscription === "room"
+    metadata?.huddleTranscription === "room" ||
+    metadata?.huddleTranscription === "off-room"
       ? undefined
       : metadata?.huddleTranscript;
   const routeMatches = (metadata: ChannelSummary | undefined) => {

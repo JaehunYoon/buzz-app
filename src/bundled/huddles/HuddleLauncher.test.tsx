@@ -279,13 +279,16 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     await userEvent.click(
       screen.getByRole("switch", { name: "Transcription" }),
     );
-    expect(
-      screen.getByRole("combobox", { name: "Post transcript to" }),
-    ).toBeDisabled();
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Post chat to" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Temporary channel" }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenLastCalledWith({
       ...context,
-      transcription: "off",
+      transcription: "off-room",
     });
     // A pending confirmation never carries over to another conversation.
     await userEvent.click(headphones);
@@ -402,10 +405,10 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
       ),
     ).toBeInTheDocument();
     await userEvent.click(
-      screen.getByRole("combobox", { name: "Post transcript to" }),
+      screen.getByRole("combobox", { name: "Post chat and transcript to" }),
     );
     await userEvent.click(
-      await screen.findByRole("option", { name: "Huddle only" }),
+      await screen.findByRole("option", { name: "Temporary channel" }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenCalledWith({

@@ -13,7 +13,7 @@ import {
 import type { ChannelLauncherProps } from "../../features/panels/service";
 import type {
   HuddleDestination,
-  HuddleTranscription,
+  HuddlePostTarget,
 } from "../../features/huddle/bridge";
 import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
@@ -210,8 +210,7 @@ export function HuddleLauncher(props: Props) {
   if (confirming && confirming !== target) setConfirming(undefined);
   const proceed = useRef<HTMLButtonElement>(null);
   const [transcribe, setTranscribe] = useState(true);
-  const [transcriptTarget, setTranscriptTarget] =
-    useState<Exclude<HuddleTranscription, "off">>("origin");
+  const [postTarget, setPostTarget] = useState<HuddlePostTarget>("origin");
   const active = ["connecting", "connected", "leaving"].includes(call.phase);
   const sameDestination =
     call.destination?.scope === context.scope &&
@@ -302,7 +301,11 @@ export function HuddleLauncher(props: Props) {
               if (!available() || active) return;
               const destination = {
                 ...context,
-                transcription: transcribe ? transcriptTarget : "off",
+                transcription: transcribe
+                  ? postTarget
+                  : postTarget === "room"
+                    ? "off-room"
+                    : "off",
               } as const;
               if (soloInvitees) void huddles.start(destination, soloInvitees);
               else void huddles.start(destination);
@@ -319,21 +322,20 @@ export function HuddleLauncher(props: Props) {
         onCheckedChange={setTranscribe}
       />
       <Select
-        label="Post transcript to"
+        label={transcribe ? "Post chat and transcript to" : "Post chat to"}
         variant="field"
-        value={transcriptTarget}
-        disabled={!transcribe}
+        value={postTarget}
         groups={[
           {
             label: "",
             options: [
-              { value: "room", label: "Huddle only" },
+              { value: "room", label: "Temporary channel" },
               { value: "origin", label: "Original conversation" },
             ],
           },
         ]}
         onValueChange={(value) =>
-          setTranscriptTarget(value === "room" ? "room" : "origin")
+          setPostTarget(value === "room" ? "room" : "origin")
         }
       />
     </AlertDialog>

@@ -37,11 +37,13 @@ export function huddleRoomMetadata(
   const labels = new Set(
     tags.filter(([tag]) => tag === "t").map(([, label]) => label),
   );
-  const transcription = labels.has("huddle:transcription:off")
-    ? "off"
-    : labels.has("huddle:transcription:room")
-      ? "room"
-      : undefined;
+  const transcription = labels.has("huddle:transcription:off-room")
+    ? "off-room"
+    : labels.has("huddle:transcription:off")
+      ? "off"
+      : labels.has("huddle:transcription:room")
+        ? "room"
+        : undefined;
   if (transcription || labels.has("huddle:transcripts")) {
     const root = transcriptLabelId(tags, "root");
     const parentId = transcriptLabelId(tags, "card");

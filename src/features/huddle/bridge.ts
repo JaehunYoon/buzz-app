@@ -1,7 +1,8 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { relayOrigin } from "../communities/destination";
 
-export type HuddleTranscription = "off" | "room" | "origin";
+export type HuddlePostTarget = "room" | "origin";
+export type HuddleTranscription = HuddlePostTarget | "off" | "off-room";
 
 export type HuddleDestination = Readonly<{
   scope: string;
