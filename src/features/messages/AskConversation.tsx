@@ -46,9 +46,10 @@ import type {
 import { useChannelWindow } from "../relay/react";
 import type { RelaySession } from "../relay/session";
 import { ownSolo } from "../solo/labels";
+import { SoloChatTitle } from "../solo/SoloChatTitle";
 import { MessageAttachments, useAttachmentGroups } from "./MessageAttachments";
 import { TypingIndicator } from "./TypingIndicator";
-import { MessageComposer } from "./MessageComposer";
+import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { hostComposerProvenance } from "./mention-draft";
 import styles from "./Messages.module.css";
@@ -67,6 +68,7 @@ export function AskConversation({
   agent,
   extensions,
   firstSend,
+  droppedLink,
   onBack,
   onOpenChat,
   onOpenSidePane,
@@ -79,6 +81,7 @@ export function AskConversation({
   extensions?: ConversationExtensions | undefined;
 
   firstSend: boolean;
+  droppedLink?: MessageComposerProps["droppedLink"];
   onBack(): void;
   onOpenChat(): void;
   onOpenSidePane?: (() => void) | undefined;
@@ -181,7 +184,7 @@ export function AskConversation({
         node.scrollTop +
         promptAnchor.current.getBoundingClientRect().top -
         node.getBoundingClientRect().top -
-        36;
+        16;
       node.scrollTo({
         top,
         behavior: initial || reduceMotion ? "instant" : "smooth",
@@ -203,35 +206,21 @@ export function AskConversation({
     />
   );
   return (
-    <div className="flex h-[var(--ask-max-height)] min-h-0 flex-col gap-2">
-      <div
-        className="relative z-10 flex shrink-0 items-center px-1"
-        data-ask-chat-prompt=""
-      >
+    <div className="flex h-[var(--ask-max-height)] min-h-0 flex-col">
+      <div className="relative z-10 mb-2 flex shrink-0 items-center px-1 pt-[var(--space-half)]">
         <IconButton
           aria-label="Back to Ask"
           icon={<CaretLeftIcon size={16} aria-hidden="true" />}
           onClick={onBack}
         />
-        <div className="min-w-0 flex-1" data-attachment-drop-zone="">
-          <MessageComposer
-            evidenceOwner={hostComposerProvenance}
-            session={session}
-            scope={session.scope}
+        <h2 className="min-w-0 flex-1 ps-2 text-label">
+          <SoloChatTitle
+            key={channel.id}
             channelId={channel.id}
-            channelName={channel.name}
-            label={`Message ${agent.name}`}
-            placeholder={`Message in “${channel.name}”`}
-            soloConversation
-            ownSoloConversation={ownSolo(channel, session.viewer)}
-            requireMention
-            defaultMention={agent}
-            queryPresentation
-            focusRequest={1}
-            extensions={extensions}
-            onOpenLink={onOpenLink}
+            title={channel.name}
+            details={session.channelDetails}
           />
-        </div>
+        </h2>
         <div className="ms-2 flex shrink-0 items-center gap-1">
           <MenuRoot modal={false}>
             <MenuTrigger
@@ -324,14 +313,15 @@ export function AskConversation({
           )}
         </div>
       </div>
-      <div className="-mt-8 flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col">
         <LayoutGroup>
           <motion.section
             layoutScroll
             ref={scroll}
             aria-label="Chat messages"
+            data-scroll-fade="always"
             tabIndex={0}
-            className="-mx-3 min-h-0 flex-1 [container-type:size] [mask-image:linear-gradient(to_bottom,transparent_24px,black_36px)] overflow-y-auto overscroll-contain px-4 [&_[data-conversation-activity]]:ps-1"
+            className="-mx-2 min-h-0 flex-1 [container-type:size] overflow-y-auto overscroll-contain px-3 pt-4 [&_[data-conversation-activity]]:ps-1"
           >
             {history.status === "error" && (
               <p className="px-2 text-body-sm text-subtle" role="status">
@@ -358,7 +348,7 @@ export function AskConversation({
                 </Button>
               </div>
             )}
-            <div className="flex min-w-0 flex-col gap-4 pb-6 pt-9">
+            <div className="flex min-w-0 flex-col gap-4 pb-4">
               {exchanges.map((exchange) => {
                 const first = exchange[0];
                 const latest = exchange === exchanges.at(-1);
@@ -369,7 +359,7 @@ export function AskConversation({
                     ref={anchor ? promptAnchor : undefined}
                     className={
                       anchor && reservePromptSpace
-                        ? "flex min-h-[calc(100cqh-60px)] flex-col gap-4"
+                        ? "flex min-h-[calc(100cqh-16px)] flex-col gap-4"
                         : "flex flex-col gap-4"
                     }
                   >
@@ -402,6 +392,29 @@ export function AskConversation({
             </div>
           </motion.section>
         </LayoutGroup>
+      </div>
+      <div
+        className="shrink-0"
+        data-ask-chat-prompt=""
+        data-attachment-drop-zone=""
+      >
+        <MessageComposer
+          evidenceOwner={hostComposerProvenance}
+          session={session}
+          scope={session.scope}
+          channelId={channel.id}
+          channelName={channel.name}
+          label={`Message ${agent.name}`}
+          soloConversation
+          ownSoloConversation={ownSolo(channel, session.viewer)}
+          requireMention
+          defaultMention={agent}
+          queryPresentation
+          focusRequest={1}
+          droppedLink={droppedLink}
+          extensions={extensions}
+          onOpenLink={onOpenLink}
+        />
       </div>
     </div>
   );

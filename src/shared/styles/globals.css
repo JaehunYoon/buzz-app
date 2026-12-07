@@ -230,7 +230,7 @@
   .shell-menu-search:has(> [data-agent-ask]) {
     min-width: calc(3 * var(--space-6) + 2 * var(--space-1));
   }
-  .shell-background .shell-menu-search > .buzz-button:first-child {
+  .shell-background .shell-menu-search > [data-search-trigger] {
     flex: 1;
     min-width: 0;
   }
@@ -239,7 +239,7 @@
   }
   .shell-background
     .shell-menu-search
-    > .buzz-button:first-child
+    > [data-search-trigger]
     .buzz-button-label {
     width: 100%;
     justify-content: flex-start;

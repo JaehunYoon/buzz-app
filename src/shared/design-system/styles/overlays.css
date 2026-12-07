@@ -873,13 +873,17 @@ html[data-keyboard-navigation]
     /* Keep the focus perimeter inside the body scrollport. */
     padding-top: var(--dialog-padding);
   }
-  .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
-    [data-ask-chat-prompt]
-  ),
-  .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
-      [data-ask-chat-prompt]
+  .buzz-dialog[data-presentation="search"]:has(
+    > .buzz-dialog-body [data-ask-content]
+  ) {
+    --dialog-padding: var(--space-2);
+    padding-block-end: var(--dialog-padding);
+  }
+  .buzz-dialog[data-presentation="search"]:has(
+      > .buzz-dialog-body [data-ask-content]
     )
     > .buzz-dialog-body {
+    padding-block-start: var(--space-1);
     padding-block-end: 0;
   }
 }

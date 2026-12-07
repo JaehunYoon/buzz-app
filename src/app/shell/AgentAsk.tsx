@@ -51,7 +51,6 @@ import { SoloDraft } from "../../features/solo/SoloDraft";
 import { compareRecent } from "../../bundled/channels/sidebar-sections";
 import {
   CaretDownIcon,
-  ChatCircleIcon,
   CheckIcon,
   SparklesIcon,
 } from "../../shared/design-system/icons";
@@ -60,6 +59,7 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { readView, writeView } from "../../shared/view-state";
@@ -97,14 +97,34 @@ export function AgentAsk({
     agent: { pubkey: string; name: string };
   }>();
   const channelList = useChannelList(session.channels);
+  const currentChannel = conversation
+    ? (channelList.channels.find(({ id }) => id === conversation.channel.id) ??
+      conversation.channel)
+    : undefined;
+  if (currentChannel?.archived) setConversation(undefined);
   const [choosingAgent, setChoosingAgent] = useState(false);
   const agentOptionsId = useId();
   const agentPicker = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [droppedLink, setDroppedLink] = useState<
-    | (NonNullable<MessageComposerProps["droppedLink"]> & { agent: string })
+    | (NonNullable<MessageComposerProps["droppedLink"]> & {
+        agent: string;
+        chatId?: string;
+      })
     | undefined
   >();
+  const queueDroppedLink = (url: string, agent: string, chatId?: string) => {
+    const request = {
+      url,
+      agent,
+      ...(chatId && { chatId }),
+      onHandled: () =>
+        setDroppedLink((current) =>
+          current === request ? undefined : current,
+        ),
+    };
+    setDroppedLink(request);
+  };
   const trigger = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null);
@@ -200,15 +220,7 @@ export function AgentAsk({
             if (!active || busy || !url) return;
             event.preventDefault();
             event.stopPropagation();
-            const request = {
-              url,
-              agent: active.pubkey,
-              onHandled: () =>
-                setDroppedLink((current) =>
-                  current === request ? undefined : current,
-                ),
-            };
-            setDroppedLink(request);
+            queueDroppedLink(url, active.pubkey);
             openingChat.current = false;
             setOpen(true);
           }}
@@ -224,6 +236,7 @@ export function AgentAsk({
     >
       {open && (
         <motion.div
+          className="box-content pt-1 [overflow-y:clip]"
           initial={false}
           animate={{
             height: panelHeight ?? "auto",
@@ -233,8 +246,9 @@ export function AgentAsk({
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Delegate arrow-key navigation. */}
           <div
             ref={attachContent}
+            data-ask-content=""
             tabIndex={-1}
-            className="flex max-h-[var(--ask-max-height)] [--ask-max-height:min(var(--ask-height),calc(var(--dialog-available-height)-2*var(--dialog-padding)-2px))] [--ask-height:min(24rem,60dvh)] data-[expanded]:[--ask-height:min(40rem,85dvh)] min-h-0 flex-col gap-2"
+            className="relative flex max-h-[var(--ask-max-height)] [--ask-max-height:min(var(--ask-height),calc(var(--dialog-available-height)-2*var(--dialog-padding)-2px))] [--ask-height:min(24rem,60dvh)] data-[expanded]:[--ask-height:min(40rem,85dvh)] min-h-0 flex-col gap-2"
             data-expanded={!!conversation || choosingAgent || undefined}
             onKeyDown={(event) => {
               if (
@@ -280,26 +294,22 @@ export function AgentAsk({
               next.focus();
             }}
           >
-            <motion.div
+            <div
               key={conversation?.channel.id ?? "recent"}
               className="flex min-h-0 flex-col"
-              initial={reduceMotion ? false : { opacity: 0.75 }}
-              animate={{ opacity: 1 }}
-              transition={{
-                duration: reduceMotion ? 0 : 0.18,
-                ease: "easeOut",
-              }}
             >
               {conversation ? (
                 <AskConversation
                   key={conversation.channel.id}
                   session={session}
-                  channel={
-                    channelList.channels.find(
-                      ({ id }) => id === conversation.channel.id,
-                    ) ?? conversation.channel
-                  }
+                  channel={currentChannel ?? conversation.channel}
                   agent={conversation.agent}
+                  droppedLink={
+                    droppedLink?.chatId === conversation.channel.id &&
+                    droppedLink.agent === conversation.agent.pubkey
+                      ? droppedLink
+                      : undefined
+                  }
                   firstSend={conversation.firstSend ?? false}
                   extensions={extensions}
                   onOpenChat={() => openChat(conversation.channel.id)}
@@ -380,22 +390,24 @@ export function AgentAsk({
                       current?.channel.id === channelId ? undefined : current,
                     );
                   }}
-                  showChat={(channel, firstSend) => {
-                    if (active)
-                      setConversation({
-                        channel,
-                        firstSend,
-                        agent: { pubkey: active.pubkey, name },
-                      });
+                  showChat={(channel, firstSend, url) => {
+                    if (!active) return;
+                    if (url) queueDroppedLink(url, active.pubkey, channel.id);
+                    setConversation({
+                      channel,
+                      firstSend,
+                      agent: { pubkey: active.pubkey, name },
+                    });
                   }}
                   droppedLink={
+                    droppedLink?.chatId === undefined &&
                     droppedLink?.agent === active?.pubkey
                       ? droppedLink
                       : undefined
                   }
                 />
               )}
-            </motion.div>
+            </div>
           </div>
         </motion.div>
       )}
@@ -437,11 +449,18 @@ function AgentAskContent({
   busy: boolean;
   setBusy: (busy: boolean) => void;
   onStartFailed: (channelId: string) => void;
-  showChat: (chat: ChannelSummary, firstSend?: boolean) => void;
+  showChat: (chat: ChannelSummary, firstSend?: boolean, url?: string) => void;
   droppedLink: MessageComposerProps["droppedLink"];
 }) {
   const { scope, sidebarPreferences: preferences } = session;
   const project = active ? askWorkspaceId(active.pubkey) : undefined;
+  const [dropTarget, setDropTarget] = useState<string>();
+  useEffect(() => {
+    if (!dropTarget) return;
+    const clear = () => setDropTarget(undefined);
+    document.addEventListener("dragend", clear);
+    return () => document.removeEventListener("dragend", clear);
+  }, [dropTarget]);
   const list = useChannelList(session.channels);
   const sidebar = useSyncExternalStore(
     preferences.subscribe,
@@ -457,12 +476,33 @@ function AgentAskContent({
             sidebar.data?.assignments[chat.id] === project &&
             chat.channelType === "solo" &&
             chat.private &&
+            !chat.archived &&
             !chat.cached &&
             !chat.metadataCached &&
             chat.viewerMembership?.joined !== false,
         )
         .sort(compareRecent)
     : [];
+  // A partial discovery can mark the channel list ready before the roster finishes.
+  const readRosterState = () => session.live.snapshot().roster.state;
+  const rosterState = useSyncExternalStore(
+    session.live.subscribe,
+    readRosterState,
+    readRosterState,
+  );
+  const loadingChats =
+    !choosingAgent &&
+    (list.status === "idle" ||
+      list.status === "loading" ||
+      (chats.length === 0 && rosterState === "pending") ||
+      ((!sidebar.data || sidebar.cached) &&
+        (sidebar.status === "idle" || sidebar.status === "loading")));
+  const chatLoadingStatus = loadingChats && (
+    <span role="status" className="inline-flex items-center px-2">
+      <span className="sr-only">Loading recent chats…</span>
+      <TypingDots size="small" />
+    </span>
+  );
   const notify = useToastNotification();
   const fileChat = async (id: string, projectId: string) => {
     try {
@@ -526,6 +566,7 @@ function AgentAskContent({
                     />
                   </SurfaceButton>
                 ),
+                promptStatus: chatLoadingStatus,
                 draftKey: "ask",
                 droppedLink,
                 recipient: { pubkey: active.pubkey, name },
@@ -559,14 +600,14 @@ function AgentAskContent({
               }}
             />
           </div>
-          <div className="relative flex min-h-0 flex-col has-[section]:mt-2 -me-3 empty:pb-3">
+          <div className="relative flex min-h-0 flex-col has-[section]:mt-[var(--space-half)] -me-2">
             <AnimatePresence initial={false} mode="popLayout">
               {choosingAgent ? (
                 <AskListFade
                   key="agents"
                   id={agentOptionsId}
                   aria-label="Your agents"
-                  className="grid min-h-0 min-w-0 auto-rows-max overflow-y-auto overscroll-contain pe-3 pb-3"
+                  className="grid min-h-0 min-w-0 auto-rows-max overflow-y-auto overscroll-contain pe-2 pb-3"
                 >
                   {agents.map((agent) => {
                     const selected = agent.pubkey === active.pubkey;
@@ -603,7 +644,7 @@ function AgentAskContent({
                   <AskListFade
                     key="chats"
                     aria-label="Suggested chats"
-                    className="grid min-h-0 min-w-0 auto-rows-max overflow-y-auto overscroll-contain pe-3 pb-3"
+                    className="grid min-h-0 min-w-0 auto-rows-max overflow-y-auto overscroll-contain pe-2"
                   >
                     {chats.map((chat) => (
                       <NavigationItem
@@ -612,13 +653,6 @@ function AgentAskContent({
                         variant="search"
                         label={<span className="text-label">{chat.name}</span>}
                         icon={
-                          <ChatCircleIcon
-                            size={16}
-                            className="text-subtle"
-                            aria-hidden="true"
-                          />
-                        }
-                        trailing={
                           <AskAvatar
                             session={session}
                             agent={active}
@@ -626,7 +660,35 @@ function AgentAskContent({
                           />
                         }
                         disabled={busy}
+                        data-drop-target={
+                          (!busy && dropTarget === chat.id) || undefined
+                        }
                         onClick={() => showChat(chat)}
+                        onDragOver={(event) => {
+                          if (busy || !carriesLinkDrag(event.dataTransfer))
+                            return;
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "copy";
+                          setDropTarget(chat.id);
+                        }}
+                        onDragLeave={(event) => {
+                          if (
+                            event.relatedTarget instanceof Node &&
+                            event.currentTarget.contains(event.relatedTarget)
+                          )
+                            return;
+                          setDropTarget((current) =>
+                            current === chat.id ? undefined : current,
+                          );
+                        }}
+                        onDrop={(event) => {
+                          setDropTarget(undefined);
+                          const url = readLinkDrag(event.dataTransfer);
+                          if (busy || !url) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          showChat(chat, false, url);
+                        }}
                       />
                     ))}
                   </AskListFade>

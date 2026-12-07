@@ -520,9 +520,9 @@ confirmedPresence(
       ).toBeFocused();
       // The account controls follow Ask and Search in the header.
       await tab(true);
-      await expect(button(page, "Ask an agent")).toBeFocused();
-      await tab(true);
       await expect(button(page, "Search Buzz")).toBeFocused();
+      await tab(true);
+      await expect(button(page, "Ask an agent")).toBeFocused();
     }
     await page.setViewportSize({ width: 1280, height: 844 });
     await avatar.focus();

@@ -24,6 +24,7 @@ vi.mock("../../features/solo/SoloDraft", () => ({
         }
       />
       {compact?.promptAccessory}
+      {compact?.promptStatus}
       <button type="button" onClick={() => onStarted("new-chat")}>
         Start Ask chat
       </button>
@@ -61,6 +62,13 @@ it("switches between recent chats and agents in the same panel", async () => {
         channelType: "solo",
         private: true,
       },
+      {
+        id: "archived-chat",
+        name: "Archived chat",
+        channelType: "solo",
+        private: true,
+        archived: true,
+      },
     ],
   };
   const assign = vi.fn().mockResolvedValue(undefined);
@@ -71,6 +79,7 @@ it("switches between recent chats and agents in the same panel", async () => {
       assignments: {
         "first-chat": askWorkspaceId(first.pubkey),
         "second-chat": askWorkspaceId(second.pubkey),
+        "archived-chat": askWorkspaceId(first.pubkey),
       },
     },
   };
@@ -92,7 +101,16 @@ it("switches between recent chats and agents in the same panel", async () => {
   const subscribe = () => () => {};
   const ensure = async () => {};
   const typing = [{ pubkey: second.pubkey, channelId: "second-chat" }];
+  let rosterState: "pending" | "verified" = "verified";
+  const rosterListeners = new Set<() => void>();
   const session = {
+    live: {
+      subscribe(listener: () => void) {
+        rosterListeners.add(listener);
+        return () => rosterListeners.delete(listener);
+      },
+      snapshot: () => ({ roster: { state: rosterState } }),
+    },
     scope: "wss://ask-inline-agent-picker.test:viewer",
     typing: { subscribe, snapshot: () => typing },
     agentChoices: {
@@ -124,6 +142,21 @@ it("switches between recent chats and agents in the same panel", async () => {
   render(<AgentAsk session={session} navigation={navigation} />);
   await user.click(screen.getByRole("button", { name: "Ask an agent" }));
   expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
+  const firstChat = list.channels.shift();
+  await act(async () => {
+    rosterState = "pending";
+    for (const listener of rosterListeners) listener();
+  });
+  expect(screen.getByRole("status")).toHaveTextContent("Loading recent chats…");
+  expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+  if (firstChat) list.channels.unshift(firstChat);
+  await act(async () => {
+    rosterState = "verified";
+    for (const listener of rosterListeners) listener();
+  });
+  expect(screen.queryByText("Loading recent chats…")).toBeNull();
+  expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
 
   await user.type(
     screen.getByRole("textbox", { name: "Message First agent" }),

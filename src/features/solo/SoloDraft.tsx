@@ -223,6 +223,7 @@ export function SoloDraft({
   /** A composer embedded in a picker that owns its recipient and placement. */
   compact?: {
     promptAccessory?: ReactNode;
+    promptStatus?: ReactNode;
     droppedLink?: MessageComposerProps["droppedLink"];
     draftKey: string;
     recipient: MentionRecipient;
@@ -970,6 +971,7 @@ export function SoloDraft({
         inviteAgents
         queryPresentation={!!compact}
         promptAccessory={compact?.promptAccessory}
+        promptStatus={compact?.promptStatus}
         droppedLink={compact?.droppedLink}
         externalAudiencePicker={!!compact}
         agentFilter={fixedRecipient || draftAgent ? agentFilter : undefined}

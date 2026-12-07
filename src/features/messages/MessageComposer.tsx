@@ -404,6 +404,7 @@ export type MessageComposerProps = {
   agentFilter?: ((pubkey: string) => boolean) | undefined;
   /** The surrounding surface provides its own agent picker. */
   promptAccessory?: ReactNode;
+  promptStatus?: ReactNode;
   droppedLink?: { url: string; onHandled(): void } | undefined;
   queryPresentation?: boolean | undefined;
   externalAudiencePicker?: boolean | undefined;
@@ -721,6 +722,7 @@ function Composer({
   requireMention = false,
   chatPresentation = false,
   promptAccessory,
+  promptStatus,
   droppedLink,
   queryPresentation = false,
   externalAudiencePicker = false,
@@ -1488,8 +1490,8 @@ function Composer({
     // A new editor starts after its saved draft; a retained editor owns its caret.
     if (!hasFocused.current)
       editor.setSelectionRange(editor.value.length, editor.value.length);
-    editor.focus();
-  }, [focusRequest]);
+    editor.focus({ preventScroll: queryPresentation });
+  }, [focusRequest, queryPresentation]);
   const restoreSelection = useRef<{ start: number; end: number } | undefined>(
     undefined,
   );
@@ -4727,8 +4729,11 @@ function Composer({
           <div
             className={styles.composerContent}
             data-prompt-accessory={
-              !!(promptAccessory || (queryPresentation && modelPicker)) ||
-              undefined
+              !!(
+                promptAccessory ||
+                promptStatus ||
+                (queryPresentation && modelPicker)
+              ) || undefined
             }
           >
             {!editing.target && value.forward && (
@@ -4812,6 +4817,11 @@ function Composer({
                   return replaced;
                 }}
               />
+            )}
+            {promptAccessory && (
+              <div className={styles.composerPromptAccessory} data-leading="">
+                {promptAccessory}
+              </div>
             )}
             <ComposerLinkMenu
               active={presented}
@@ -5065,10 +5075,10 @@ function Composer({
                 </span>
               )}
             </ComposerLinkMenu>
-            {(promptAccessory || (queryPresentation && modelPicker)) && (
+            {(promptStatus || (queryPresentation && modelPicker)) && (
               <div className={styles.composerPromptAccessory}>
+                {promptStatus}
                 {queryPresentation && modelPicker}
-                {promptAccessory}
               </div>
             )}
           </div>

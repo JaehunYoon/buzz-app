@@ -2558,6 +2558,10 @@
     );
     corner-shape: squircle;
   }
+  .navigation-item[data-variant="search"][data-drop-target] {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
   .navigation-item[data-variant="option"] {
     padding: var(--space-2);
     transition: none;
@@ -2870,12 +2874,13 @@
     outline-offset: 2px;
   }
 
-  /* The navigation list scrolls, so it clips: its first tab sits flush against
-     the inline start edge and an offset ring loses that side. Draw this ring
-     inside the tab, as the scrollable menu and popover lists already do. */
+  /* The first tab and Ask options can sit flush against a scrollport edge.
+     Draw their focus rings inside the control so the scrollport cannot clip them. */
   html[data-keyboard-navigation]
     .buzz-tabs[data-variant="navigation"]
-    .navigation-item:focus-visible {
+    .navigation-item:focus-visible,
+  html[data-keyboard-navigation]
+    .navigation-item[data-variant="search"][data-ask-option]:focus-visible {
     outline-offset: -2px;
   }
 
