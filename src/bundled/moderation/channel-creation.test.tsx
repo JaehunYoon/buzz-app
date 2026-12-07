@@ -42,6 +42,17 @@ it("offers shared creation while a restricted community's roster is unavailable"
   expect(result.current.allowed).toBe(true);
 });
 
+it("keeps shared creation available when the relay publishes no policy", async () => {
+  readInfo.mockResolvedValue({});
+  const { result } = renderHook(() => ({
+    creation: useSharedChannelCreation("legacy-creation.example", undefined),
+    discovery: useChannelCreation("legacy-creation.example"),
+  }));
+  await waitFor(() => expect(result.current.discovery.policy).toBe("members"));
+  expect(result.current.creation.allowed).toBe(true);
+  expect(result.current.discovery.supportsPolicyEdits).toBe(false);
+});
+
 it("loads a roster only while shared creation depends on the viewer's role", async () => {
   vi.useFakeTimers();
   readInfo

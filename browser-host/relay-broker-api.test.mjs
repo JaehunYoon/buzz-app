@@ -501,6 +501,37 @@ test("saved community presentation survives join-policy failure without changing
   }
 });
 
+test.each([
+  ["legacy", {}],
+  ["grants-only", { supported_extensions: ["buzz-community-maintainers"] }],
+  [
+    "members policy",
+    {
+      channel_creation: "members",
+      supported_extensions: ["buzz-community-maintainers"],
+    },
+  ],
+  [
+    "maintainers policy",
+    {
+      channel_creation: "maintainers",
+      supported_extensions: ["buzz-community-maintainers"],
+    },
+  ],
+])(
+  "saved-community discovery preserves administration signals for a %s relay",
+  async (_name, discovery) => {
+    const h = await harness(() => Response.json(discovery));
+    try {
+      const response = await h.get("icon-info");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(discovery);
+    } finally {
+      await h.close();
+    }
+  },
+);
+
 test("GIF discovery retries unsupported relays and caches confirmed support", async () => {
   let supported = false;
   const descriptor = {

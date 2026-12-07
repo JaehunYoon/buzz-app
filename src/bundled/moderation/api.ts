@@ -62,11 +62,12 @@ export function allowedActions(
   actor: Role | undefined,
   target: Member,
   self: boolean,
+  supportsMaintainerGrants: boolean,
 ): Action[] {
   if (self || target.role === "owner") return [];
   if (actor !== "owner" && actor !== "admin") return [];
   const maintainer: Action[] =
-    target.role === "member"
+    supportsMaintainerGrants && target.role === "member"
       ? [
           target.grants.includes(MAINTAINER)
             ? "remove-maintainer"

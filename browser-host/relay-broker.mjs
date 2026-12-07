@@ -1421,9 +1421,18 @@ export function relayBrokerPlugin({
                     ? info.name
                     : undefined,
                 icon: info?.icon,
-                ...(info?.channel_creation === "maintainers"
-                  ? { channel_creation: "maintainers" }
-                  : {}),
+                channel_creation:
+                  info?.channel_creation === "members" ||
+                  info?.channel_creation === "maintainers"
+                    ? info.channel_creation
+                    : undefined,
+                supported_extensions:
+                  Array.isArray(info?.supported_extensions) &&
+                  info.supported_extensions.includes(
+                    "buzz-community-maintainers",
+                  )
+                    ? ["buzz-community-maintainers"]
+                    : undefined,
               });
             const gifSearchPath = relayKlipySearchPath(info);
             if (gifSearchPath)

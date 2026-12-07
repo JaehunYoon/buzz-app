@@ -12,6 +12,8 @@ export type ChannelCreation = "members" | "maintainers";
 const TTL = 5 * 60_000;
 type Snapshot = Readonly<{
   value?: ChannelCreation;
+  supportsPolicyEdits?: boolean;
+  supportsMaintainerGrants?: boolean;
   error?: string;
   nextReadAt: number;
 }>;
@@ -54,6 +56,12 @@ function loadChannelCreation(
       (info) => {
         entry.snapshot = {
           value: channelCreationFromInfo(info),
+          supportsPolicyEdits:
+            info.channel_creation === "members" ||
+            info.channel_creation === "maintainers",
+          supportsMaintainerGrants:
+            Array.isArray(info.supported_extensions) &&
+            info.supported_extensions.includes("buzz-community-maintainers"),
           nextReadAt: performance.now() + TTL,
         };
         return true;
@@ -114,6 +122,8 @@ export function useChannelCreation(community: string | undefined) {
   }, [community, snapshot]);
   return {
     policy: snapshot?.value,
+    supportsPolicyEdits: snapshot?.supportsPolicyEdits === true,
+    supportsMaintainerGrants: snapshot?.supportsMaintainerGrants === true,
     readError: snapshot?.error,
     retry: () => community && loadChannelCreation(community, true),
   };

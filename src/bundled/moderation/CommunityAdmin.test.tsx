@@ -86,28 +86,27 @@ it("offers only actions the relay permission matrix allows", () => {
     role,
     grants,
   });
-  expect(allowedActions("owner", m("member"), false)).toEqual([
+  expect(allowedActions("owner", m("member"), false, true)).toEqual([
     "promote",
     "appoint-maintainer",
     "remove",
   ]);
-  expect(allowedActions("owner", m("admin"), false)).toEqual([
+  expect(allowedActions("owner", m("admin"), false, true)).toEqual([
     "demote",
     "remove",
   ]);
-  expect(allowedActions("owner", m("owner"), false)).toEqual([]);
-  expect(allowedActions("owner", m("admin"), true)).toEqual([]);
-  expect(allowedActions("admin", m("member"), false)).toEqual([
+  expect(allowedActions("owner", m("owner"), false, true)).toEqual([]);
+  expect(allowedActions("owner", m("admin"), true, true)).toEqual([]);
+  expect(allowedActions("admin", m("member"), false, true)).toEqual([
     "appoint-maintainer",
     "remove",
   ]);
-  expect(allowedActions("admin", m("member", ["maintainer"]), false)).toEqual([
-    "remove-maintainer",
-    "remove",
-  ]);
-  expect(allowedActions("admin", m("admin"), false)).toEqual([]);
-  expect(allowedActions("member", m("member"), false)).toEqual([]);
-  expect(allowedActions(undefined, m("member"), false)).toEqual([]);
+  expect(
+    allowedActions("admin", m("member", ["maintainer"]), false, true),
+  ).toEqual(["remove-maintainer", "remove"]);
+  expect(allowedActions("admin", m("admin"), false, true)).toEqual([]);
+  expect(allowedActions("member", m("member"), false, true)).toEqual([]);
+  expect(allowedActions(undefined, m("member"), false, true)).toEqual([]);
 });
 
 function relay(
@@ -115,6 +114,7 @@ function relay(
   events = [snapshot(roster)],
   profiles = new Map<string, { name: string; picture?: string }>(),
   people: { pubkey: string; name: string }[] = [],
+  community = "https://primary.example",
 ) {
   const read = vi.fn(async () => events);
   const live = new Set<
@@ -145,7 +145,7 @@ function relay(
   const value = {
     status: "ready",
     generation: 1,
-    scope: `https://primary.example:${viewer}`,
+    scope: `${community}:${viewer}`,
     viewer,
     session,
   };
@@ -302,6 +302,39 @@ it("confirms member removal and shows the relay's refusal", async () => {
   });
 });
 
+it.each([
+  ["legacy", [], false],
+  ["grants-only", ["buzz-community-maintainers"], true],
+] as const)(
+  "only offers supported writes on a %s relay",
+  async (name, extensions, grants) => {
+    const user = userEvent.setup();
+    const calls = broker({
+      "icon-info": () => Response.json({ supported_extensions: extensions }),
+    });
+    const { relay: data } = relay(
+      admin,
+      undefined,
+      undefined,
+      undefined,
+      `https://${name}.example`,
+    );
+    render(<CommunityAdmin relay={data} active={() => true} />);
+    const choice = await screen.findByRole("button", {
+      name: "Choose who can create channels",
+    });
+    await waitFor(() => expect(choice).toHaveTextContent("Everyone"));
+    await user.click(screen.getByRole("button", { name: /^Actions for / }));
+    expect(
+      (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
+    ).toEqual(grants ? ["Make maintainer", "Remove"] : ["Remove"]);
+    expect(choice).toBeDisabled();
+    expect(
+      calls.some(({ route }) => route === "settings" || route === "member"),
+    ).toBe(false);
+  },
+);
+
 it("lets an admin appoint a maintainer and limit channel creation", async () => {
   const user = userEvent.setup();
   let creation = "members";
@@ -311,14 +344,28 @@ it("lets an admin appoint a maintainer and limit channel creation", async () => 
       creation = (body as { channel_creation: string }).channel_creation;
       return Response.json({ accepted: true });
     },
-    "icon-info": () => Response.json({ channel_creation: creation }),
+    "icon-info": () =>
+      Response.json({
+        channel_creation: creation,
+        supported_extensions: ["buzz-community-maintainers"],
+      }),
   });
-  const { relay: data, read } = relay(admin);
+  const { relay: data, read } = relay(
+    admin,
+    undefined,
+    undefined,
+    undefined,
+    "https://current.example",
+  );
   render(<CommunityAdmin relay={data} active={() => true} />);
   // Admins act on ordinary members only.
   const [actions] = await screen.findAllByRole("button", {
     name: /^Actions for /,
   });
+  const choice = screen.getByRole("button", {
+    name: "Choose who can create channels",
+  });
+  await waitFor(() => expect(choice).toBeEnabled());
   await user.click(actions as HTMLElement);
   await user.click(
     await screen.findByRole("menuitem", { name: "Make maintainer" }),
@@ -339,9 +386,6 @@ it("lets an admin appoint a maintainer and limit channel creation", async () => 
   });
   expect(await screen.findByText(/Member · Maintainer/)).toBeVisible();
 
-  const choice = screen.getByRole("button", {
-    name: "Choose who can create channels",
-  });
   await waitFor(() => expect(choice).toHaveTextContent("Everyone"));
   await user.click(choice);
   await user.click(

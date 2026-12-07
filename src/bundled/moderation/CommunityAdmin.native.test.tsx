@@ -75,6 +75,8 @@ function host(viewer: Key, answer: (event: RelayEvent) => Answer | undefined) {
       method: string;
       body: string;
     };
+    if (path === "/" && method === "GET")
+      return { status: 200, headers: {}, body: "{}" };
     expect({ community, path, method }).toEqual({
       community: "https://primary.example",
       path: "/events",
@@ -317,7 +319,7 @@ it("offers a native admin only member removal and surfaces the relay's refusal",
   await user.click(actions(member) as HTMLElement);
   expect(
     (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
-  ).toEqual(["Make maintainer", "Remove"]);
+  ).toEqual(["Remove"]);
   await user.click(screen.getByRole("menuitem", { name: "Remove" }));
   await user.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {

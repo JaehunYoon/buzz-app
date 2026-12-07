@@ -205,6 +205,9 @@ function Members({
   }, [members, session, profileGeneration]);
   const refresh = membership.refresh;
   const role = membershipState.role;
+  const discovery = useChannelCreation(
+    role === "owner" || role === "admin" ? community : undefined,
+  );
   const stale = !!readError;
   // No new command may start from a roster that is stale or being re-read.
   const locked = stale || refreshing;
@@ -305,9 +308,12 @@ function Members({
     !!pending &&
     !!target &&
     !locked &&
-    allowedActions(role, target, target.pubkey === viewer).includes(
-      pending.action,
-    );
+    allowedActions(
+      role,
+      target,
+      target.pubkey === viewer,
+      discovery.supportsMaintainerGrants,
+    ).includes(pending.action);
   const verb = {
     promote: "Make admin",
     demote: "Make member",
@@ -355,6 +361,7 @@ function Members({
         <ChannelCreationSetting
           community={community}
           disabled={locked || busy}
+          discovery={discovery}
         />
         <div className={styles.searchControls}>
           <div className="min-w-0 flex-1">
@@ -376,7 +383,12 @@ function Members({
               // A stale list must not offer another destructive command.
               const actions = stale
                 ? []
-                : allowedActions(role, member, member.pubkey === viewer);
+                : allowedActions(
+                    role,
+                    member,
+                    member.pubkey === viewer,
+                    discovery.supportsMaintainerGrants,
+                  );
               const label = name(member.pubkey);
               const picture = profiles.get(member.pubkey)?.picture;
               return (
@@ -508,15 +520,17 @@ const CREATION: readonly { value: ChannelCreation; label: string }[] = [
 function ChannelCreationSetting({
   community,
   disabled,
+  discovery,
 }: {
   community: string;
   disabled: boolean;
+  discovery: ReturnType<typeof useChannelCreation>;
 }) {
-  const { policy, readError, retry } = useChannelCreation(community);
+  const { policy, supportsPolicyEdits, readError, retry } = discovery;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const choose = async (next: string) => {
-    if (next === policy || saving) return;
+    if (disabled || !supportsPolicyEdits || next === policy || saving) return;
     setSaving(true);
     setError("");
     try {
@@ -536,7 +550,7 @@ function ChannelCreationSetting({
           value={policy ?? ""}
           options={CREATION}
           onChange={(next) => void choose(next)}
-          disabled={disabled || saving || policy === undefined}
+          disabled={disabled || saving || !supportsPolicyEdits}
         />
       </div>
       <p className="m-0 text-caption text-subtle">
