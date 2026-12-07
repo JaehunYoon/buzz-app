@@ -6548,6 +6548,27 @@ describe("with both release switches off", () => {
     await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
   });
 
+  it("publishes nothing and keeps the row queued with an error when its chat's pause record can't be read", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    // A record this build can't decode is not "no pause".
+    localStorage.setItem(
+      `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`,
+      "{not a pause record",
+    );
+    h.finish();
+    await vi.waitFor(() =>
+      expect(h.queue.snapshot()[0]?.error).toBe(
+        "The queue pause is unavailable. Try again.",
+      ),
+    );
+    await releasesSettled(scope);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(followUpStorage(scope).has(id)).toBe(true);
+  });
+
   it("sends a later row once, after Send now's row, when another window resumes a newer build's Solo pause", async () => {
     const storage = followUpStorage(scope);
     storage.save({ ...message, id: "row1", text: "First", createdAt: 1 });
