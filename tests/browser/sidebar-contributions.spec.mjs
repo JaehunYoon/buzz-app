@@ -1013,6 +1013,91 @@ appTest.describe("Solo header accessories", () => {
       },
     );
 
+    appTest(
+      "shows the Lead chip after the title, clear of the row's actions",
+      async ({ page, app }, testInfo) => {
+        await admitNewTask(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-lead`,
+        );
+        await openPage(page, "Messages");
+        const group = page.locator('[data-team-row-channel-group="alpha"]');
+        const chip = group.getByRole("button", {
+          name: "Open Lead: alpha Lead",
+        });
+        const channel = group.getByRole("button", { name: title, exact: true });
+        const newTask = group.getByRole("button", {
+          name: `New task in ${title}`,
+        });
+        // The name truncates before the chip, and the chip stays on its line.
+        const layout = () =>
+          group.evaluate((element) => {
+            const space = element.querySelector("[data-team-row-lead-space]");
+            const name = space?.parentElement?.firstElementChild;
+            const chip = element.querySelector("[data-team-row-lead]");
+            const row = element.querySelector("[data-channel-id]");
+            const box = (node) => node?.getBoundingClientRect().toJSON();
+            return {
+              name: box(name),
+              chip: box(chip),
+              row: box(row),
+              truncated: name ? name.scrollWidth > name.clientWidth : false,
+            };
+          });
+        const shot = (name) =>
+          group.screenshot({
+            path: testInfo.outputPath(
+              `team-row-lead-${name}-${testInfo.project.name}.png`,
+            ),
+          });
+        // Another channel is open: the row rests unselected.
+        await page.getByRole("button", { name: "Gamma", exact: true }).click();
+        for (const mode of ["light", "dark"]) {
+          await page.evaluate(
+            (mode) =>
+              document.documentElement.setAttribute("data-color-mode", mode),
+            mode,
+          );
+          await page.mouse.move(0, 0);
+          await expect(chip.getByText("Lead", { exact: true })).toBeVisible();
+          const rest = await layout();
+          expect(rest.truncated).toBe(true);
+          expect(rest.chip.left).toBeGreaterThanOrEqual(rest.name.right);
+          expect(rest.chip.right).toBeLessThanOrEqual(rest.row.right);
+          expect(
+            Math.abs(
+              rest.chip.top +
+                rest.chip.height / 2 -
+                (rest.row.top + rest.row.height / 2),
+            ),
+          ).toBeLessThan(2);
+          await shot(`rest-${mode}`);
+          // The revealed row actions keep their own place beside the chip.
+          await channel.hover({ position: { x: 60, y: 8 } });
+          await expect(newTask).toHaveCSS("opacity", "1");
+          const hovered = await layout();
+          expect(hovered.chip.left).toBeGreaterThanOrEqual(hovered.name.right);
+          expect(hovered.chip.right).toBeLessThanOrEqual(
+            (await newTask.boundingBox()).x,
+          );
+          await shot(`row-hover-${mode}`);
+        }
+        await chip.click();
+        await expect(chip).toHaveAttribute("aria-current", "page");
+        await page.mouse.move(0, 0);
+        await shot("lead-open-dark");
+
+        // A narrow row keeps the avatar and drops the chip's text.
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = "20px";
+        });
+        await expect(chip.getByText("Lead", { exact: true })).toBeHidden();
+        const narrow = await layout();
+        expect(narrow.chip.left).toBeGreaterThanOrEqual(narrow.name.right);
+        expect(narrow.chip.width).toBeLessThan(narrow.chip.height * 1.5);
+      },
+    );
+
     appTest("use the selected row's ink on its fill", async ({ page, app }) => {
       await admitNewTask(page);
       await page.goto(

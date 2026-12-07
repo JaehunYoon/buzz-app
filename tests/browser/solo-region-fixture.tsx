@@ -1,6 +1,7 @@
 import type { BundledPlugin } from "../../src/plugins/manager";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { StarFilledIcon } from "../../src/shared/design-system/icons";
+import { Avatar } from "../../src/shared/design-system/ui/Avatar";
 import { IconButton } from "../../src/shared/design-system/ui/IconButton";
 import type {
   SoloRegionBinding,
@@ -98,6 +99,9 @@ export const soloRegionFixture: BundledPlugin = {
       const teamRowChannelGroup = new URL(location.href).searchParams.has(
         "team-row-channel-group",
       );
+      const teamRowLead = new URL(location.href).searchParams.has(
+        "team-row-lead",
+      );
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
@@ -194,6 +198,7 @@ export const soloRegionFixture: BundledPlugin = {
       }: Pick<SoloRegionProps, "ui"> & { id: string }) {
         const [expanded, setExpanded] = useState(false);
         const [selected, select] = useState(false);
+        const [leadOpen, openLead] = useState(false);
         const [creatingTask, setCreatingTask] = useState(false);
         const summary = useHeaderSummary("Alpha");
         if (!ui.ChannelGroup) return null;
@@ -202,7 +207,30 @@ export const soloRegionFixture: BundledPlugin = {
             channelId={id}
             {...(teamRowChannelGroup ? { placement: "team-row" as const } : {})}
             selected={selected}
-            onSelect={() => select(true)}
+            onSelect={() => {
+              select(true);
+              openLead(false);
+            }}
+            rowLead={
+              teamRowLead && id === "alpha"
+                ? {
+                    icon: (
+                      <Avatar
+                        alt=""
+                        fallback="Lead agent"
+                        size="fill"
+                        shape="squircle"
+                      />
+                    ),
+                    label: `Open Lead: ${id} Lead`,
+                    selected: leadOpen,
+                    onActivate: () => {
+                      select(false);
+                      openLead(true);
+                    },
+                  }
+                : undefined
+            }
             expanded={expanded}
             controls={`fixture-group-${id}`}
             disclosureLabel={`Toggle ${id} tasks`}

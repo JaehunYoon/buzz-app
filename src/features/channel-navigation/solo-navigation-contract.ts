@@ -100,6 +100,8 @@ export type SoloRegionHandle = Readonly<{
   draftContext: true;
   /** `ui.ChannelGroup` accepts `placement: "team-row"`. */
   teamRowChannelGroups: true;
+  /** `ui.ChannelGroup` renders `rowLead` in Team-row placement. */
+  teamRowLeadChips: true;
   /** The same device state as component props, available before mount. */
   state(binding: SoloRegionBinding): SoloRegionProps["state"];
   /** Open New chat for this region. Its first send creates the chat with this
@@ -151,6 +153,18 @@ export type SoloHeaderLeading = Readonly<{
   /** Render the intact controls in a non-interactive anchor, for example for a hover card. */
   wrapControls?(controls: ReactNode): ReactNode;
 }>;
+/** The channel Lead's chip on a Team sidebar row, right after the channel name. */
+export type SoloRowLead = Readonly<{
+  /** Non-interactive artwork: the Lead agent's avatar. */
+  icon: ReactNode;
+  /** Accessible name and tooltip, e.g. "Open Lead: <task title>". The visible text is "Lead". */
+  label: string;
+  /** The Lead task is the open destination: the chip takes the selected fill. */
+  selected?: boolean;
+  onActivate(): void;
+  /** Render the intact chip in a non-interactive anchor, e.g. for the agent hover card. */
+  wrapControls?(controls: ReactNode): ReactNode;
+}>;
 export type SoloHeaderMenuAction = Pick<
   SoloRegionAction,
   "id" | "label" | "onSelect"
@@ -166,6 +180,8 @@ export type SoloChannelGroupProps = Readonly<{
   /** Offered only while the host permits starting a chat from this channel. */
   onNewTask?(): void;
   headerLeading?: SoloHeaderLeading | undefined;
+  /** Team-row placement only: a Lead chip after the channel name. Other placements ignore it. */
+  rowLead?: SoloRowLead | undefined;
   /** Entries in the Solo channel overflow, after View channel details.
    * The host ignores these in Team-row placement. */
   headerMenuActions?:

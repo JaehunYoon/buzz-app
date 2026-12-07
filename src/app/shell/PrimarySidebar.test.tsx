@@ -1040,6 +1040,127 @@ it("shows a region channel group with its Team row", async () => {
   }
 });
 
+it("shows a channel group's Lead as a chip after its Team row's name", async () => {
+  const h = createSoloRegionFixture(viewer);
+  h.roster(
+    [
+      ...h.session.channels.list().channels,
+      {
+        id: "source",
+        name: "Source",
+        channelType: "stream",
+        members: [viewer],
+      },
+    ],
+    "ready",
+  );
+  const openLead = vi.fn();
+  let setLead: ((lead: "none" | "rest" | "open") => void) | undefined;
+  let setPlacement: ((inline: boolean) => void) | undefined;
+  function Body({ ui }: SoloRegionProps) {
+    const [lead, changeLead] = useState<"none" | "rest" | "open">("rest");
+    const [inline, setInline] = useState(true);
+    setLead = changeLead;
+    setPlacement = setInline;
+    const Group = ui.ChannelGroup;
+    if (!Group) return null;
+    return (
+      <Group
+        channelId="source"
+        onSelect={() => {}}
+        expanded={false}
+        controls="source-tasks"
+        disclosureLabel="Toggle Source tasks"
+        onToggle={() => {}}
+        rowLead={
+          lead === "none"
+            ? undefined
+            : {
+                icon: <span data-testid="lead-avatar" />,
+                label: "Open Lead: Source Lead",
+                selected: lead === "open",
+                onActivate: openLead,
+              }
+        }
+        {...(inline ? { placement: "team-row" as const } : {})}
+      >
+        Source tasks
+      </Group>
+    );
+  }
+  const source = await h.register({ title: "Nexus", component: Body });
+  expect(source.handle.teamRowLeadChips).toBe(true);
+  const view = render(
+    <ToastProvider>
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={h.navigator}
+        target={conversationTarget(h.scope, "chat")}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  const chip = () =>
+    screen.queryByRole("button", { name: "Open Lead: Source Lead" });
+  const row = () =>
+    view.container.querySelector<HTMLElement>(
+      'button[data-channel-id="source"]',
+    );
+  try {
+    await waitFor(() => expect(chip()).toBeInTheDocument(), {
+      timeout: SIDEBAR_REVEAL_BUDGET_MS * 2,
+    });
+    // A collapsed group keeps its chip: a sibling of the row's own button.
+    expect(chip()).toHaveTextContent("Lead");
+    expect(chip()).toContainElement(screen.getByTestId("lead-avatar"));
+    expect(row()?.contains(chip())).toBe(false);
+    expect(row()?.closest("[data-channel-sidebar-row]")).toContainElement(
+      chip(),
+    );
+    expect(chip()).not.toHaveAttribute("aria-current");
+    row()?.focus();
+    await user.tab();
+    expect(chip()).toHaveFocus();
+    await user.click(chip() as HTMLElement);
+    expect(openLead).toHaveBeenCalledOnce();
+    await act(() => setLead?.("open"));
+    expect(chip()).toHaveAttribute("aria-current", "page");
+
+    // The row's Actions menu opens the Lead too.
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Source" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Open Lead" }),
+    );
+    expect(openLead).toHaveBeenCalledTimes(2);
+
+    // Without a Lead the row draws neither, and keeps the channel's own name.
+    await act(() => setLead?.("none"));
+    expect(chip()).toBeNull();
+    expect(row()).toHaveAccessibleName("Source");
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Source" }),
+    );
+    await screen.findByRole("menu");
+    expect(
+      screen.queryByRole("menuitem", { name: "Open Lead" }),
+    ).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // Region placement ignores the Lead chip.
+    await act(() => setLead?.("rest"));
+    expect(chip()).toBeInTheDocument();
+    await act(() => setPlacement?.(false));
+    expect(chip()).toBeNull();
+  } finally {
+    view.unmount();
+    await h.dispose();
+  }
+});
+
 it("collapses contributed Solo rows while leaving the single ordinary chat in Solo", async () => {
   const h = createSoloRegionFixture(viewer);
   h.roster(

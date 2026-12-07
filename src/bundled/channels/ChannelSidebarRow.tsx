@@ -1,5 +1,6 @@
 import { FadingLabel } from "./FadingLabel";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
+import { TeamRowLeadContext } from "../../features/channel-navigation/RegionChannelGroup";
 import {
   captureSidebarDeparture,
   recoverSidebarFocus,
@@ -13,6 +14,7 @@ import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { BellSlashIcon, XIcon } from "../../shared/design-system/icons/index";
 import { useIsPresent } from "motion/react";
 import {
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -83,6 +85,9 @@ export function ChannelSidebarRow({
 }) {
   const selectRef = useRef<HTMLButtonElement>(null);
   const present = useIsPresent();
+  // A Team row's Lead chip: a tile has no name to follow.
+  const teamRowLead = useContext(TeamRowLeadContext);
+  const lead = tile ? undefined : teamRowLead;
   useLayoutEffect(() => {
     const button = selectRef.current;
     if (!button || !present) return;
@@ -156,7 +161,7 @@ export function ChannelSidebarRow({
       label={
         <span
           className={styles.nameContent}
-          data-name-accessory={muted || nameAccessory ? "" : undefined}
+          data-name-accessory={muted || nameAccessory || lead ? "" : undefined}
         >
           <FadingLabel className={styles.label}>
             {title ?? channel.name}
@@ -167,6 +172,7 @@ export function ChannelSidebarRow({
             </span>
           )}
           {nameAccessory}
+          {lead?.space}
         </span>
       }
       icon={
@@ -240,6 +246,7 @@ export function ChannelSidebarRow({
         )}
       </div>
 
+      {lead?.slot}
       {sharedAction}
 
       {menuAction}

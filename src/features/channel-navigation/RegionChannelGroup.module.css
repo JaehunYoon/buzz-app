@@ -176,3 +176,92 @@
     visibility: hidden;
   }
 }
+
+/* The Lead chip follows the channel name. The name's space and the chip share
+   this geometry, so the name truncates before the chip. */
+.leadSpace,
+.leadSlot [data-team-row-lead] {
+  padding-inline: var(--space-1) var(--space-2);
+}
+
+.leadSpace {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-row-gap);
+  visibility: hidden;
+}
+
+.leadIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+  overflow: hidden;
+  border-radius: var(--radius-capsule);
+}
+
+.leadIcon > * {
+  max-inline-size: 100%;
+  max-block-size: 100%;
+}
+
+/* The chip sits over its space, beside the row's button, not inside it. */
+[data-channel-sidebar-row] > .leadSlot {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  translate: 0 -50%;
+}
+
+/* A translucent pill in the row's ink reads on its rest, hover and selected
+   fills alike. */
+.leadSlot [data-team-row-lead] {
+  --lead-ink: var(--text-standard);
+  --interaction-fill: color-mix(in srgb, var(--lead-ink) 8%, transparent);
+  --interaction-hover: color-mix(in srgb, var(--lead-ink) 14%, transparent);
+  --interaction-pressed: color-mix(in srgb, var(--lead-ink) 20%, transparent);
+
+  /* The Lead task is open: the chip takes the selected fill. */
+  &[aria-current] {
+    --text-standard: var(--text-sidebar-selected);
+    --interaction-fill: var(--surface-sidebar-selected);
+    --interaction-hover: var(--affordance-accent-prominent-hover);
+    --interaction-pressed: var(--affordance-accent-prominent-pressed);
+  }
+}
+
+/* On the selected row's fill the chip stays a pill in the fill's ink. */
+[data-channel-sidebar-row][data-selected] > .leadSlot [data-team-row-lead] {
+  --lead-ink: var(--text-sidebar-selected);
+  --text-standard: var(--text-sidebar-selected);
+  --interaction-fill: color-mix(in srgb, var(--lead-ink) 16%, transparent);
+  --interaction-hover: color-mix(in srgb, var(--lead-ink) 24%, transparent);
+  --interaction-pressed: color-mix(in srgb, var(--lead-ink) 32%, transparent);
+}
+
+/* A narrow row keeps the avatar; the name still names the Lead. */
+@container solo-channel-group (max-width: 12rem) {
+  .leadText {
+    display: none;
+  }
+
+  .leadSpace,
+  .leadSlot [data-team-row-lead] {
+    padding-inline: var(--space-1);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* The row's revealed actions cover its trailing edge: keep the chip clear. */
+  .teamRow:has(
+    > :first-child:hover,
+    > :first-child[data-action-menu-open],
+    > .teamRowSlot > :not(.teamRowBody):hover,
+    :focus-visible
+  ) .leadSpace {
+    margin-inline-end: calc(var(--sidebar-row-action-size) + var(--space-1));
+  }
+}
