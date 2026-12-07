@@ -72,6 +72,26 @@ async function settledFrames(page, count = 2) {
   );
 }
 
+async function settledScrollTop(list, idleFor = 200) {
+  let previous;
+  let unchangedSince;
+  await expect
+    .poll(
+      async () => {
+        const current = await list.evaluate((element) => element.scrollTop);
+        const now = performance.now();
+        if (current !== previous) {
+          previous = current;
+          unchangedSince = now;
+        }
+        return now - unchangedSince;
+      },
+      { intervals: [50] },
+    )
+    .toBeGreaterThanOrEqual(idleFor);
+  return previous;
+}
+
 async function memberGeometry(dialog) {
   return dialog.evaluate((element) => {
     const list = element.querySelector('[aria-label="Member list"]');
@@ -119,7 +139,7 @@ async function memberGeometry(dialog) {
 test.describe("member scrolling", () => {
   test("member tabs stay in view while the list scrolls and a pointer tab change starts at the top", async ({
     page,
-  }, info) => {
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(
       `${url}?administration&editable-access&people-scale&short-panel`,
@@ -145,7 +165,7 @@ test.describe("member scrolling", () => {
         ),
       )
       .toBe(true);
-    await settledFrames(page, 12);
+    await settledScrollTop(list);
     const scrolled = await memberGeometry(dialog);
     const agents = dialog.getByRole("tab", { name: "Agents · 1", exact: true });
     const bounds = await agents.boundingBox();
@@ -166,12 +186,6 @@ test.describe("member scrolling", () => {
         point,
       );
     }
-    const measurements = { before, scrolled, point, hit, after, hitAfter };
-    console.log(`N1 ${JSON.stringify(measurements)}`);
-    await info.attach("N1", {
-      body: JSON.stringify(measurements, null, 2),
-      contentType: "application/json",
-    });
     expect(scrolled.tabs).toEqual(before.tabs);
     expect(hit).toBe(true);
     expect(after.tabs).toEqual(before.tabs);
@@ -183,7 +197,7 @@ test.describe("member scrolling", () => {
     test.use({ deviceScaleFactor: 1.5 });
     test("small wheel inputs move a scrollable member tab without script writes", async ({
       page,
-    }, info) => {
+    }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(
         `${url}?administration&editable-access&people-scale&short-panel`,
@@ -229,27 +243,17 @@ test.describe("member scrolling", () => {
       const before = await memberGeometry(dialog);
       expect(before.scrollHeight).toBeGreaterThan(before.clientHeight);
       await list.hover();
-      const offsets = [];
+      let offset = before.scrollTop;
       for (let i = 0; i < 5; i++) {
         await page.mouse.wheel(0, 1);
-        await settledFrames(page, 12);
-        offsets.push(await list.evaluate((e) => e.scrollTop));
+        await expect
+          .poll(() => list.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(offset);
+        offset = await settledScrollTop(list);
       }
-      await settledFrames(page, 60);
+      await settledScrollTop(list, 1000);
       const after = await memberGeometry(dialog);
       const writes = await page.evaluate(() => window.memberScrollWrites);
-      const measurements = {
-        dpr: await page.evaluate(() => devicePixelRatio),
-        before,
-        offsets,
-        after,
-        writes,
-      };
-      console.log(`N2 ${JSON.stringify(measurements)}`);
-      await info.attach("N2", {
-        body: JSON.stringify(measurements, null, 2),
-        contentType: "application/json",
-      });
       expect(after.scrollTop).toBeGreaterThan(before.scrollTop);
       expect(writes).toEqual([]);
     });
@@ -257,8 +261,7 @@ test.describe("member scrolling", () => {
 
   test("paging a member tab leaves the tabs and outer layout still and reveals the first row", async ({
     page,
-  }, info) => {
-    const measurements = [];
+  }) => {
     for (const enlarged of [false, true]) {
       await page.setViewportSize(
         enlarged ? { width: 600, height: 460 } : { width: 1440, height: 900 },
@@ -311,30 +314,24 @@ test.describe("member scrolling", () => {
       ).toBeVisible();
       await settledFrames(page);
       const repeated = await memberGeometry(dialog);
-      measurements.push({ enlarged, before, after, repeated });
-      expect.soft(repeated.tabs).toEqual(before.tabs);
-      expect.soft(repeated.outer).toBe(before.outer);
+      expect(repeated.tabs).toEqual(before.tabs);
+      expect(repeated.outer).toBe(before.outer);
       for (const state of [after, repeated]) {
-        expect.soft(state.first.top).toBeGreaterThanOrEqual(state.clip.top);
-        expect.soft(state.first.bottom).toBeLessThanOrEqual(state.clip.bottom);
+        expect(state.first.top).toBeGreaterThanOrEqual(state.clip.top);
+        expect(state.first.bottom).toBeLessThanOrEqual(state.clip.bottom);
         // A short page stops at the natural end instead of adding empty space.
         const aligned = Math.abs(state.panel.top - state.list.top) <= 1;
         const atEnd =
           Math.abs(state.scrollHeight - state.clientHeight - state.scrollTop) <=
           1;
-        expect.soft(aligned || atEnd).toBe(true);
+        expect(aligned || atEnd).toBe(true);
       }
     }
-    console.log(`N3 ${JSON.stringify(measurements)}`);
-    await info.attach("N3", {
-      body: JSON.stringify(measurements, null, 2),
-      contentType: "application/json",
-    });
   });
 
   test("a single matching member keeps nonmember search results in view", async ({
     page,
-  }, info) => {
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(
       `${url}?administration&editable-access&short-panel&member-search`,
@@ -379,12 +376,6 @@ test.describe("member scrolling", () => {
           Math.max(heading.y, geometry.clip.top),
       ),
     };
-    const measurements = { geometry, heading, clipping };
-    console.log(`N4 ${JSON.stringify(measurements)}`);
-    await info.attach("N4", {
-      body: JSON.stringify(measurements, null, 2),
-      contentType: "application/json",
-    });
     expect(geometry.scrollTop).toBe(0);
     expect(clipping.top).toBe(0);
     expect(clipping.bottom).toBe(0);
