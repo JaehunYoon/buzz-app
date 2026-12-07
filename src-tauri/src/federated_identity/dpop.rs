@@ -215,30 +215,50 @@ impl DeviceKey {
     pub(super) fn retire(&self) -> Result<(), &'static str> {
         #[cfg(target_os = "macos")]
         {
-            use security_framework::item::{ItemClass, ItemSearchOptions};
-            let mut query = ItemSearchOptions::new();
-            query
-                .class(ItemClass::key())
-                .label(&self.handle)
-                .limit(security_framework::item::Limit::All);
-            if self.mode == DpopMode::SecureEnclave {
-                query.ignore_legacy_keychains();
-            }
-            match query.delete() {
-                Ok(()) => {}
-                Err(error) if error.code() == -25300 => {}
-                Err(_) => return Err("device-key-cleanup-required"),
-            }
-            Ok(())
+            delete_key(&self.handle, self.mode)
         }
         #[cfg(not(target_os = "macos"))]
         Err("device-key-unsupported")
     }
 }
+/// Deletes the Keychain item, which blocks; never call it on an async worker.
+#[cfg(target_os = "macos")]
+fn delete_key(handle: &str, mode: DpopMode) -> Result<(), &'static str> {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+    let mut query = ItemSearchOptions::new();
+    query
+        .class(ItemClass::key())
+        .label(handle)
+        .limit(security_framework::item::Limit::All);
+    if mode == DpopMode::SecureEnclave {
+        query.ignore_legacy_keychains();
+    }
+    match query.delete() {
+        Ok(()) => Ok(()),
+        Err(error) if error.code() == -25300 => Ok(()),
+        Err(_) => Err("device-key-cleanup-required"),
+    }
+}
 impl Drop for DeviceKey {
+    /// Best effort for a key no stored record adopted. On an async runtime the
+    /// deletion goes to the blocking pool, so a drop never stalls a worker.
     fn drop(&mut self) {
-        if !self.retained.load(Ordering::Acquire) {
-            let _ = self.retire();
+        if self.retained.load(Ordering::Acquire) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (handle, mode) = (std::mem::take(&mut self.handle), self.mode);
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    drop(runtime.spawn_blocking(move || {
+                        let _ = delete_key(&handle, mode);
+                    }));
+                }
+                Err(_) => {
+                    let _ = delete_key(&handle, mode);
+                }
+            }
         }
     }
 }

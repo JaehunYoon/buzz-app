@@ -2302,6 +2302,55 @@ async fn switching_key_modes_keeps_one_slot_and_sign_out_prevents_rollback_resto
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn a_bound_exchange_that_fails_to_verify_is_signed_out_before_its_key_is_released() {
+    let expires = "2099-01-01T00:00:00Z";
+    let (base, seen) = adapter_with_status(vec![
+        (
+            200,
+            serde_json::json!({"token_type":"DPoP","session_token":"orphan-token","expires_at":expires}),
+        ),
+        (401, serde_json::json!({"error":"invalid_dpop_proof"})),
+        (200, serde_json::json!({})),
+    ])
+    .await;
+    let memory = Arc::new(Memory::default());
+    let owner = bound_host(memory.clone(), base);
+    let key = Arc::new(dpop::DeviceKey::create(config::DpopMode::Software).unwrap());
+    let handle = key.handle().to_owned();
+    let revision = owner.snapshot().revision;
+    let failure = owner
+        .finish_bound_login(
+            "code",
+            "secret",
+            &revision,
+            &CancellationToken::new(),
+            Some(key),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "invalid-dpop-proof");
+    assert!(memory.raw.lock().unwrap().is_none());
+    let requests = tokio::time::timeout(std::time::Duration::from_secs(10), seen)
+        .await
+        .expect("the orphaned session is signed out")
+        .unwrap();
+    assert!(requests[2].target.contains("/v1/auth/logout"));
+    assert!(requests[2]
+        .headers
+        .iter()
+        .any(|(name, value)| name == "authorization" && value == "DPoP orphan-token"));
+    // The key goes only after the logout request, and off the async workers.
+    for _ in 0..100 {
+        if dpop::DeviceKey::load(&handle, config::DpopMode::Software).is_err() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the unsaved key was not deleted");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn restore_asks_for_sign_in_when_the_issuer_keeps_refusing_the_bound_proof() {
     let expires = "2099-01-01T00:00:00Z";
     let bad_proof = (401, serde_json::json!({"error":"invalid_dpop_proof"}));

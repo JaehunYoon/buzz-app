@@ -175,6 +175,18 @@ impl SessionAuthorization {
             None => Ok(request.bearer_auth(self.token.as_str())),
         }
     }
+    /// The signed request that ends this session. Signing and building the
+    /// client can touch the Keychain, so callers run this off the async workers.
+    fn logout_request(&self) -> Option<reqwest::RequestBuilder> {
+        let target = url::Url::parse(&format!(
+            "{}{}v1/auth/logout",
+            self.config.identity_origin, self.config.api_base_path
+        ))
+        .ok()?;
+        let client = protocol::client().ok()?;
+        self.authorize(client.post(target.clone()), "POST", &target)
+            .ok()
+    }
     fn check_target(&self, target: &url::Url) -> Result<(), &'static str> {
         let origin =
             url::Url::parse(&self.config.identity_origin).map_err(|_| "invalid-dpop-target")?;
@@ -219,27 +231,40 @@ fn sensitive_header(value: &str) -> Result<reqwest::header::HeaderValue, &'stati
 struct TemporarySession(SessionAuthorization);
 impl Drop for TemporarySession {
     fn drop(&mut self) {
-        let Ok(target) = url::Url::parse(&format!(
-            "{}{}v1/auth/logout",
-            self.0.config.identity_origin, self.0.config.api_base_path
-        )) else {
-            return;
-        };
-        let Ok(client) = protocol::client() else {
-            return;
-        };
-        let Ok(request) = self
-            .0
-            .authorize(client.post(target.clone()), "POST", &target)
-        else {
-            return;
-        };
-        let key = self.0.key.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = request.send().await;
-            drop(key);
-        });
+        revoke_detached(self.0.clone());
     }
+}
+/// A bound session that was exchanged but never saved. Dropped armed, it ends
+/// the session at the issuer before the key goes, so no live session is left
+/// that nothing can sign out.
+struct UnsavedBoundSession(Option<SessionAuthorization>);
+impl UnsavedBoundSession {
+    fn saved(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for UnsavedBoundSession {
+    fn drop(&mut self) {
+        if let Some(auth) = self.0.take() {
+            revoke_detached(auth);
+        }
+    }
+}
+/// Ends `auth`'s session at the issuer, then releases its key. Best effort and
+/// detached. Both can be dropped on an async worker, so signing and the key's
+/// release run on the blocking pool.
+fn revoke_detached(auth: SessionAuthorization) {
+    tauri::async_runtime::spawn(async move {
+        let signing = auth.clone();
+        let request = tokio::task::spawn_blocking(move || signing.logout_request())
+            .await
+            .ok()
+            .flatten();
+        if let Some(request) = request {
+            let _ = request.send().await;
+        }
+        let _ = tokio::task::spawn_blocking(move || drop(auth)).await;
+    });
 }
 /// Deletes only a native-owned key no current secure record references. Read failure keeps it.
 fn retire_unreferenced(store: &dyn Store, key: &dpop::DeviceKey) -> Result<(), &'static str> {
@@ -1725,6 +1750,10 @@ impl FederatedIdentity {
             expires_at: exchange.expires_at.clone(),
             email: None,
         };
+        let mut unsaved = UnsavedBoundSession(
+            key.as_ref()
+                .map(|key| SessionAuthorization::new(&record, Some(key.clone()), config)),
+        );
         record.email = tokio::select! {
             _ = cancel.cancelled() => return Err("sign-in-canceled".into()),
             result = self.verify(&record, key.clone()) => result?,
@@ -1796,6 +1825,7 @@ impl FederatedIdentity {
         if let Some(key) = &session.key {
             key.retain();
         }
+        unsaved.saved();
         let retired_session = self.state().session.clone();
         let installed = {
             let mut state = self.state();
