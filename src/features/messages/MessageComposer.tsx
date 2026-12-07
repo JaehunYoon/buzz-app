@@ -4737,14 +4737,46 @@ function Composer({
                   );
                 },
               };
-              let asked!: ReturnType<typeof askInSolo>;
+              let asked: Awaited<ReturnType<typeof askInSolo>> | undefined;
               // A question for a chat that exists may be claimed and sent
               // before askInSolo returns: under the lock another window's Put
               // back takes, so that window can't also put it back.
               let unlockKept: (() => void) | undefined;
               try {
-                asked = await custody.exclusive(() =>
-                  askInSolo(
+                asked = await custody.exclusive(() => {
+                  // Another window holds this lock across relay reads (its
+                  // Put back, a release, Send as a new message), so the
+                  // checks above run again once it is held: the composer may
+                  // have closed or lost permission to send, the draft or its
+                  // attachments changed, or a send gate become active while
+                  // this waited.
+                  attempt.signal.throwIfAborted();
+                  if (!permitted.current) return undefined;
+                  const gatesNow = extensions?.sendGates?.snapshot();
+                  const blocked = legacySoloGate(
+                    gatesNow,
+                    extensions?.pluginName,
+                  );
+                  if (blocked) throw new Error(blocked);
+                  if (
+                    valueRef.current !== captured ||
+                    !sameAttachmentSelection(
+                      attachments.store.snapshot(),
+                      capturedAttachments,
+                    )
+                  )
+                    return undefined;
+                  const revisionNow = viewRevision(scope, draftKey);
+                  if (revisionNow !== savedRevision) {
+                    diagnose(
+                      "send-prepare-conflict",
+                      savedRevision,
+                      revisionNow,
+                    );
+                    reportConflict();
+                    return undefined;
+                  }
+                  return askInSolo(
                     relaySession,
                     {
                       agent: {
@@ -4763,7 +4795,7 @@ function Composer({
                         ? { pick: capturedRunPicks[agent.pubkey] }
                         : {}),
                     },
-                    soloGates(sendGates, relaySession, extensions?.pluginName),
+                    soloGates(gatesNow, relaySession, extensions?.pluginName),
                     // A chat an earlier ask started is an own Solo chat with the
                     // agent: with the Queue preference on, a question for it waits
                     // behind an agent still working there and follow-ups queued
@@ -4836,11 +4868,16 @@ function Composer({
                     custody,
                     // Only the chat that was just read, or a new one.
                     destination ?? null,
-                  ),
-                );
+                  );
+                });
               } catch (error) {
                 releasePending();
                 throw error;
+              }
+              // The draft moved on while this waited: nothing was asked.
+              if (!asked) {
+                releasePending();
+                return;
               }
               // The question moved on, so, as after any send, an import the
               // owner declined with "Just send" isn't offered again. A

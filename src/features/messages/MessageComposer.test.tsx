@@ -5110,6 +5110,116 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(questions(w)).toEqual([]);
   });
 
+  it("asks the send gates again once it holds the kept-question lock another window held, so one that became active while it waited stops the question", async () => {
+    const restore = installWebLocks();
+    try {
+      const hold = vi.fn<SendGate["hold"]>(() => true);
+      const liveGates = { current: [] as readonly Contribution<SendGate>[] };
+      const w = await mountViewingOnlyHoney({ liveGates, pluginName: named });
+      // Another window holds the draft's kept-question lock, as its Put
+      // back, release or Send as a new message does across network reads.
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      await w.ask("are we still on for Thursday?");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(created(w)).toBe(0);
+      // A gate that doesn't take Solo questions arrives while it waits.
+      liveGates.current = [oldGate(hold)];
+      free();
+      await lock;
+      expect(
+        (
+          await screen.findAllByText(
+            "Team Notes can’t take Solo questions yet, so this wasn’t sent.",
+          )
+        )[0],
+      ).toBeVisible();
+      // Nothing was made, sent or kept, and the draft is as it was.
+      expect(hold).not.toHaveBeenCalled();
+      expect(created(w)).toBe(0);
+      expect(questions(w)).toEqual([]);
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+      expect(
+        localStorage.getItem(
+          `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+        ),
+      ).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("asks nothing from a composer that closed while it waited on the kept-question lock another window held", async () => {
+    const restore = installWebLocks();
+    try {
+      const w = await mountViewingOnlyHoney();
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      await w.ask("are we still on for Thursday?");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      w.h.unmount();
+      free();
+      await lock;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // The closed composer made no chat and sent no question.
+      expect(created(w)).toBe(0);
+      expect(questions(w)).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("asks nothing from a composer that stays open but can no longer send once it holds the kept-question lock another window held", async () => {
+    const restore = installWebLocks();
+    try {
+      const w = await mountViewingOnlyHoney();
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      await w.ask("are we still on for Thursday?");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // The conversation stops being presented while the lock is held: the
+      // composer stays mounted, but may no longer send.
+      w.h.present(false);
+      free();
+      await lock;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(created(w)).toBe(0);
+      expect(questions(w)).toEqual([]);
+      // Shown again, it still sent nothing on its own, and the draft is kept.
+      w.h.present(true);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(created(w)).toBe(0);
+      expect(questions(w)).toEqual([]);
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+    } finally {
+      restore();
+    }
+  });
+
   it("stops, naming the plugin, and keeps the draft, when a send gate that doesn't take Solo questions becomes active while the chat is read from the relay", async () => {
     const hold = vi.fn<SendGate["hold"]>(() => true);
     const liveGates = { current: [] as readonly Contribution<SendGate>[] };
