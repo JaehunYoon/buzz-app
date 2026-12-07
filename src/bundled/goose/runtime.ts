@@ -245,8 +245,7 @@ type Entry = {
   /** Every replaced provider's worker, which its successor waits out. */
   stopping?: Promise<void>;
   sessions: AgentSessions;
-  /** The Buzz tools its sessions serve, forwarded ones' included. */
-  tools: ToolServer;
+  forwardedTools: ToolServer;
   /** Forwarded turns, each from before it starts until it has retired,
    * which retiring the agent ends and waits for; one whose retirement failed
    * stays. */
@@ -1701,7 +1700,7 @@ export class GooseRuntime {
             mcp: launched.mcp,
           };
         },
-        tools: entry.tools,
+        tools: entry.forwardedTools,
         provider: settings.provider,
         choice: () => choice,
         conversation: key,
@@ -2030,7 +2029,7 @@ export class GooseRuntime {
         () => compactAt(entry.config.compactAt),
         () => this.voiceSettings.enabled,
       ),
-      tools: undefined as unknown as ToolServer,
+      forwardedTools: undefined as unknown as ToolServer,
       retiring: new Set(),
       forwarding: new Map(),
       contexts: new Map(),
@@ -2040,19 +2039,23 @@ export class GooseRuntime {
     };
     // Every session of the agent shares them, so they read the settings, the
     // handle and the conversation's place as they are when called.
-    const tools: ToolServer = async (
-      conversation,
-      message,
-      workSignal,
-      contextTokens,
+    const tools = async (
+      mode: "native" | "forwarded",
+      ...[
+        conversation,
+        message,
+        workSignal,
+        contextTokens,
+      ]: Parameters<ToolServer>
     ) => {
       const handle = entry.handle;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
       // its work signal alone ends its calls.
-      const forwarded = !!conversation && entry.forwarding.has(conversation);
       const current =
-        conversation && !forwarded && entry.sessions.current(conversation);
+        mode === "native" && conversation
+          ? entry.sessions.current(conversation)
+          : undefined;
       const turn =
         current &&
         (() => {
@@ -2062,14 +2065,15 @@ export class GooseRuntime {
         entry.lifetime.signal,
         workSignal ?? AbortSignal.abort(new Error("The turn has ended")),
       ]);
+      const nativeCall =
+        handle && current?.() && !signal.aborted ? turn : undefined;
       const client = () =>
         handle &&
         appClient(handle, {
           signal,
           callSignal: signal,
-          // Operation-backed tools need a native call. A forwarded turn's
-          // session runs outside `sessions`, so it gets neither.
-          ...(turn && { check: turn, nativeCall: turn }),
+          ...(turn && { check: turn }),
+          ...(nativeCall && { nativeCall }),
           // Each message it posts carries its session's context size.
           contextTokens: () => contextTokens,
           // Its pre-tool check reviews every call, Buzz's extension included.
@@ -2115,10 +2119,10 @@ export class GooseRuntime {
         });
       const context = (conversation && entry.contexts.get(conversation)) || {};
       return respond(client, context, message, this.added(), {
-        nativeOperations: !forwarded,
+        nativeOperations: !!nativeCall,
       });
     };
-    entry.tools = tools;
+    entry.forwardedTools = tools.bind(undefined, "forwarded");
     const get = (
       drained?: (process: GooseProcess) => boolean,
     ): Promise<GooseProcess> => {
@@ -2158,7 +2162,7 @@ export class GooseRuntime {
     };
     entry.sessions = new AgentSessions({
       resolveDirectory: (path) => this.desktop.resolveDirectory(path),
-      tools,
+      tools: tools.bind(undefined, "native"),
       process: { get },
       store: localSessions(this.storage, agent),
       started: (session, text, title, conversation, wake, _resumed, goose) => {
