@@ -2787,9 +2787,6 @@ export const test = base.extend({
             "1",
           );
         }, viewer);
-      // The sidebar tour and grip tip stay away unless a journey opts in, so
-      // test viewers see the new sidebar as a new account does. Only the
-      // fixture's page: journeys that open their own check untouched storage.
       if (!missedAlertReminder)
         await page.addInitScript(() => {
           // Shown in the far future, so even a journey's moved clock is within its week.
@@ -2798,6 +2795,9 @@ export const test = base.extend({
             "8640000000000000",
           );
         });
+      // The sidebar tour and grip tip stay away unless a journey opts in, so
+      // test viewers see the new sidebar as a new account does. Only the
+      // fixture's page: journeys that open their own check untouched storage.
       if (!sidebarTour)
         await page.addInitScript(
           ({ viewer, keys }) => {

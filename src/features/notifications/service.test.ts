@@ -1390,7 +1390,7 @@ it("plugin display text is flattened and bounded, with the category text as fall
   expect(shown[1]).toMatchObject({ title: "Buzz", body: "New updates" });
 });
 
-it("reminds at most weekly when the system denies an alert, and not before it has asked", async () => {
+it("reminds at most weekly when the system denies an alert, and not before or while it asks", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     const start = new Date("2026-12-01T09:00:00Z").getTime();
@@ -1399,7 +1399,16 @@ it("reminds at most weekly when the system denies an alert, and not before it ha
     await t.submit("not-asked");
     await flush();
     expect(t.service.snapshot().reminder).toBe(false);
+    const prompt = t.holdRequest();
+    void t.service.requestPermission();
+    await flush();
+    // macOS reports its unanswered prompt as denied.
     t.permission("denied");
+    await t.submit("during-prompt");
+    await flush();
+    expect(t.service.snapshot().reminder).toBe(false);
+    prompt.answer("denied");
+    await flush();
     await t.submit("first");
     await flush();
     expect(t.service.snapshot().reminder).toBe(true);

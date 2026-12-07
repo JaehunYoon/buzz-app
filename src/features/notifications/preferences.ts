@@ -163,9 +163,6 @@ export function createNotificationPreferences(
     reload() {
       if (!disposed) restore();
     },
-    /** True once per device, for every account: records the automatic system
-     * permission request before it is sent. Storage that cannot be read or
-     * written counts as already asked, so the prompt never repeats. */
     /** True at most once a week per device: records the missed-alert
      * reminder before it shows. Storage that cannot be read or written never
      * shows it, so it can't repeat on every alert. */
@@ -180,6 +177,9 @@ export function createNotificationPreferences(
         return false;
       }
     },
+    /** True once per device, for every account: records the automatic system
+     * permission request before it is sent. Storage that cannot be read or
+     * written counts as already asked, so the prompt never repeats. */
     claimAutomaticRequest() {
       try {
         if (disposed || !host || host.localStorage.getItem(ASKED_KEY) !== null)
