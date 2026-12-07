@@ -2701,11 +2701,19 @@ export class CodexRuntime {
                   text: "Continue the preceding spoken request in the existing Codex session.",
                 }
               : undefined;
+            const endWork = wake && seat.beginWork?.(wake.id);
             const delegated = this.execute(
               {
                 ...request,
                 ...(solo && { canvas: canvasAt(elsewhere) }),
                 ...(wake && { wake, event: wakeAnchor(wake) }),
+                ...(endWork && {
+                  answered: endWork,
+                  failActivity: (reason) => {
+                    endWork();
+                    request.failActivity(reason);
+                  },
+                }),
                 adopted: p.turn.id,
               },
               key,
@@ -2715,6 +2723,8 @@ export class CodexRuntime {
               undefined,
               earlierTerminals,
             );
+            // Routing or opening can fail before execute settles the request.
+            if (endWork) void delegated.catch(() => endWork());
             lane.tail = Promise.all([previous, delegated]).then(() => {});
           }
           if (

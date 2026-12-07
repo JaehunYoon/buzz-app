@@ -1381,6 +1381,8 @@ export class AgentRunners {
     const team = this.host.team(agent.key);
     seat.signal.throwIfAborted();
     const ownerName = this.host.displayName(agent, agent.owner) ?? agent.owner;
+    const scope = this.host.scope(agent);
+    const { channelId, root } = seat.conversation;
     return voice({
       ...seat,
       agent,
@@ -1388,6 +1390,37 @@ export class AgentRunners {
       revisions: start.revisions,
       ...(start.synced && { synced: start.synced }),
       ...(team && { team }),
+      ...(scope &&
+        seat.resumeOnClose && {
+          beginWork: (turnId) => {
+            if (seat.signal.aborted) return;
+            const channel = this.host.channel(agent, {
+              tags: [["h", channelId]],
+            });
+            const solo = channel?.channelType === "solo";
+            const thread = root && !solo && channel?.channelType !== "dm";
+            const soloChat =
+              solo &&
+              !channel.cached &&
+              !channel.pending &&
+              !channel.metadataPending;
+            const conversationName = channel?.name?.trim();
+            const work = this.host.activity.begin({
+              scope,
+              agent: agent.pubkey,
+              channelId,
+              messageId: turnId,
+              syntheticMessage: true,
+              threadRootId: root ?? turnId,
+              sourceRootId: thread ? root : null,
+              ...(thread && { thread: true }),
+              ...(soloChat && { soloChat: true }),
+              ...(soloChat && conversationName && { conversationName }),
+            });
+            work.step("Working on a spoken request");
+            return () => work.remove();
+          },
+        }),
       async transcript(speaker, text) {
         if (seat.signal.aborted || !text.trim()) return;
         const name = speaker === "owner" ? ownerName : agent.name;
