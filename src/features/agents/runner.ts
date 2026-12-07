@@ -1399,6 +1399,12 @@ export class AgentRunners {
             });
             const solo = channel?.channelType === "solo";
             const thread = root && !solo && channel?.channelType !== "dm";
+            const soloChat =
+              solo &&
+              !channel.cached &&
+              !channel.pending &&
+              !channel.metadataPending;
+            const conversationName = channel?.name?.trim();
             const work = this.host.activity.begin({
               scope,
               agent: agent.pubkey,
@@ -1408,7 +1414,8 @@ export class AgentRunners {
               threadRootId: root ?? turnId,
               sourceRootId: thread ? root : null,
               ...(thread && { thread: true }),
-              ...(solo && { soloChat: true, conversationName: channel.name }),
+              ...(soloChat && { soloChat: true }),
+              ...(soloChat && conversationName && { conversationName }),
             });
             work.step("Working on a spoken request");
             return () => work.remove();
