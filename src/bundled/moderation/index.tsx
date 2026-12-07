@@ -6,7 +6,11 @@ import { TimerIcon, TrashIcon } from "../../shared/design-system/icons";
 import { CommunityAdmin } from "./CommunityAdmin";
 import { canManageMembership } from "./membership";
 import { ModerateDialog } from "./ModerateDialog";
-import { mayModerate, type ModerationMode } from "./moderation";
+import {
+  mayModerate,
+  mayRemoveInChannel,
+  type ModerationMode,
+} from "./moderation";
 
 export const inject = [
   "relay",
@@ -38,13 +42,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const community = communityFromScope(connection.scope) ?? undefined;
     if (mode === "remove") {
       const channel = session.channels.get?.(message.channelId);
-      if (
-        channel &&
-        !channel.cached &&
-        !channel.readOnly &&
-        (channel.viewerRole === "owner" || channel.viewerRole === "admin")
-      )
-        return community;
+      if (channel?.archived) return undefined;
+      if (mayRemoveInChannel(channel)) return community;
       if (!session.communityModeration) return undefined;
     }
 

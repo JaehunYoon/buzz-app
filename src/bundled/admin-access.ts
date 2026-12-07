@@ -7,6 +7,7 @@ import {
   createCommunityMembership,
   canUseModeration,
 } from "./moderation/membership";
+import { mayRemoveInChannel } from "./moderation/moderation";
 import { createStaff } from "./relay-staff/staff";
 
 export type AdminAccessState =
@@ -38,12 +39,30 @@ export function createAdminAccess(
     membership,
     staff,
     subscribe(listener: () => void) {
+      const currentChannels = () => {
+        const connection = relay.snapshot();
+        return connection.status === "ready"
+          ? connection.session.channels
+          : undefined;
+      };
+      let channels = currentChannels();
+      let stopChannels = channels?.subscribeList(listener);
       const stops = [
         membership.subscribe(listener),
         staff.subscribe(listener),
         reader.subscribe(listener),
+        relay.subscribe(() => {
+          const nextChannels = currentChannels();
+          if (channels !== nextChannels) {
+            stopChannels?.();
+            channels = nextChannels;
+            stopChannels = channels?.subscribeList(listener);
+          }
+          listener();
+        }),
       ];
       return () => {
+        stopChannels?.();
         for (const stop of stops) stop();
       };
     },
@@ -62,20 +81,13 @@ export function createAdminAccess(
       if (id === "buzz.relay-staff") return staff.availability();
       const connection = relay.snapshot();
       const state = membership.snapshot();
-      if (
-        connection.status === "error" ||
-        connection.status === "disconnected" ||
-        state.error
-      )
+      if (connection.status === "error" || connection.status === "disconnected")
         return "error";
       if (
         connection.status !== "ready" ||
-        state.status === "idle" ||
-        state.status === "loading" ||
-        state.refreshing
+        connection.viewer !== client.viewer ||
+        !connection.scope
       )
-        return "checking";
-      if (connection.viewer !== client.viewer || !connection.scope)
         return "checking";
       try {
         if (
@@ -86,6 +98,15 @@ export function createAdminAccess(
       } catch {
         return "unavailable";
       }
+      if (connection.session.channels.list().channels.some(mayRemoveInChannel))
+        return "allowed";
+      if (state.error) return "error";
+      if (
+        state.status === "idle" ||
+        state.status === "loading" ||
+        state.refreshing
+      )
+        return "checking";
       if (!state.members) return "unavailable";
       return canUseModeration(state) ? "allowed" : "denied";
     },

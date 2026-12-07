@@ -1,6 +1,7 @@
 // Community moderation from the message menu. The roster only shapes the menu;
 // the relay authorizes every removal and timeout.
 import { communityRequest } from "../../features/communities/api";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import { MODERATOR, type Member } from "./api";
 
 const rank = (member: Member | undefined) => {
@@ -10,6 +11,13 @@ const rank = (member: Member | undefined) => {
 };
 
 export type ModerationMode = "remove" | "timeout";
+
+export const mayRemoveInChannel = (channel: ChannelSummary | undefined) =>
+  !!channel &&
+  !channel.archived &&
+  !channel.cached &&
+  !channel.readOnly &&
+  (channel.viewerRole === "owner" || channel.viewerRole === "admin");
 
 export const mayModerate = (
   mode: ModerationMode,

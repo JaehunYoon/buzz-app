@@ -37,13 +37,13 @@ async function setup(
   role: "owner" | "admin" | "member",
   grants: readonly string[] = [],
   roster?: Promise<void>,
-  { communityModeration = true, viewerRole = "member" } = {},
+  { communityModeration = true, viewerRole = "member", archived = false } = {},
 ) {
   const session = {
     relayAuthor: relayKey,
     communityModeration,
     channels: {
-      get: () => ({ viewerRole }),
+      get: () => ({ viewerRole, archived }),
       subscribeList: () => () => {},
     },
     subscribeLive: () => () => {},
@@ -219,6 +219,19 @@ it("retains channel-local removal when the relay supports community moderation",
     viewerRole: "admin",
   });
   expect(channelAdmin.offered(member)).toEqual(["Remove message"]);
+});
+
+it("hides removal in archived channels for channel admins and community moderators", async () => {
+  const channelAdmin = await setup("member", [], undefined, {
+    viewerRole: "admin",
+    archived: true,
+  });
+  expect(channelAdmin.offered(member)).toEqual([]);
+
+  const moderator = await setup("member", ["moderator"], undefined, {
+    archived: true,
+  });
+  expect(moderator.offered(member)).toEqual(["Time out member"]);
 });
 
 it("removes a message and times out its author through the community", async () => {

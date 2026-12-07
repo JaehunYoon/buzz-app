@@ -4,6 +4,7 @@ import type {
   ClientSnapshot,
 } from "../features/communities/service";
 import type { RelayData, RelaySnapshot } from "../features/relay/service";
+import type { ChannelSummary } from "../features/relay/contracts";
 import type {
   RelayStaffBackend,
   ProbeDto,
@@ -48,12 +49,25 @@ function setup(available = true) {
   ];
   const rosterGate = deferred<ReturnType<typeof roster>>();
   const read = vi.fn(() => rosterGate.promise);
+  let channels: readonly ChannelSummary[] = [];
+  const channelListeners = new Set<() => void>();
   let connection = {
     status: "ready",
     generation: 1,
     scope: `${origin}:${viewer}`,
     viewer,
-    session: { relayAuthor: authority, read, subscribeLive: () => () => {} },
+    session: {
+      relayAuthor: authority,
+      read,
+      subscribeLive: () => () => {},
+      channels: {
+        list: () => ({ status: "ready", channels }),
+        subscribeList: (listener: () => void) => {
+          channelListeners.add(listener);
+          return () => channelListeners.delete(listener);
+        },
+      },
+    },
   } as unknown as RelaySnapshot;
   let client = { status: "ready", selected: origin, viewer } as ClientSnapshot;
   const relayListeners = new Set<() => void>();
@@ -92,6 +106,10 @@ function setup(available = true) {
     rosterGate,
     probeGate,
     relay,
+    setChannels(next: readonly ChannelSummary[]) {
+      channels = next;
+      for (const listener of channelListeners) listener();
+    },
     switchClient(next: Partial<ClientSnapshot>) {
       client = { ...client, ...next };
       for (const f of clientListeners) f();
@@ -102,6 +120,36 @@ function setup(available = true) {
     },
   };
 }
+
+it("lets channel admins re-enable Membership as verified channel access changes", async () => {
+  const f = setup(false);
+  const release = f.access.ensure();
+  const statuses: string[] = [];
+  const unsubscribe = f.access.subscribe(() =>
+    statuses.push(f.access.status("buzz.moderation")),
+  );
+  try {
+    f.rosterGate.resolve(f.roster("member"));
+    await vi.waitFor(() =>
+      expect(f.access.status("buzz.moderation")).toBe("denied"),
+    );
+    const channel: ChannelSummary = {
+      id: "channel",
+      name: "Channel",
+      viewerRole: "admin",
+    };
+    f.setChannels([{ ...channel, cached: true }]);
+    expect(statuses.at(-1)).toBe("denied");
+    f.setChannels([channel]);
+    expect(statuses.at(-1)).toBe("allowed");
+    f.setChannels([{ ...channel, archived: true }]);
+    expect(statuses.at(-1)).toBe("denied");
+  } finally {
+    unsubscribe();
+    release();
+    f.access.dispose();
+  }
+});
 
 it("checks disabled plugins and shares one check with active navigation", async () => {
   const f = setup();
