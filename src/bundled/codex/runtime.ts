@@ -2675,19 +2675,17 @@ export class CodexRuntime {
           ) {
             // execute installs the normal Request synchronously, before the next RPC tool call.
             const previous = lane.tail;
-            // A shared origin can include people who never joined the room.
-            const wake: ConversationWake | undefined =
-              inOrigin && solo
-                ? {
-                    type: "plugin",
-                    plugin: "buzz.huddles",
-                    id: p.turn.id,
-                    at: Date.now(),
-                    channel: channelId,
-                    ...(root && { root }),
-                    text: "Continue the preceding spoken request in the existing Codex session.",
-                  }
-                : undefined;
+            const wake: ConversationWake | undefined = inOrigin
+              ? {
+                  type: "plugin",
+                  plugin: "buzz.huddles",
+                  id: p.turn.id,
+                  at: Date.now(),
+                  channel: channelId,
+                  ...(root && { root }),
+                  text: "Continue the preceding spoken request in the existing Codex session.",
+                }
+              : undefined;
             const delegated = this.execute(
               {
                 ...request,

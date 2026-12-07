@@ -15747,7 +15747,7 @@ it.each([
   { solo: true, interruptedFirst: true },
   { solo: false, interruptedFirst: false },
 ])(
-  "resumes delegated speech only in Solo after leaving (Solo: $solo, Codex interrupted first: $interruptedFirst)",
+  "resumes delegated speech in the originating conversation after leaving (Solo: $solo, Codex interrupted first: $interruptedFirst)",
   async ({ solo, interruptedFirst }) => {
     vi.stubGlobal("RTCPeerConnection", class {});
     const f = fixture();
@@ -15760,6 +15760,7 @@ it.each([
         config,
         conversation: { channelId: "channel" },
         signal: signal.signal,
+        transcriptChannel: "room",
         resumeOnClose: () => true,
       });
       f.emit({
@@ -15784,16 +15785,6 @@ it.each([
       signal.abort();
       await connected.close();
 
-      if (!solo) {
-        await f.runtime.run({
-          ...f.delivery("next independent request"),
-          config,
-        });
-        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-        expect(inputText(f.starts()[0])).toContain("next independent request");
-        await f.complete(0);
-        return;
-      }
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
       expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
       expect(JSON.stringify(f.starts()[0]?.params)).toContain(
@@ -15806,7 +15797,15 @@ it.each([
           ? undefined
           : { threadId: "thread-1", turnId: "speech-1" },
       );
-      await f.complete(0);
+      await f.complete(0, "The report is ready.");
+      await vi.waitFor(() =>
+        expect(f.publish.mock.calls.map(([post]) => post)).toContainEqual(
+          expect.objectContaining({
+            content: "The report is ready.",
+            tags: expect.arrayContaining([["h", "channel"]]),
+          }),
+        ),
+      );
     } finally {
       signal.abort();
       f.runtime.dispose();
@@ -15969,19 +15968,16 @@ it.each([true, false])(
           f.sent.find((wire) => wire.method === "turn/steer")?.params,
         ).toMatchObject({ expectedTurnId: "speech-1" }),
       );
+      expect(
+        inputText(f.sent.find((wire) => wire.method === "turn/steer")),
+      ).toContain("typed follow-up");
       signal.abort();
       await connection.close();
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
       expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
-      if (!solo) {
-        expect(inputText(f.starts()[0])).toContain("typed follow-up");
-        expect(inputText(f.starts()[0])).not.toContain(
-          "preceding spoken request",
-        );
-        expect(inputText(f.starts()[0])).toContain(
-          "Continue only the typed work",
-        );
-      }
+      expect(inputText(f.starts()[0])).not.toContain(
+        "Continue only the typed work",
+      );
       await f.complete(0, "Tasks complete");
       await expect(followup).resolves.toEqual({ ok: true });
     } finally {
