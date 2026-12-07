@@ -184,3 +184,79 @@ test("Back after a refused Plugins row open returns to the DM and its draft", as
   await page.evaluate(() => window.bestieFixture.back());
   await expect(composer).toHaveText("Keep my Bestie draft");
 });
+
+test.describe("Go to Plugins", () => {
+  const note = (page) => page.getByRole("textbox", { name: "Note" });
+  const keysShown = (page) => page.locator("#shell-plugin-keys-hint");
+
+  test("without Bestie, the first row is focused and a second press opens it", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture}?no-bestie`);
+    await note(page).click();
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(page.getByRole("button", { name: /^Tasks/ })).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
+    await expect(page.locator("#main-content")).toBeFocused();
+  });
+
+  test("Escape returns to the page's draft", async ({ page }) => {
+    await page.goto(fixture);
+    await note(page).fill("first");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(bestieRow(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(note(page)).toBeFocused();
+    await page.keyboard.type(" second");
+    await expect(note(page)).toHaveValue("first second");
+  });
+
+  test("Escape returns to the Bestie editor and its draft", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture}?bestie`);
+    const composer = composerOf(page);
+    await composer.click();
+    await page.keyboard.type("first");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(bestieRow(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(composer).toBeFocused();
+    await page.keyboard.type(" second");
+    await expect(composer).toHaveText("first second");
+  });
+
+  test("an embedded app with focus keeps the shortcut", async ({ page }) => {
+    await page.goto(fixture);
+    // An embedded app is another origin's document: its keys go to it, not
+    // to Buzz's own window.
+    await page.evaluate(() => {
+      const app = document.createElement("iframe");
+      app.title = "Embedded app";
+      app.sandbox = "allow-scripts";
+      app.srcdoc = `<input aria-label="App field"><script>
+        addEventListener("keydown", (event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === "d") {
+            event.preventDefault();
+            document.title = "app got the shortcut";
+            document.querySelector("input").value += "[shortcut]";
+          }
+        });
+      </script>`;
+      document.querySelector("section[aria-label=Notes]").append(app);
+    });
+    const field = page
+      .frameLocator('iframe[title="Embedded app"]')
+      .getByRole("textbox", { name: "App field" });
+    await field.click();
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(field).toHaveValue("[shortcut]");
+    await expect(field).toBeFocused();
+    await expect(keysShown(page)).toHaveCount(0);
+    await expect(bestieRow(page)).not.toBeFocused();
+    expect(
+      await page.evaluate(() => window.bestieFixture.target()),
+    ).toMatchObject({ pluginId: "example.notes" });
+  });
+});

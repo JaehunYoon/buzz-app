@@ -2,7 +2,8 @@
 // shell binds each page request after the page renders, and the DM can load
 // later still. Real Plugins rows and keys, in a minimal shell with
 // #main-content. Options: ?bestie starts on the DM, ?delay-dm holds the DM
-// behind a loading notice until bestieFixture.finishLoadingDM().
+// behind a loading notice until bestieFixture.finishLoadingDM(), ?no-bestie
+// leaves Bestie out of the Plugins rows.
 import { StrictMode, useState, useSyncExternalStore } from "react";
 import { Context } from "@deepseek-ai/cordis";
 import { createShortcutBindings } from "../../src/features/shortcuts/preferences";
@@ -245,10 +246,9 @@ const page = (key: string, title: string): RegisteredPage => {
     component: () => null,
   };
 };
-const pages = [
-  page(BESTIE_PAGE, "Bestie"),
-  page("example.notes/notes", "Notes"),
-];
+const pages = search.has("no-bestie")
+  ? [page("example.tasks/tasks", "Tasks"), page("example.notes/notes", "Notes")]
+  : [page(BESTIE_PAGE, "Bestie"), page("example.notes/notes", "Notes")];
 const targetFor = (key: string) => {
   const [pluginId, pageId] = key.split("/") as [string, string];
   return { version: 1, kind: "page", pluginId, pageId } as const;
@@ -361,6 +361,10 @@ function Shell() {
               navigation={pageNavigation}
               visitFocus={visitFocus}
             />
+          ) : selected === "example.tasks/tasks" ? (
+            <section aria-label="Tasks">
+              <h1>Tasks</h1>
+            </section>
           ) : (
             <section aria-label="Notes">
               <h1>Notes</h1>
