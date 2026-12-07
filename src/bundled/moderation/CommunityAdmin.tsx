@@ -73,6 +73,7 @@ import { DIRECT_MEMBER_ADD_ENABLED } from "./features";
 import { canShareInvite, shareInvite } from "./shareInvite";
 import { InviteLinks } from "./InviteLinks";
 import {
+  ChannelCreationUnconfirmed,
   saveChannelCreation,
   useChannelCreation,
   type ChannelCreation,
@@ -528,15 +529,26 @@ function ChannelCreationSetting({
 }) {
   const { policy, supportsPolicyEdits, readError, retry } = discovery;
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    message: string;
+    requested?: ChannelCreation;
+  }>();
+  if (error?.requested && supportsPolicyEdits && policy === error.requested) {
+    setError(undefined);
+  }
   const choose = async (next: string) => {
     if (disabled || !supportsPolicyEdits || next === policy || saving) return;
     setSaving(true);
-    setError("");
+    setError(undefined);
     try {
       await saveChannelCreation(community, next as ChannelCreation);
     } catch (reason) {
-      setError(message(reason));
+      setError({
+        message: message(reason),
+        ...(reason instanceof ChannelCreationUnconfirmed
+          ? { requested: reason.requested }
+          : {}),
+      });
     } finally {
       setSaving(false);
     }
@@ -556,11 +568,13 @@ function ChannelCreationSetting({
       <p className="m-0 text-caption text-subtle">
         Everyone can still start DMs and chats.
       </p>
-      {readError && (
+      {(readError || error?.requested) && (
         <div>
-          <p role="status" className="m-0 text-body-sm">
-            {readError}
-          </p>
+          {readError && (
+            <p role="status" className="m-0 text-body-sm">
+              {readError}
+            </p>
+          )}
           <Button variant="ghost" size="sm" onClick={() => void retry()}>
             Retry reading channel policy
           </Button>
@@ -568,7 +582,7 @@ function ChannelCreationSetting({
       )}
       {error && (
         <p role="alert" className="m-0 text-body-sm">
-          {error}
+          {error.message}
         </p>
       )}
     </div>

@@ -416,6 +416,59 @@ it("lets an admin appoint a maintainer and limit channel creation", async () => 
   ]);
 });
 
+it("clears the save alert after a policy read confirms the accepted change", async () => {
+  const user = userEvent.setup();
+  let policy: string | undefined = "members";
+  const calls = broker({
+    settings: () => {
+      policy = undefined;
+      return Response.json({ accepted: true });
+    },
+    "icon-info": () => Response.json({ channel_creation: policy }),
+  });
+  const { relay: data } = relay(
+    admin,
+    undefined,
+    undefined,
+    undefined,
+    "https://unconfirmed-policy.example",
+  );
+  render(<CommunityAdmin relay={data} active={() => true} />);
+  const choice = await screen.findByRole("button", {
+    name: "Choose who can create channels",
+  });
+  await waitFor(() => expect(choice).toBeEnabled());
+  await user.click(choice);
+  await user.click(
+    await screen.findByRole("menuitemradio", {
+      name: "Maintainers and admins",
+    }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "its policy could not be refreshed",
+  );
+  expect(choice).toHaveTextContent("Everyone");
+  const retry = screen.getByRole("button", {
+    name: "Retry reading channel policy",
+  });
+  policy = "members";
+  await user.click(retry);
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Could not read who can create channels."),
+    ).toBeNull(),
+  );
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(choice).toHaveTextContent("Everyone");
+  policy = "maintainers";
+  await user.click(retry);
+  await waitFor(() =>
+    expect(choice).toHaveTextContent("Maintainers and admins"),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(calls.filter(({ route }) => route === "settings")).toHaveLength(1);
+});
+
 it("keeps an accepted removal when the refresh fails and retries read-only", async () => {
   const user = userEvent.setup();
   const calls = broker({

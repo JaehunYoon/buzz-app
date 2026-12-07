@@ -87,6 +87,15 @@ function loadChannelCreation(
   return entry.read;
 }
 
+export class ChannelCreationUnconfirmed extends Error {
+  constructor(
+    message: string,
+    readonly requested: ChannelCreation,
+  ) {
+    super(message);
+  }
+}
+
 /** Sends the owner/admin kind 9037 change, then re-reads what the relay serves. */
 export async function saveChannelCreation(
   community: string,
@@ -100,12 +109,14 @@ export async function saveChannelCreation(
     throw new Error(receipt.message || "The relay did not accept the change");
   const confirmed = await loadChannelCreation(community, true);
   if (confirmed === undefined)
-    throw new Error(
+    throw new ChannelCreationUnconfirmed(
       "The relay accepted the change, but its policy could not be refreshed.",
+      value,
     );
   if (confirmed !== value)
-    throw new Error(
+    throw new ChannelCreationUnconfirmed(
       "The relay accepted the change, but has not reported the requested policy. Try again.",
+      value,
     );
 }
 
