@@ -63,10 +63,6 @@
 .memberList > * {
   flex-shrink: 0;
 }
-/* Headings already provide their top inset; tighten only adjacent member groups. */
-.memberList > section + section:not(.memberGroup) {
-  margin-block-start: calc(-1 * var(--space-2));
-}
 .memberTabs {
   min-width: 0;
 }

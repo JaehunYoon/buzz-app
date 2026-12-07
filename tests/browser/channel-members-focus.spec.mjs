@@ -609,6 +609,54 @@ test.describe("member scrolling", () => {
     await expect(general).toBeInViewport();
   });
 
+  test("the first row of each member tab is fully visible at the top", async ({
+    page,
+  }) => {
+    await page.goto(`${url}?administration&short-panel&late-archives`);
+    await page.getByRole("button", { name: "Access", exact: true }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "Manage members",
+      exact: true,
+    });
+    const list = dialog.getByRole("region", {
+      name: "Member list",
+      exact: true,
+    });
+    await page.evaluate(() => window.focusFixture.releaseArchives());
+    await expect(
+      dialog.getByRole("tab", { name: "Archived · 1", exact: true }),
+    ).toBeVisible();
+    await expect(list).toHaveAttribute("data-refreshing", "false");
+    await expect(list.locator(":scope > :first-child")).toHaveAttribute(
+      "role",
+      "tabpanel",
+    );
+    await animationsSettled(dialog, { subtree: true });
+
+    for (const name of ["People · 1", "Agents · 1", "Archived · 1"]) {
+      const tab = dialog.getByRole("tab", { name, exact: true });
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await expect(
+        list
+          .getByRole("tabpanel", { name, exact: true })
+          .getByRole("listitem")
+          .first(),
+      ).toBeVisible();
+      await settledFrames(page);
+      const { scrollTop, first, clip } = await memberGeometry(dialog);
+      expect(scrollTop).toBe(0);
+      expect(
+        first.top,
+        `${name} first row is not cut off at the top`,
+      ).toBeGreaterThanOrEqual(clip.top);
+      expect(
+        first.bottom,
+        `${name} first row is not cut off at the bottom`,
+      ).toBeLessThanOrEqual(clip.bottom);
+    }
+  });
+
   test("other-agent heading disclosure stays clickable after scrolling past the member tabs", async ({
     page,
   }) => {
