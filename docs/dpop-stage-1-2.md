@@ -17,6 +17,12 @@ The native authority descriptor can set `dpop` to `secure-enclave` or
 - `software` is an explicit weaker option. It does not resist a copied private
   key.
 
+With `dpop` set, `adapterBase` and `apiBasePath` must have the same path, such
+as `https://identity.example/api/goose` and `/api/goose/`. Every bound proof
+names the URL it signs, and the issuer compares it with its public URL, so the
+client refuses a descriptor whose adapter and API routes sit under different
+bases.
+
 ## What the issuer must accept
 
 Every proof is a compact JWS with header `typ: dpop+jwt`, `alg: ES256` and a
@@ -43,15 +49,18 @@ client signs a new proof for every attempt, including retries.
 
 Plugin forwarding with a bound session allows only `GET /v1/auth/me`, the Nostr
 identity `current`, `challenge`, `verify` and `delete` operations, and backup
-`status`. Other features that need a bearer session, such as hosted browser
-integration, Decisions and device pairing, are not available with a bound
-session.
+`status`. Other features that need a bearer session are not available with a
+bound session: hosted browser integration, Decisions and voice transcription.
+Each refuses with a "not available with device-bound sign-in" message, not a
+request to sign in again, because signing in again would only make another
+bound session.
 
 ## Errors the client handles
 
 | Response | Client behavior |
 | --- | --- |
-| 401 `invalid_dpop_proof` | The proof was refused. The client keeps the session and does not send it as bearer. |
+| 401 `invalid_dpop_proof` | The proof was refused. The client keeps the session and does not send it as bearer. When it restores a saved session, it signs a new proof and tries once more. If that is refused too, it asks the user to sign in again, unless the response `Date` shows the clock is far off. |
+| 400 `invalid_request` on a bound session check | The issuer may no longer understand `Authorization: DPoP`. A restore treats it like a refused proof: one retry, then a request to sign in again. |
 | 401 `fresh_authentication_required` | The user signs in again for that action. The session stays usable. |
 | 401 `session_required` or `session_expired` | The session ended. The user must sign in again. |
 | 400 `invalid_grant` | The owner session cannot enroll an agent. The user must sign in again. |
@@ -78,8 +87,13 @@ session.
 
 Builds before this change read only version 1 records. They treat a version 2
 record as corrupt storage, and the only way out is **Sign out of Buzz**, which
-also removes the human key. Do not set `dpop` for a population while its users
-can still run a build from before this change, on the same Mac.
+also removes the human key. This build cannot change that for builds already in
+use, so release in two steps:
+
+1. Ship this client with no `dpop` setting. Nothing changes for any user.
+2. Set `dpop` for a population only once builds from before this change cannot
+   run for it on the same Mac, for example because a minimum version applies.
+   Do not set it while those users can still open an older copy.
 
 ## Verification limits
 

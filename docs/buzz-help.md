@@ -558,8 +558,10 @@ computer running Buzz, then select **Retry upload**.
   secure storage or the clock needs attention. The first **Sign in again**
   checks the saved sign-in once more before it opens the browser.
 - **Asked to sign in again on macOS**: some organization builds tie sign-in to
-  a device key. If that key is missing, sign in again. A request for a recent
-  sign-in before a sensitive action does not end the session.
+  a device key. If that key is missing, or the organization keeps refusing it,
+  sign in again. A request for a recent sign-in before a sensitive action does
+  not end the session. Hosted apps, Decisions and voice transcription are not
+  available with device-bound sign-in.
 
 ### A conversation change didn't send
 
