@@ -24,6 +24,7 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
+import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   bindDeepLinks,
   createRejectedLinks,
@@ -126,8 +127,7 @@ export function createServices() {
   const pluginInstallCore = createPluginInstallCore({
     plugins,
     requests: pluginInstallRequests,
-    openPlugins: () =>
-      navigation.open({ version: 1, kind: "settings", section: "plugins" }),
+    openPlugins: () => openPluginsForRequest(navigation),
   });
   createPluginInstallerService(ctx, { core: pluginInstallCore });
   const sidebarScope = new SidebarScopeService(ctx);

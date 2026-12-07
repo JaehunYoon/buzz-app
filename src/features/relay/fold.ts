@@ -373,7 +373,7 @@ export function foldMessages(
       replyCount: summary.replyCount + pending.length,
       // Pending repliers lead, returning ones included, so they stay within
       // the visible avatar stack.
-      participants: Object.freeze([
+      participants: freezeArray([
         ...new Set([...repliers, ...summary.participants]),
       ]),
     };
