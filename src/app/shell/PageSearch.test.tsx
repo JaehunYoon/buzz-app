@@ -836,11 +836,11 @@ it("ranks pages by match when no community is connected", async () => {
     await user.click(screen.getByRole("button", { name: "Search Buzz" }));
     const input = await screen.findByRole("combobox", { name: "Search Buzz" });
     // "ses" starts Sessions and appears inside Processes. Settings only holds
-    // its letters scattered, so it does not match.
+    // its letters in order, so it comes last.
     await user.type(input, "ses");
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual(["Sessions", "Processes"]);
+    ).toEqual(["Sessions", "Processes", "Settings"]);
     await user.keyboard("{Enter}");
     expect(select).toHaveBeenCalledExactlyOnceWith("test/sessions");
   } finally {

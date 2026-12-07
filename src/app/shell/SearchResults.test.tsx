@@ -1017,7 +1017,7 @@ it("ranks typed channel names and selects the best one for Enter", async () => {
   }
 });
 
-it("matches channel names by substring, then word-start letter runs, not scattered letters", async () => {
+it("matches channel names by substring, then word-start letter runs, then letters in order", async () => {
   const relay = keypair();
   const viewer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -1056,14 +1056,15 @@ it("matches channel names by substring, then word-start letter runs, not scatter
       />,
     );
     const channels = await screen.findByRole("group", { name: "Channels" });
-    // The substring match leads, then initials ("b"uzz-"g"ithub-"p"rs). Names
-    // that merely hold the letters in order (big-grape, debug-pr) do not match.
+    // The substring match leads, then initials ("b"uzz-"g"ithub-"p"rs), then
+    // letters in order within words (big-grape). debug-pr's "b" starts no
+    // word, so it does not match.
     await waitFor(() =>
       expect(
         within(channels)
           .getAllByRole("option")
           .map((option) => option.textContent?.split(/[A-Z]/)[0]),
-      ).toEqual(["ops-bgp", "buzz-github-prs"]),
+      ).toEqual(["ops-bgp", "buzz-github-prs", "big-grape"]),
     );
     // The matched letters are underlined, and only those letters.
     const marks = (name: string) =>
