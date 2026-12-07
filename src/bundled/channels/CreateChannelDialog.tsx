@@ -53,6 +53,7 @@ type Props = {
   onCreate(input: CreateChannelInput): Promise<void>;
   finalFocus?: RefObject<HTMLElement | null> | undefined;
   session: RelaySession;
+  sharedCreation?: { allowed: boolean; reason?: string } | undefined;
   /** Supplies the agents and teams a template adds. */
   agents?: Agents | undefined;
   destinations: readonly Readonly<{
@@ -74,6 +75,7 @@ function OpenCreateChannelDialog({
   onCreate,
   finalFocus,
   session,
+  sharedCreation,
   agents,
   destinations,
   initialGroup,
@@ -92,7 +94,11 @@ function OpenCreateChannelDialog({
   const privateControlId = useId();
   const privateSwitch = useRef<HTMLSpanElement>(null);
   const privacyCancel = useRef<HTMLButtonElement>(null);
-  const [privacyChoice, setPrivacyChoice] = useState<"private" | "public">();
+  const [requestedPrivacyChoice, setPrivacyChoice] = useState<
+    "private" | "public"
+  >();
+  const privateOnly = sharedCreation?.allowed === false;
+  const privacyChoice = privateOnly ? undefined : requestedPrivacyChoice;
   const [skipWarning, setSkipWarning] = useState(false);
   const previousPrivacyChoice = useRef(privacyChoice);
   useLayoutEffect(() => {
@@ -108,12 +114,14 @@ function OpenCreateChannelDialog({
   const [temporaryTtl, setTemporaryTtl] = useState(
     DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS,
   );
-  const [privateChannel, setPrivateChannel] = useState(false);
+  const [preferPrivate, setPrivateChannel] = useState(false);
+  const privateChannel = privateOnly || preferPrivate;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [groupId, setGroupId] = useState("");
   const [starred, setStarred] = useState(false);
-  const loadDefaults = !!initialGroup && session.channelKit.available;
+  const loadDefaults =
+    !privateOnly && !!initialGroup && session.channelKit.available;
   const channelTemplates = useChannelTemplates();
   const [workspaceTemplate, setWorkspaceTemplate] = useState<ChannelTemplate>();
   // Workspace instructions start a channel's Canvas unless unticked.
@@ -170,9 +178,11 @@ function OpenCreateChannelDialog({
   const teams = useTeams(agents);
   const [chosenTemplate, setTemplateId] = useState<string>();
   // A template deleted meanwhile, here or in another window, is no choice.
-  const template = templates.find(
-    (item) => item.id === (chosenTemplate ?? workspaceTemplate?.id),
-  );
+  const template = privateOnly
+    ? undefined
+    : templates.find(
+        (item) => item.id === (chosenTemplate ?? workspaceTemplate?.id),
+      );
   const templateId = template?.id ?? "";
   const usesWorkspaceDefaults = !!template && template === workspaceTemplate;
   // A template names agents and teams' members; which are the owner's agents in
@@ -279,12 +289,14 @@ function OpenCreateChannelDialog({
   const invalid =
     Object.values(errors).some(Boolean) ||
     unresolved ||
-    (chosenTemplate === undefined && (loadingDefaults || !!defaultsError));
+    (!privateOnly &&
+      chosenTemplate === undefined &&
+      (loadingDefaults || !!defaultsError));
 
   const dirty =
     name !== "" ||
     description !== "" ||
-    privateChannel ||
+    preferPrivate ||
     lifetime !== "ongoing" ||
     groupId !== initialGroup ||
     !shareWorkspaceInstructions ||
@@ -397,7 +409,11 @@ function OpenCreateChannelDialog({
         )
       }
       description={
-        confirmDiscard ? "Your channel draft has unsaved changes." : undefined
+        confirmDiscard
+          ? "Your channel draft has unsaved changes."
+          : privateOnly
+            ? sharedCreation?.reason
+            : undefined
       }
       closeLabel={
         confirmDiscard || privacyChoice
@@ -451,10 +467,10 @@ function OpenCreateChannelDialog({
                 ref={privateSwitch}
                 aria-label="Private"
                 checked={privateChannel}
-                readOnly={busy}
-                aria-disabled={busy || undefined}
+                readOnly={busy || privateOnly}
+                aria-disabled={busy || privateOnly || undefined}
                 onCheckedChange={(checked) => {
-                  if (!editing.current) return;
+                  if (!editing.current || privateOnly) return;
                   const choice = checked ? "private" : "public";
                   if (skipPrivacyConfirmation(session.scope)) {
                     setPrivateChannel(checked);
@@ -546,7 +562,7 @@ function OpenCreateChannelDialog({
               }}
             />
           )}
-          {defaultsError && chosenTemplate === undefined && (
+          {!privateOnly && defaultsError && chosenTemplate === undefined && (
             <p role="alert">
               {defaultsError}{" "}
               <Button
@@ -560,7 +576,7 @@ function OpenCreateChannelDialog({
               </Button>
             </p>
           )}
-          {(templates.length > 0 || loadingDefaults) && (
+          {!privateOnly && (templates.length > 0 || loadingDefaults) && (
             <div ref={templateField} style={{ display: "contents" }}>
               <Select
                 label="Template"

@@ -110,6 +110,33 @@ it.each([false, true])(
   },
 );
 
+it("creates a private channel when shared creation is restricted", async () => {
+  const user = userEvent.setup();
+  const onCreate = vi.fn(async () => {});
+  render(
+    <CreateChannelDialog
+      {...setupProps()}
+      open
+      sharedCreation={{
+        allowed: false,
+        reason: "Shared creation is restricted.",
+      }}
+      onOpenChange={() => {}}
+      onCreate={onCreate}
+    />,
+  );
+  const privacy = screen.getByRole("switch", { name: "Private" });
+  expect(privacy).toBeChecked();
+  expect(privacy).toHaveAttribute("aria-disabled", "true");
+  await user.click(privacy);
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Notes");
+  await user.click(screen.getByRole("button", { name: "Create channel" }));
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith({
+    name: "Notes",
+    visibility: "private",
+  });
+});
+
 it("shows description immediately with Name focused and creates an ongoing open channel", async () => {
   const user = userEvent.setup();
   const onCreate = vi.fn(async () => {});

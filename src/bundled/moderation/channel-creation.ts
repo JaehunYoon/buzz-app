@@ -143,6 +143,6 @@ export function useSharedChannelCreation(
   return {
     allowed: false,
     reason:
-      "Only community maintainers, admins and the owner can create channels here. You can still start a DM or a chat.",
+      "Only community maintainers, admins and the owner can create shared channels here. You can create a private channel for yourself.",
   };
 }

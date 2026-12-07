@@ -89,8 +89,7 @@ function ReadyNewMenu({
   const current = () => relay.snapshot().session === session;
   const disabled = (kind: Action) =>
     !available ||
-    (kind === "channel" &&
-      (!session.channelCreation.available || !sharedCreation.allowed)) ||
+    (kind === "channel" && !session.channelCreation.available) ||
     (kind === "dm" && !scope);
   const run = (kind: Action) => {
     if (!current() || disabled(kind)) return;
@@ -156,7 +155,6 @@ function ReadyNewMenu({
               <MenuItem
                 key={kind}
                 disabled={disabled(kind)}
-                title={kind === "channel" ? sharedCreation.reason : undefined}
                 onClick={() => run(kind)}
               >
                 <MenuIcon>
@@ -188,6 +186,7 @@ function ReadyNewMenu({
           if (!next) setChannelGroup(undefined);
         }}
         session={session}
+        sharedCreation={sharedCreation}
         agents={agents}
         finalFocus={finalFocus}
         destinations={preferences.data?.sections ?? []}

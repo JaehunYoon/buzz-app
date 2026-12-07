@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useSyncExternalStore } from "react";
 import type { ChannelQueries, OfficialChannels } from "../relay/contracts";
 
 const none: OfficialChannels = Object.freeze({
@@ -36,19 +36,14 @@ export function useOfficialChannels(
   const official = useSyncExternalStore(subscribe, () =>
     active ? (channels.officialChannels?.() ?? none) : none,
   );
-  const read = useCallback(
-    (signal?: AbortSignal) => {
-      if ((officialGeneration?.() ?? 0) === generation)
-        readOfficial?.({ signal }).catch(() => {});
-    },
-    [generation, officialGeneration, readOfficial],
-  );
+  const [attempt, retry] = useReducer((count: number) => count + 1, 0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry restarts the same read.
   useEffect(() => {
-    if (!active) return;
+    if (!active || (officialGeneration?.() ?? 0) !== generation) return;
     const controller = new AbortController();
-    read(controller.signal);
+    readOfficial?.({ signal: controller.signal }).catch(() => {});
     return () => controller.abort();
-  }, [active, read]);
+  }, [active, attempt, generation, officialGeneration, readOfficial]);
   const hasPreviews = official.channels.some(
     (channel) => channel.viewerMembership?.joined === false,
   );
@@ -76,5 +71,5 @@ export function useOfficialChannels(
     officialGeneration,
     refreshOfficialPreviews,
   ]);
-  return { ...official, retry: () => read() };
+  return { ...official, retry };
 }
