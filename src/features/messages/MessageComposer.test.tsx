@@ -12515,7 +12515,11 @@ it("gives an agent tagged in a DM a switch, never a person, and adds the agent o
   ).toHaveLength(2);
   await h.user.click(addSwitch("Honey"));
   expect(dmStrip()).toHaveTextContent(
-    "Honey will be added to this DM when you send. It will see the DM's full history.",
+    "Honey will be added to this DM when you send.",
+  );
+  // Said once for the strip.
+  expect(dmStrip()).toHaveTextContent(
+    "Any agent you add will see the DM's full history.",
   );
   expect(
     within(h.input()).queryAllByRole("img", {
@@ -12641,8 +12645,9 @@ it.each([
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
     act(() => h.commands().insertMention(first));
     expect(dmStrip()).toHaveTextContent(
-      "Honey isn't in this DM and won't be notified. You can't add members here.",
+      "Honey isn't in this DM and won't be notified.",
     );
+    expect(dmStrip()).toHaveTextContent("You can't add agents to this DM.");
     expect(within(dmStrip()).queryByRole("switch")).toBeNull();
     fireEvent.submit(screen.getByRole("form"));
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());

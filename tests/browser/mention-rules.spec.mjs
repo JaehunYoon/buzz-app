@@ -365,7 +365,10 @@ test("a DM adds only the outside agent switched on, then notifies it", async ({
   await page.keyboard.press("Space");
   await expect(scout).toBeChecked();
   await expect(agents).toContainText(
-    "Scout will be added to this DM when you send. It will see the DM's full history.",
+    "Scout will be added to this DM when you send.",
+  );
+  await expect(agents).toContainText(
+    "Any agent you add will see the DM's full history.",
   );
   await input.focus();
   await input.press("Enter");

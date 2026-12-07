@@ -24,7 +24,11 @@ import { useListedChannel } from "../relay/listed-channel";
 import { AgentsContext } from "../agents/react";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import type { ComposerToastNotify } from "../../shared/design-system/ui/Toast";
-import { BellSlashIcon, UsersPlusIcon } from "../../shared/design-system/icons";
+import {
+  BellSlashIcon,
+  LockIcon,
+  UsersPlusIcon,
+} from "../../shared/design-system/icons";
 import styles from "./OutsideMentions.module.css";
 
 const UNDO_MS = 10_000;
