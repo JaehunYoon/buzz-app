@@ -1455,7 +1455,6 @@ it.each([
 it.each([
   "room",
   "off",
-  "off-room",
   "unavailable",
   "no consent",
   "changed destination",
@@ -1479,10 +1478,9 @@ it.each([
           parentChannelId: destination.channelId,
           huddleTranscript: origin,
           ...((mode === "off" ||
-            mode === "off-room" ||
             mode === "room" ||
             mode === "changed destination") && {
-            huddleTranscription: mode === "changed destination" ? "room" : mode,
+            huddleTranscription: mode === "off" ? "off" : "room",
           }),
           members: [destination.viewer],
         },

@@ -59,7 +59,7 @@ export type ChannelSummary = Readonly<{
   autoJoin?: true;
   /** Presentation-only parent from signed channel metadata; never grants access. */
   parentChannelId?: string | undefined;
-  huddleTranscription?: "off" | "off-room" | "room";
+  huddleTranscription?: "off" | "room";
   huddleTranscript?:
     | Readonly<{ channelId: string; root?: string; parentId?: string }>
     | undefined;

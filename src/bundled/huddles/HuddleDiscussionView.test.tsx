@@ -268,6 +268,9 @@ it.each([false, true])(
         discussion={{
           ...discussion("failed"),
           ...(routed && { conversation: { channelId: "parent" } }),
+          postingLocation: routed
+            ? "a thread in #design"
+            : "the temporary Huddle channel",
         }}
         composer={<textarea aria-label="Message" />}
         older={() => {}}
@@ -275,9 +278,12 @@ it.each([false, true])(
         recover={() => {}}
       />,
     );
-    const notice = screen.queryByText(
-      /Anyone with access to the original conversation can read/,
-    );
-    expect(!!notice).toBe(routed);
+    expect(
+      screen.getByText(
+        routed
+          ? "Posting to a thread in #design. Anyone with access to this conversation can read messages sent here."
+          : "Posting to the temporary Huddle channel.",
+      ),
+    ).toBeTruthy();
   },
 );

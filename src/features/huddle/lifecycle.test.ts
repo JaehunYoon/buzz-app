@@ -13,11 +13,7 @@ import {
 } from "../relay/testing";
 import type { LiveCallbacks } from "../relay/live";
 import { createRelaySession } from "../relay/session";
-import {
-  huddleDescription,
-  huddleLifecycle,
-  huddleRoomMetadata,
-} from "./lifecycle";
+import { huddleDescription, huddleLifecycle } from "./lifecycle";
 const parent = "00000000-0000-4000-8000-000000000001",
   room = "00000000-0000-4000-8000-000000000002";
 const author = keypair(),
@@ -101,18 +97,6 @@ it("projects actual Huddle history cards and marked room metadata through the re
   } finally {
     owner.dispose();
   }
-});
-
-it("reads temporary-chat placement with transcription disabled from the creation labels", () => {
-  expect(
-    huddleRoomMetadata(huddleDescription(parent), [
-      ["t", "huddle:transcription:off-room"],
-    ]),
-  ).toEqual({
-    parent,
-    transcription: "off-room",
-    transcriptDestination: { channelId: parent },
-  });
 });
 
 it("ignores forged participation/end and preserves an authoritative end across later joins", () => {

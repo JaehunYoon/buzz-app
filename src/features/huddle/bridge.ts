@@ -2,11 +2,19 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { relayOrigin } from "../communities/destination";
 import type { ChannelSummary } from "../relay/contracts";
 
-export type HuddlePostTarget = "room" | "origin";
-export type HuddleTranscription = HuddlePostTarget | "off" | "off-room";
+export type HuddleTranscription = "off" | "room" | "origin";
 
 export function huddleCreatesCard(type: ChannelSummary["channelType"]) {
   return type === "stream" || type === "forum";
+}
+
+export function huddlePostingLocation(
+  name: string,
+  type: ChannelSummary["channelType"],
+  inThread: boolean,
+) {
+  const conversation = huddleCreatesCard(type) ? `#${name}` : name;
+  return inThread ? `a thread in ${conversation}` : conversation;
 }
 
 export type HuddleDestination = Readonly<{

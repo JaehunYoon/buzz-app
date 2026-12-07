@@ -13,7 +13,7 @@ import {
   huddleCreatesCard,
   type HuddleBridge,
   type HuddleDestination,
-  type HuddlePostTarget,
+  type HuddleTranscription,
   type HuddleUpdate,
 } from "./bridge";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
@@ -44,7 +44,7 @@ export type HuddleSnapshot = Readonly<{
 }>;
 type TranscriptDestination = NonNullable<ChannelSummary["huddleTranscript"]>;
 export type HuddleJoinTranscription = Readonly<{
-  mode: HuddlePostTarget;
+  mode: Exclude<HuddleTranscription, "off">;
   destination: TranscriptDestination;
 }>;
 
@@ -58,8 +58,7 @@ function joinTranscription(
     channel.cached ||
     channel.parentChannelId !== parent ||
     !channel.huddleTranscript ||
-    channel.huddleTranscription === "off" ||
-    channel.huddleTranscription === "off-room"
+    channel.huddleTranscription === "off"
   )
     return;
   return channel.huddleTranscription === "room"
@@ -508,8 +507,7 @@ export function createHuddles(
       (room
         ? !!consent
         : destination.transcription !== undefined &&
-          destination.transcription !== "off" &&
-          destination.transcription !== "off-room");
+          destination.transcription !== "off");
     let transcriptLookupFailed = false;
     let transcriptLookupPending = false;
     const transcriptError = (error: unknown) => {

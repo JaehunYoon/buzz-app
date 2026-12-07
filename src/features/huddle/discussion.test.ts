@@ -258,29 +258,6 @@ it("bounds native presentation and offers room-bound failure recovery", async ()
   }
 });
 
-it("keeps typed chat in the temporary channel when transcription is off", async () => {
-  const h = harness();
-  h.setParent();
-  h.metadata({
-    id: "room",
-    name: "Huddle",
-    huddle: true,
-    parentChannelId: "parent",
-    huddleTranscription: "off-room",
-    huddleTranscript: { channelId: "parent", root: "a".repeat(64) },
-  });
-  try {
-    await vi.waitFor(() => expect(h.discussion.writable()).toBe(true));
-    await h.discussion.send("A message for the Huddle");
-    expect(h.send).toHaveBeenCalledExactlyOnceWith(
-      "room",
-      "A message for the Huddle",
-    );
-  } finally {
-    h.dispose();
-  }
-});
-
 const legacyRoom = "33333333-3333-4333-8333-333333333333";
 const legacyMetadata: ChannelSummary = {
   id: legacyRoom,
@@ -332,8 +309,9 @@ it.each([false, true])(
       expect(h.discussion.writable()).toBe(false);
       if (!afterLoad) completeLifecycle([evidence(h)]);
       await vi.waitFor(() => {
-        expect(h.discussion.snapshot().conversation).toEqual({
-          channelId: "parent",
+        expect(h.discussion.snapshot()).toMatchObject({
+          conversation: { channelId: "parent" },
+          postingLocation: "Parent",
         });
         expect(h.discussion.writable()).toBe(true);
       });

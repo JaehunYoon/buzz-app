@@ -658,7 +658,7 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
 
-it.each(["off", "off-room", "origin"] as const)(
+it.each(["off", "origin"] as const)(
   "updates the running voice seat when late proof selects %s",
   async (policy) => {
     const f = setup();
@@ -670,12 +670,12 @@ it.each(["off", "off-room", "origin"] as const)(
       huddle: true,
       parentChannelId: "parent",
       huddleTranscript: { channelId: "parent" },
-      ...(policy !== "origin" && { huddleTranscription: policy }),
+      ...(policy === "off" && { huddleTranscription: "off" }),
     });
     await vi.waitFor(() => {
       const seat = required(f.seatArgs.get("a"));
       expect(seat.conversation.channelId).toBe("parent");
-      expect(seat.transcriptDisabled === true).toBe(policy !== "origin");
+      expect(seat.transcriptDisabled === true).toBe(policy === "off");
       expect(previous.signal.aborted).toBe(true);
     });
   },
