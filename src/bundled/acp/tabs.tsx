@@ -85,7 +85,8 @@ function rowProblems(rows: readonly Row[]): string[] {
       ? ["Name every variable that has a value."]
       : []),
     ...[...new Set(names.filter((name, i) => names.indexOf(name) !== i))].map(
-      (name) => `\`${name}\` is set more than once.`,
+      // Named as `problems` names it, so the two messages merge.
+      (name) => `\`${isPath(name) ? "PATH" : name}\` is set more than once.`,
     ),
   ];
 }

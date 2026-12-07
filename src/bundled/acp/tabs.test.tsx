@@ -174,11 +174,14 @@ it("shows one error when PATH and Path are both set", async () => {
   expect(saves).toHaveLength(0);
 });
 
-it("shows the PATH error once with rows Path, PATH and PATH", async () => {
+it.each([
+  ["Path", "PATH"],
+  ["Path", "Path"],
+])("shows the PATH error once with rows PATH, %s and %s", async (...added) => {
   mount();
   for (const [row, name] of [
-    [3, "Path"],
-    [4, "PATH"],
+    [3, added[0]],
+    [4, added[1]],
   ] as const) {
     await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
     await userEvent.type(
