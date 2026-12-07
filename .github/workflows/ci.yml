@@ -146,6 +146,10 @@ jobs:
           mkdir -p test-results/protection
           set -o pipefail
           ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command managed::tests window_state::tests 2>&1 | tee test-results/protection/native.log
+      - name: Native device-bound session tests
+        run: |
+          set -o pipefail
+          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- federated_identity:: dpop:: 2>&1 | tee test-results/protection/native-device-bound.log
       - name: Protection test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
