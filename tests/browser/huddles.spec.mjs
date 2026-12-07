@@ -902,6 +902,7 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
   await expect(
     active.getByRole("button", { name: "Huddle options" }),
   ).toBeFocused();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
   const leave = active.getByRole("button", {
     name: "Leave huddle",
     exact: true,

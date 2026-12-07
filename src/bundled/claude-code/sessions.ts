@@ -102,6 +102,8 @@ export type SessionsOptions = Readonly<{
   /** Called when a conversation's process starts, is sent a message, or
    * stops. */
   onChange?(): void;
+  /** The live process for this conversation was removed. */
+  onClose?(key: string): void;
 }>;
 
 type DeliveryOptions = Readonly<{
@@ -283,6 +285,7 @@ export class AgentSessions {
           ...(launch.protection
             ? { protection: launch.protection, discovery: true }
             : {}),
+          ...(launch.platform ? { platform: launch.platform } : {}),
           ...(launch.model ? { model: launch.model } : {}),
           ...(launch.effort ? { effort: launch.effort } : {}),
           systemPrompt: "",
@@ -910,6 +913,7 @@ export class AgentSessions {
     clearTimeout(live.timer);
     if (this.live.get(key) === live) {
       this.live.delete(key);
+      this.options.onClose?.(key);
       this.options.onChange?.();
     }
     void live.process.kill();
@@ -964,6 +968,8 @@ export class Spare {
     /** Changes when the tools it lists would; a spare listing others is not
      * handed over. */
     private readonly toolsKey: () => string = () => "",
+    /** The headers check of the env a spare starts with: no agent's own. */
+    private readonly inheritedHeaders?: () => Promise<boolean>,
   ) {}
 
   /** Wants a spare for one of `wheres`, or none when there are none. */
@@ -1032,6 +1038,9 @@ export class Spare {
       place: this.place(first),
       process: ClaudeProcess.spawn(this.spawn, {
         ...first,
+        ...(this.inheritedHeaders && {
+          inheritedHeaders: this.inheritedHeaders,
+        }),
         sessionId: this.newId(),
         tools: this.tools,
       }).catch((error) => {

@@ -39,7 +39,7 @@ import type { ChannelList, ChannelSummary } from "../relay/contracts";
 import type { UnreadSnapshot } from "../relay/unread";
 import type { Navigation } from "../navigation/controller";
 import type {
-  RegisteredSidebarSection,
+  RegisteredSidebarCard,
   SidebarSectionRow,
   SidebarSections,
 } from "./sidebar-sections-service";
@@ -50,6 +50,7 @@ import type {
   SidebarRow,
 } from "./sidebar-rows-service";
 import { SidebarRowsService } from "./sidebar-rows-service";
+import { sidebarRowsCard } from "./SidebarRowsCard";
 import {
   createRef,
   useState,
@@ -74,6 +75,11 @@ import { createAgentLibrary } from "../agents/library";
 import { localAgentsFixture } from "../agents/local-testing";
 import { forgetDefaultAgent, setDefaultAgent } from "../solo/default-agent";
 import type { RegisteredPage } from "../pages/service";
+
+// The once-per-device sidebar tour is covered by its own tests.
+vi.mock("../../bundled/channels/SidebarTour", () => ({
+  SidebarTour: () => null,
+}));
 
 beforeEach(() => {
   // jsdom has no layout; browser journeys own geometry. Only supply the API.
@@ -1173,15 +1179,17 @@ it("ignores local and legacy filter state", async () => {
 });
 
 it("preserves disabled contribution positions when active sections reorder", async () => {
-  const makeSection = (id: string): RegisteredSidebarSection => {
+  const makeSection = (id: string): RegisteredSidebarCard => {
     const rows = [{ id: `${id}-row`, label: `${id.toUpperCase()} item` }];
     return {
-      version: 1,
-      id,
-      title: id.toUpperCase(),
-      icon: "★",
-      rows: { snapshot: () => rows, subscribe: () => () => {} },
-      select: () => ({ version: 1, kind: "home" }),
+      ...sidebarRowsCard({
+        version: 1,
+        id,
+        title: id.toUpperCase(),
+        icon: "★",
+        rows: { snapshot: () => rows, subscribe: () => () => {} },
+        select: () => ({ version: 1, kind: "home" }),
+      }),
       key: `example.plugin/${id}`,
       pluginId: "example.plugin",
       revision: "one",
@@ -1189,7 +1197,7 @@ it("preserves disabled contribution positions when active sections reorder", asy
   };
   const [a, b, c] = ["a", "b", "c"].map(makeSection);
   assert(a && b && c);
-  let active: readonly RegisteredSidebarSection[] = [a, c];
+  let active: readonly RegisteredSidebarCard[] = [a, c];
   const listeners = new Set<() => void>();
   const registry: SidebarSections = {
     version: 1,
@@ -1231,6 +1239,11 @@ it("preserves disabled contribution positions when active sections reorder", asy
 
   expect(readView(scope, "channel-sidebar", {})).toMatchObject({
     contributionOrder: [
+      "pages",
+      "solo",
+      "starred",
+      "channels",
+      "dms",
       `plugin:${c.key}`,
       solo,
       `plugin:${b.key}`,
@@ -1248,6 +1261,26 @@ it("preserves disabled contribution positions when active sections reorder", asy
       "plugin:example.plugin/a",
     ]),
   );
+
+  // A card also moves past Buzz's own sections, without moving them.
+  const sidebarOrder = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
+  const before = sidebarOrder().filter((key) => !key?.startsWith("plugin:"));
+  await user.click(screen.getByRole("button", { name: "More actions for C" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move up" }));
+  await waitFor(() =>
+    expect(sidebarOrder().slice(-4)).toEqual([
+      "plugin:example.plugin/c",
+      "dms",
+      "plugin:example.plugin/b",
+      "plugin:example.plugin/a",
+    ]),
+  );
+  expect(sidebarOrder().filter((key) => !key?.startsWith("plugin:"))).toEqual(
+    before,
+  );
 });
 
 it("retries a contributed section after invalid rows recover", async () => {
@@ -1258,13 +1291,15 @@ it("retries a contributed section after invalid rows recover", async () => {
       id: string,
       title: string,
       snapshot: () => readonly SidebarSectionRow[],
-    ): RegisteredSidebarSection => ({
-      version: 1,
-      id,
-      title,
-      icon: "★",
-      rows: { snapshot, subscribe: () => () => {} },
-      select: () => ({ version: 1, kind: "home" }),
+    ): RegisteredSidebarCard => ({
+      ...sidebarRowsCard({
+        version: 1,
+        id,
+        title,
+        icon: "★",
+        rows: { snapshot, subscribe: () => () => {} },
+        select: () => ({ version: 1, kind: "home" }),
+      }),
       key: `example.plugin/${id}`,
       pluginId: "example.plugin",
       revision: "one",
@@ -2898,9 +2933,46 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     writeOrder: order,
   });
   await preferences.queries.ensure();
-  const h = fixture(preferences.queries, "ready", [
-    { id: "beta", name: "beta", channelType: "stream" },
-  ]);
+  const rows = [{ id: "c-row", label: "C item" }];
+  const card: RegisteredSidebarCard = {
+    ...sidebarRowsCard({
+      version: 1,
+      id: "c",
+      title: "C",
+      icon: "★",
+      rows: { snapshot: () => rows, subscribe: () => () => {} },
+      select: () => ({ version: 1, kind: "home" }),
+    }),
+    key: "example.plugin/c",
+    pluginId: "example.plugin",
+    revision: "one",
+  };
+  const cards = [card];
+  const registry: SidebarSections = {
+    version: 1,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [{ id: "beta", name: "beta", channelType: "stream" }],
+    registry,
+  );
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  // A plugin card placed after Later stays there when moving Work fails.
+  writeView(scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+    ],
+    scrollTop: 0,
+  });
   const user = userEvent.setup();
   const groups = () =>
     [
@@ -2908,6 +2980,10 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
         '[data-sidebar-section^="group:"]',
       ),
     ].map((section) => section.dataset.sidebarSection);
+  const sidebarKeys = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
   try {
     render(h.view("beta"));
     await waitFor(() =>
@@ -2923,6 +2999,14 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
       await screen.findByText("Couldn’t save the move for Work. offline"),
     ).toBeVisible();
     expect(groups()).toEqual(["group:work", "group:later"]);
+    const keys = sidebarKeys();
+    expect(keys.slice(keys.indexOf("group:work"))).toEqual([
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+      "dms",
+    ]);
     read.mockRejectedValueOnce(new Error("refresh failed"));
     await act(() => preferences.queries.refresh());
     const retry = screen.getByRole("button", { name: "Retry move" });
@@ -3531,6 +3615,61 @@ it("restores focus to the row when its menu closes", async () => {
   );
   expect(actionsButton).toHaveAttribute("aria-expanded", "false");
   await waitFor(() => expect(gamma).toHaveFocus());
+});
+
+it("tells row renderers and sort modes which row is open", async () => {
+  const seen = new Map<string, boolean>();
+  const registry = rowRegistry({
+    version: 1,
+    id: "order",
+    render: (row, Default) => {
+      seen.set(row.id, row.selected);
+      return Default;
+    },
+    sortModes: [
+      {
+        id: "open-first",
+        label: "Open first",
+        compare: (a, b) =>
+          Number(b.selected) - Number(a.selected) ||
+          a.label.localeCompare(b.label),
+      },
+    ],
+  });
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+      sort: { channels: "plugin:fixture0/order/open-first" },
+    }),
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const order = () =>
+    [...document.querySelectorAll("[data-channel-id]")].map((row) =>
+      row.getAttribute("data-channel-id"),
+    );
+  const mounted = render(h.view("gamma"));
+  await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+  expect(Object.fromEntries(seen)).toEqual({
+    alpha: false,
+    beta: false,
+    gamma: true,
+  });
+  mounted.rerender(h.view("beta"));
+  await waitFor(() => expect(order()).toEqual(["beta", "alpha", "gamma"]));
+  expect(seen.get("beta")).toBe(true);
+  expect(seen.get("gamma")).toBe(false);
+  preferences.dispose();
 });
 
 it("decorates live host rows and closes menus only when their row is hidden", async () => {
@@ -4518,7 +4657,7 @@ it("keeps active Team drags out of the Solo row context", async () => {
       ]),
   };
   const sources = [solo, team];
-  const emptySections: readonly RegisteredSidebarSection[] = [];
+  const emptySections: readonly RegisteredSidebarCard[] = [];
   const f = fixture(undefined, "ready", undefined, {
     version: 1,
     register() {},

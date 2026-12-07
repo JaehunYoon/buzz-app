@@ -745,23 +745,87 @@ it.each(
   },
 );
 
-it.each(
-  [
-    {
-      name: "task list",
-      source: "- [x] a\n- [ ] b\n- [ ] c",
-      selection: "a\n- [ ] b",
-    },
-    {
-      name: "table body rows",
-      source:
-        "| Column | Value |\n| --- | --- |\n| A | B |\n| C | D |\n| E | F |",
-      selection: "| A | B |\n| C | D |",
-    },
-  ].flatMap((sample) => [true, false].map((rich) => ({ ...sample, rich }))),
-)(
-  "preserves a partial $name selection through the document clipboard (rich=$rich)",
-  ({ source, selection, rich }) => {
+it.each([true, false])(
+  "preserves selected tasks and their states through the document clipboard (rich=%s)",
+  (rich) => {
+    const selected = "- [x] First\n- [ ] Second";
+    const source = `${selected}\n- [ ] Third`;
+    const h = mount({}, { initialValue: source });
+    const copied = copySelection(richInput(), 0, "First\nSecond".length);
+    expect(copied.text).toBe(selected);
+    const destination = replaceMarkdown(
+      h,
+      "- [ ] Other\n- [x] Second\n- [ ] Third",
+    );
+    selectText(destination, 0, "Other\nSecond".length);
+    pasteDocument(destination, copied.text, rich ? copied.html : "");
+    h.rerender({ source: true });
+    expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+      source,
+    );
+  },
+);
+
+it("copies nested list items without copying their unselected parent task", () => {
+  const children = "Parent\nChild one\nChild two";
+  const start = children.indexOf("Child one") + 1;
+  const plain = "- Parent\n  - Child one\n  - Child two";
+  const h = mount({}, { initialValue: plain });
+  const expected = copySelection(richInput(), start, children.length);
+  const task = replaceMarkdown(h, plain.replace("- Parent", "- [x] Parent"));
+  expect(copySelection(task, start, children.length)).toEqual(expected);
+});
+
+it.each([
+  ["Done", 4, "Task"],
+  ["DoneNext", 4, "Next"],
+] as const)(
+  "starts a new unchecked task when splitting %s",
+  (value, caret, next) => {
+    const h = mount({}, { initialValue: `- [x] ${value}` });
+    selectText(richInput(), caret, caret);
+    fireEvent.keyDown(richInput(), { key: "Enter" });
+    expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: next })).not.toBeChecked();
+    const markdown: string = h.change.mock.lastCall?.[0];
+    expect(markdown).toBeDefined();
+    cleanup();
+    mount({}, { initialValue: markdown });
+    expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: next })).not.toBeChecked();
+  },
+);
+
+it("keeps the original task checked when inserting a task above it", () => {
+  const h = mount({}, { initialValue: "- [x] Done" });
+  selectText(richInput(), 0, 0);
+  fireEvent.keyDown(richInput(), { key: "Enter" });
+  expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Task" })).not.toBeChecked();
+  const markdown: string = h.change.mock.lastCall?.[0];
+  expect(markdown).toBe("- [ ] &nbsp;\n- [x] Done");
+  cleanup();
+  mount({}, { initialValue: markdown });
+  expect(screen.getByRole("checkbox", { name: "Done" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Task" })).not.toBeChecked();
+});
+
+it("disables task checkboxes while the document editor is disabled", () => {
+  const h = mount({}, { initialValue: "- [ ] Draft" });
+  const checkbox = screen.getByRole("checkbox", { name: "Draft" });
+  expect(checkbox).toBeEnabled();
+  h.rerender({ disabled: true });
+  expect(checkbox).toBeDisabled();
+  h.rerender({ disabled: false });
+  expect(checkbox).toBeEnabled();
+});
+
+it.each([true, false])(
+  "preserves selected table rows through the document clipboard (rich=%s)",
+  (rich) => {
+    const source =
+      "| Column | Value |\n| --- | --- |\n| A | B |\n| C | D |\n| E | F |";
+    const selection = "| A | B |\n| C | D |";
     const h = mount({}, { initialValue: source });
     const start = source.indexOf(selection);
     const end = start + selection.length;

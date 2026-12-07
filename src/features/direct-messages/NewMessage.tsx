@@ -27,6 +27,7 @@ import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { DraftMentionRoster } from "../messages/draft-mention-roster";
+import { reserveDirectMessageMentions } from "../messages/mention-admission";
 import {
   attachmentDraft,
   clearAttachmentDraft,
@@ -278,6 +279,17 @@ export function NewMessage({
   const [error, setError] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
+  // Mentions follow the DM this message starts, from its first render.
+  const reservation = useRef<() => void>(undefined);
+  reservation.current ??= reserveDirectMessageMentions(draftChannel);
+  useEffect(() => {
+    reservation.current ??= reserveDirectMessageMentions(draftChannel);
+    const release = reservation.current;
+    return () => {
+      release();
+      reservation.current = undefined;
+    };
+  }, [draftChannel]);
   const attempt = useRef<AbortController | null>(null);
   const outbox = session.outbox;
   const operations = useSyncExternalStore(
@@ -569,14 +581,21 @@ export function NewMessage({
         );
         controller.signal.throwIfAborted();
         validateAgents();
+        // Anyone named outside the DM is a reference, as in a DM.
+        const members = new Set([
+          session.viewer,
+          ...recipients.map((person) => person.pubkey),
+        ]);
+        const tagged = draft.recipients.map((person) => person.pubkey);
+        const mentions = tagged.filter((key) => members.has(key));
         const messageId = sendWithOwnerMentions(
           session,
-          explicitRecipientIds,
+          explicitRecipientIds?.filter((key) => members.has(key)),
           () =>
             session.messages.send(
               id,
               content,
-              draft.recipients.map((person) => person.pubkey),
+              mentions,
               uploaded,
               {
                 key: recoveryKey,
@@ -587,6 +606,7 @@ export function NewMessage({
                   ...(starred ? { starred } : {}),
                 }),
               },
+              tagged.filter((key) => !members.has(key)),
             ),
         );
         current = {

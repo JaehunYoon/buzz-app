@@ -40,7 +40,8 @@ import type { ChannelDetailsCapability } from "../../features/relay/channel-deta
 import { SIDEBAR_REVEAL_BUDGET_MS } from "../../bundled/channels/useSidebarStartup";
 import { teamSidebarSource } from "../../bundled/channels/TeamSidebarSource";
 import type { RegisteredSidebarSectionSource } from "../../features/channel-navigation/sidebar-section-components";
-import type { RegisteredSidebarSection } from "../../features/channel-navigation/sidebar-sections-service";
+import type { RegisteredSidebarCard } from "../../features/channel-navigation/sidebar-sections-service";
+import { sidebarRowsCard } from "../../features/channel-navigation/SidebarRowsCard";
 stubAvatarBrowserApis();
 afterEach(() => {
   cleanup();
@@ -228,20 +229,22 @@ it("shows only chats and the Plugins card under a plugin restriction and restore
     },
     restrict: () => () => {},
   };
-  const contributions: readonly RegisteredSidebarSection[] = [
+  const contributions: readonly RegisteredSidebarCard[] = [
     {
-      version: 1,
-      id: "inventory",
+      ...sidebarRowsCard({
+        version: 1,
+        id: "inventory",
+        title: "Plugin heading",
+        icon: null,
+        rows: {
+          snapshot: () => sectionRows,
+          subscribe: () => () => {},
+        },
+        select: () => conversationTarget(scope, "team"),
+      }),
       key: "test.sidebar/inventory",
       pluginId: "test.sidebar",
       revision: "fixture",
-      title: "Plugin heading",
-      icon: null,
-      rows: {
-        snapshot: () => sectionRows,
-        subscribe: () => () => {},
-      },
-      select: () => conversationTarget(scope, "team"),
     },
   ];
   const sectionRows = [{ id: "plugin-row", label: "Plugin row" }];
@@ -683,7 +686,7 @@ it("contains a Solo render failure without rendering the failed inventory in its
     soloFailure.active = false;
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: "Retry sidebar" }));
+      .click(screen.getByRole("button", { name: /^Retry / }));
     expect(await screen.findByRole("button", { name: /^Chat$/ })).toBeVisible();
   } finally {
     soloFailure.active = false;

@@ -110,7 +110,7 @@ test.describe("Berd-style Solo project organization", () => {
   }) => {
     await page.goto(app.origin);
     await newChat(page);
-    const editor = page.locator('#new-chat-prompt [role="textbox"]');
+    const editor = page.locator('[data-new-chat-prompt] [role="textbox"]');
     await editor.fill("Keep this unsent idea");
     const original = await editor.elementHandle();
     await page

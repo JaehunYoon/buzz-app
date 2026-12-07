@@ -53,6 +53,24 @@ it.each([
 ])("leaves code/link/non-token context literal: %s", (content) => {
   expect(parts(content)).toEqual([{ text: content }]);
 });
+it.each([
+  // Each `[` of a run starts a label that ends at the same `]`.
+  ["a link after a run of [", `${"[".repeat(1_000)}@Mic](u) @Mic`, 1],
+  ["a run of [ with no link", `${"[".repeat(1_000)}@Mic @Mic`, 2],
+  ["a reference link after a run of ![", `${"![".repeat(500)}@Mic][r] @Mic`, 1],
+  ["a reference after a run of [", `[a]${"[".repeat(1_000)}@Mic]`, 0],
+  ["a second link", "[a](u) [@Mic](v) @Mic", 1],
+  ["destinations with no )", `${"[a](".repeat(1_000)}@Mic`, 1],
+  ["a destination after a run of [a](", `${"[a](".repeat(1_000)}@Mic)`, 0],
+  ["a destination on the next line", "[a]\n(@Mic)", 1],
+  ["a destination across a line", "[a](\n@Mic)", 1],
+  ["a reference on the next line", "[a]\n[@Mic]", 1],
+  ["a reference across a line", "[a][\n@Mic]", 1],
+])("binds names after link openers: %s", (_, content, bound) => {
+  const result = parts(content);
+  expect(result.filter((part) => part.target)).toHaveLength(bound);
+  expect(result.map((part) => part.text).join("")).toBe(content);
+});
 it("recognizes prose after a closed code span even when the span contained HTTPS", () => {
   expect(
     parts("`https://example.test @Mic` then @Mic").filter((p) => p.target),

@@ -21,6 +21,8 @@ type Place = Readonly<{
   channelId?: string;
   community?: true;
   root?: string;
+  /** The gateway/launcher session id saved beside this conversation, when present. */
+  launcherSessionId?: string;
   /** When it was last active; absent for a standalone turn's conversation,
    * which is read whatever its age. */
   at?: number;
@@ -141,6 +143,9 @@ export function conversationUsage(
     : place.channelId;
   return {
     id: String(place.conversation),
+    ...(place.launcherSessionId
+      ? { launcherSessionId: place.launcherSessionId }
+      : {}),
     ...(origin ? { channelId: origin } : {}),
     ...(!community && place.root ? { root: place.root } : {}),
     ...(asked ? { title: asked } : {}),

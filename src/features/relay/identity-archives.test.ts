@@ -410,6 +410,15 @@ it("keeps the shared empty list immutable and reads unpublished lists fresh in a
   list.push(target.pubkey);
   expect(archiveHides(archives, target.pubkey, viewer.pubkey)).toBe(true);
 });
+it("publishes the archive list as a stable array in a production build", async () => {
+  vi.stubEnv("DEV", false);
+  const h = harness();
+  await read(h, [snapshot()]);
+  const { archived } = h.archives.snapshot();
+  expect(archived).toEqual([target.pubkey]);
+  expect(Object.isFrozen(archived)).toBe(false);
+  expect(isStableArray(archived)).toBe(true);
+});
 it("keeps the last known archives while rereading", async () => {
   const h = harness();
   await read(h, [snapshot()]);
