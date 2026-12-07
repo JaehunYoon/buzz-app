@@ -150,6 +150,7 @@ import {
 } from "./message-tokens";
 import type { RelaySession } from "../relay/session";
 import {
+  clearView,
   conflictDraftKey,
   draftRetirementCursor,
   draftWasRetired,
@@ -2523,22 +2524,74 @@ function Composer({
           attachments.store.snapshot().length
         )
           return false;
+        // Save the text and its uploads durably before the queue removes
+        // its copy; a failed write leaves both where they were.
+        const filesKey = `${draftKey}:files`;
+        const draftBefore = viewRevision(scope, draftKey);
+        const filesBefore = viewRevision(scope, filesKey);
+        const unsaved = () =>
+          new Error(
+            "Couldn’t save the restored message on this device. It is still queued. Try Restore again.",
+          );
+        if (draftBefore === undefined || filesBefore === undefined)
+          throw unsaved();
+        const before = { draft: draftBefore, files: filesBefore };
+        // Recipients, picks and references are chosen again at send, as
+        // after Edit; the forward is part of the message itself.
+        // As saveDraft stores it, so its own save matches this revision.
+        const next = restoreChatLinks(
+          message.forward
+            ? { ...mentionDraft(message.text), forward: message.forward }
+            : mentionDraft(message.text),
+        );
+        const rollback = () => {
+          writing.current = true;
+          try {
+            for (const [key, revision] of [
+              [draftKey, before.draft],
+              [filesKey, before.files],
+            ] as const) {
+              if (viewRevision(scope, key) === revision) continue;
+              if (revision === null) clearView(scope, key);
+              else writeView(scope, key, JSON.parse(revision));
+            }
+          } catch {
+            // The queue row is kept, so nothing is lost.
+          } finally {
+            writing.current = false;
+          }
+        };
+        writing.current = true;
+        let saved: boolean;
+        try {
+          saved =
+            (!message.attachments.length ||
+              replaceView(
+                scope,
+                filesKey,
+                before.files,
+                message.attachments,
+              ) === "saved") &&
+            replaceView(scope, draftKey, before.draft, next) === "saved";
+        } finally {
+          writing.current = false;
+        }
+        if (!saved) {
+          rollback();
+          throw unsaved();
+        }
         const empty = valueRef.current;
         const undo = () => {
           attachments.store.clear();
           saveDraft(empty);
           input.current?.reset(empty);
+          rollback();
         };
         try {
           flushDraft();
           completion.invalidate();
           for (const attachment of message.attachments)
             attachments.store.addUploaded(attachment);
-          // Recipients, picks and references are chosen again at send, as
-          // after Edit; the forward is part of the message itself.
-          const next = message.forward
-            ? { ...mentionDraft(message.text), forward: message.forward }
-            : mentionDraft(message.text);
           saveDraft(next);
           field.reset(next);
           setLinkEdit(null);

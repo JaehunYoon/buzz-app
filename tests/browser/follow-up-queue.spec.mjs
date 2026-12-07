@@ -717,6 +717,22 @@ test("an interrupted Outbox write restores its text and upload to the composer",
     }),
   );
   await context.addInitScript(() => {
+    // Fails one part of the restored draft's durable save on demand.
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      const part = window.failRestoredDraft;
+      if (
+        part &&
+        key.startsWith("buzz-view.v1:") &&
+        !key.includes("follow-up:") &&
+        key.endsWith(':files"]') === (part === "files") &&
+        String(value).includes(
+          part === "files" ? "probe.pdf" : "Interrupted row",
+        )
+      )
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, ...rest) {
       const request = put.call(this, value, ...rest);
@@ -818,15 +834,67 @@ test("an interrupted Outbox write restores its text and upload to the composer",
   await composer.press("ControlOrMeta+a");
   await composer.press("Backspace");
   await expect(composer).toHaveText("");
+  const restoredForm = composer.locator("xpath=ancestor::form");
+  const draftViews = () =>
+    reopened.evaluate(() =>
+      Object.keys(localStorage)
+        .filter(
+          (key) =>
+            key.startsWith("buzz-view.v1:") &&
+            !key.includes("follow-up:") &&
+            /Interrupted row|probe\.pdf/.test(localStorage.getItem(key) ?? ""),
+        )
+        .map((key) => (key.endsWith(':files"]') ? "files" : "draft")),
+    );
+
+  // Either part failing to save keeps the queued copy and the empty draft.
+  for (const part of ["files", "draft"]) {
+    await reopened.evaluate((value) => {
+      window.failRestoredDraft = value;
+    }, part);
+    await row.hover();
+    await restore.click();
+    await expect(
+      reopened.getByText(
+        "Couldn’t save the restored message on this device. It is still queued. Try Restore again.",
+      ),
+    ).toBeVisible();
+    await expect(row).toBeVisible();
+    await expect(composer).toHaveText("");
+    await expect(restoredForm).not.toContainText("probe.pdf");
+    expect(await saved(reopened)).toHaveLength(1);
+    expect(await draftViews()).toEqual([]);
+    await reopened.screenshot({
+      path: testInfo.outputPath(`restore-${part}-failed.png`),
+    });
+  }
+  await reopened.evaluate(() => {
+    window.failRestoredDraft = undefined;
+  });
+
   await row.hover();
   await restore.click();
   await expect(queue).toHaveCount(0);
   await expect(composer).toHaveText("Interrupted row");
-  const restoredForm = composer.locator("xpath=ancestor::form");
   await expect(restoredForm).toContainText("probe.pdf");
   await expect.poll(async () => (await saved(reopened)).length).toBe(0);
+  expect((await draftViews()).sort()).toEqual(["draft", "files"]);
   expect(sent()).toHaveLength(0);
   await reopened.screenshot({ path: testInfo.outputPath("restored.png") });
+
+  // Both parts survive a reload before the deliberate send.
+  await reopened.reload();
+  await openPage(reopened, "Messages");
+  if (await notice.isVisible())
+    await notice.getByRole("button", { name: "Don’t resume" }).click();
+  await reopened
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .locator(`[data-solo-destination-id="${chat}"]`)
+    .click();
+  await expect(composer).toHaveText("Interrupted row");
+  await expect(restoredForm).toContainText("probe.pdf");
+  await expect(queue).toHaveCount(0);
+  expect(sent()).toHaveLength(0);
 
   await composer.press("Enter");
   await expect.poll(() => sent().length).toBe(1);
