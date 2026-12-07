@@ -650,7 +650,10 @@ pub(crate) fn huddle_window_action<R: tauri::Runtime>(
         }
     } else if matches!(
         action,
-        Action::DirectAudio | Action::AgentCrossTalk | Action::LiveTranscript | Action::Transcription
+        Action::DirectAudio
+            | Action::AgentCrossTalk
+            | Action::LiveTranscript
+            | Action::Transcription
     ) {
         if !matches!(text.as_deref(), Some("on" | "off")) {
             return Err("Invalid Huddle routing setting".into());
