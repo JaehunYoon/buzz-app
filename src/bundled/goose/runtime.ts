@@ -1406,7 +1406,7 @@ export class GooseRuntime {
             async (signal) => {
               const text = await prompt();
               if (text === undefined || !delivery.current())
-                return { ok: true };
+                return { ok: true, undelivered: true as const };
               signal.throwIfAborted();
               entry.handle = agent;
               entry.team = team ?? "";

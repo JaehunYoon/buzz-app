@@ -2003,7 +2003,7 @@ export class ClaudeRuntime {
               entry.memory = await this.core(agent.key);
               const text = await prompt();
               if (text === undefined || !delivery.current())
-                return { ok: true };
+                return { ok: true, undelivered: true as const };
               signal.throwIfAborted();
               entry.handle = agent;
               entry.team = team ?? "";

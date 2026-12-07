@@ -2310,6 +2310,31 @@ describe("GooseRuntime", () => {
     });
   });
 
+  it("reports an unsent community reminder if custody changes while building its prompt", async () => {
+    const f = setup();
+    let current = true;
+    try {
+      await expect(
+        f.runtime.runOnce({
+          delivery: {
+            agent: f.agent,
+            config: { ...DEFAULT_CONFIG, scope: "community" },
+            current: () => current,
+          },
+          key: "timer/daily",
+          signal: new AbortController().signal,
+          prompt: async () => {
+            current = false;
+            return "Check status";
+          },
+        } as unknown as Parameters<typeof f.runtime.runOnce>[0]),
+      ).resolves.toMatchObject({ undelivered: true });
+      expect(f.goose()).toBeUndefined();
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("records a one-off session but not its timer while Usage is off, and removes what was kept past keeping", async () => {
     const items = new Map<string, string>();
     const agentStore = localStore({

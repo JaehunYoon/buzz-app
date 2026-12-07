@@ -7,9 +7,11 @@ import {
 } from "./attention";
 import { fileStore } from "./state";
 import {
+  cancelTimerReservations,
   STORAGE_KEY,
   TEAMS_KEY,
   readRecords,
+  readSavedRecord,
   recordKey,
   readTeams,
   setAttention,
@@ -19,6 +21,11 @@ import {
   writeTeams,
   type AgentRecord,
 } from "./store";
+import {
+  timerRetryCurrent,
+  timerRetryInterestPauseId,
+  type WakeRecord,
+} from "./wake-ledger";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 
 const pubkey = "a".repeat(64);
@@ -27,6 +34,80 @@ const record: AgentRecord = {
   attention: {},
   config: { word: "hi" },
 };
+
+it.each(["Attention", "Interest"] as const)(
+  "preserves %s retry fences through an older settings write",
+  async (setting) => {
+    const disk = sharedFiles();
+    const storage = disk.open();
+    const slug = "interest/default";
+    const interest = { type: "interest", instructions: "Be brief." } as const;
+    const { interestPauseIds: _, ...first } = setAttention(
+      record,
+      slug,
+      interest,
+      7,
+    );
+    const current =
+      setting === "Attention"
+        ? cancelTimerReservations(first)
+        : setAttention(first, slug, { ...interest, paused: true }, 8);
+    const resumed = setAttention(current, slug, interest, 9);
+    const timer = {
+      type: "timer",
+      interest_id: "default",
+      prompt: "check in",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 7,
+      max_occurrences: 1,
+      expires_at: null,
+    } as const;
+    const retry = (
+      saved: AgentRecord,
+    ): Extract<WakeRecord, { timer: unknown }> => ({
+      v: 1,
+      agent: pubkey,
+      occurrence: "retry:check",
+      anchor: { id: pubkey, at: 7 },
+      route: {},
+      retryOf: "original",
+      at: 7,
+      timer: {
+        slug: "watch/tick",
+        generation: "schedule",
+        n: 1,
+        armedAt: 7,
+        nextDue: 67,
+        revision: "revision",
+        content: { timer },
+      },
+      timerRetryCancellationId: saved.timerRetryCancellationId ?? null,
+      timerRetryInterestPauseId: timerRetryInterestPauseId(saved, timer),
+    });
+    await writeRecord(storage, resumed);
+    const key = recordKey(pubkey);
+    const stored = await storage.read(key);
+    if (!stored) throw new Error("Expected saved settings");
+    const {
+      timerRetryCancellationId: _cancellation,
+      interestPauseIds: __,
+      ...older
+    } = JSON.parse(stored);
+    await disk
+      .open()
+      .set(key, JSON.stringify({ ...older, config: { word: "changed" } }));
+    const reopened = disk.open();
+    const reloaded = readRecords(reopened)[pubkey];
+    if (!reloaded) throw new Error("Expected reopened settings");
+    expect(reloaded.config).toEqual({ word: "changed" });
+    expect(await readSavedRecord(reopened, pubkey)).toEqual(reloaded);
+    expect({
+      current: timerRetryCurrent(retry(resumed), reloaded),
+      cancelled: timerRetryCurrent(retry(first), reloaded),
+    }).toEqual({ current: true, cancelled: false });
+  },
+);
 
 it("round-trips records and drops attention objects a reader would ignore", async () => {
   const storage = memoryStorage();

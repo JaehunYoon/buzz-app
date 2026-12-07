@@ -4860,6 +4860,31 @@ it("keeps community wake attribution on the shared session and reports a fallbac
   }
 });
 
+it("reports an unsent community reminder if custody changes while building its prompt", async () => {
+  const f = setup([]);
+  let current = true;
+  try {
+    await expect(
+      f.runtime.runOnce({
+        delivery: {
+          agent: f.agent,
+          config: { ...DEFAULT_CONFIG, scope: "community" },
+          current: () => current,
+        },
+        key: "timer/daily",
+        signal: new AbortController().signal,
+        prompt: async () => {
+          current = false;
+          return "Check status";
+        },
+      } as unknown as Parameters<typeof f.runtime.runOnce>[0]),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(f.claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("keeps a protected agent's pinned launch unattributed, saying so", async () => {
   const f = setup([], { env: onGateway, nativeHistory: [] });
   const noted = vi.spyOn(

@@ -255,6 +255,56 @@ export const STORAGE_KEY = "buzz.agents.v1";
  * agents and share this storage never write over each other's records. */
 export const RECORD_PREFIX = "buzz.agent.v1:";
 export const recordKey = (key: AgentKey) => `${RECORD_PREFIX}${key}`;
+export const TIMER_RETRY_FENCES_PREFIX = "buzz.agent.timer-retry-fences.v1:";
+const timerRetryFencesKey = (key: AgentKey) =>
+  `${TIMER_RETRY_FENCES_PREFIX}${key}`;
+type TimerRetryFences = Pick<
+  AgentRecord,
+  "timerRetryCancellationId" | "interestPauseIds"
+>;
+
+function timerRetryFences(
+  value: TimerRetryFences | undefined,
+  attention: AgentRecord["attention"],
+): TimerRetryFences {
+  return {
+    ...(typeof value?.timerRetryCancellationId === "string" && {
+      timerRetryCancellationId: value.timerRetryCancellationId,
+    }),
+    ...(value?.interestPauseIds && {
+      interestPauseIds: Object.fromEntries(
+        Object.entries(value.interestPauseIds).filter(
+          ([slug, id]) =>
+            attention[slug]?.value.type === "interest" &&
+            typeof id === "string",
+        ),
+      ),
+    }),
+  };
+}
+
+function withRetryFences(record: AgentRecord, text: string | null) {
+  const saved = parsed(text);
+  if (!saved || typeof saved !== "object" || Array.isArray(saved))
+    return record;
+  const {
+    timerRetryCancellationId: _,
+    interestPauseIds: __,
+    ...settings
+  } = record;
+  return {
+    ...settings,
+    ...timerRetryFences(saved as TimerRetryFences, record.attention),
+  };
+}
+
+export function keepSavedRetryFences(storage: AgentStore, record: AgentRecord) {
+  return withRetryFences(
+    record,
+    storage.get(timerRetryFencesKey(record.pubkey)),
+  );
+}
+
 const PUBKEY = /^[0-9a-f]{64}$/;
 /** Whether an older reader cannot apply this Interest: it is paused, or has a
  * title or summary its validator rejects. Its watches are saved in an envelope
@@ -283,14 +333,19 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
   const records: Record<string, AgentRecord> = {};
   for (const [key, record] of Object.entries(stored)) {
     const read = readRecord(key, record);
-    if (read) records[key] = read;
+    if (read) records[key] = keepSavedRetryFences(storage, read);
   }
   return records;
 }
 
 export async function readSavedRecord(storage: AgentStore, key: AgentKey) {
   const saved = await storage.read(recordKey(key), { waitForPending: false });
-  return readRecord(key, parsed(saved) as AgentRecord | undefined);
+  const record = readRecord(key, parsed(saved) as AgentRecord | undefined);
+  if (!record) return undefined;
+  return withRetryFences(
+    record,
+    await storage.read(timerRetryFencesKey(key), { waitForPending: false }),
+  );
 }
 
 function parsed(text: string | null): unknown {
@@ -474,18 +529,7 @@ function readRecord(
         }
       : {}),
     timers,
-    ...(typeof record.timerRetryCancellationId === "string"
-      ? { timerRetryCancellationId: record.timerRetryCancellationId }
-      : {}),
-    ...(record.interestPauseIds && {
-      interestPauseIds: Object.fromEntries(
-        Object.entries(record.interestPauseIds).filter(
-          ([slug, id]) =>
-            attention[slug]?.value.type === "interest" &&
-            typeof id === "string",
-        ),
-      ),
-    }),
+    ...timerRetryFences(record, attention),
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
@@ -523,8 +567,11 @@ export async function splitLegacyRecords(
 }
 
 /** Removes a membership's record. */
-export function removeRecord(storage: AgentStore, key: AgentKey) {
-  return storage.set(recordKey(key), null);
+export async function removeRecord(storage: AgentStore, key: AgentKey) {
+  if (storage.get(recordKey(key)) !== null)
+    await storage.set(recordKey(key), null);
+  if ((await storage.read(timerRetryFencesKey(key))) !== null)
+    await storage.set(timerRetryFencesKey(key), null);
 }
 
 /** A record as it is saved. */
@@ -622,7 +669,23 @@ function skippedValue(
 }
 
 /** Saves one record, when it changed. */
-export async function writeRecord(storage: AgentStore, record: AgentRecord) {
+export async function writeRecord(
+  storage: AgentStore,
+  record: AgentRecord,
+  previous?: AgentRecord,
+) {
+  // Older writers replace the settings record but leave this key alone.
+  // Save cancellation first so a partial write cannot reenable a retry.
+  const fenceKey = timerRetryFencesKey(record.pubkey);
+  const fences = JSON.stringify(timerRetryFences(record, record.attention));
+  const prior = JSON.stringify(
+    timerRetryFences(previous, previous?.attention ?? {}),
+  );
+  if (fences !== prior || (fences !== "{}" && storage.get(fenceKey) === null)) {
+    const saved = await storage.read(fenceKey);
+    if (saved !== fences && (fences !== prior || saved === null))
+      await storage.set(fenceKey, fences);
+  }
   const text = recordText(record);
   const key = recordKey(record.pubkey);
   if (storage.get(key) !== text || (await storage.read(key)) !== text)

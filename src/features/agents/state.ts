@@ -33,6 +33,7 @@ import {
   RECORD_PREFIX,
   STORAGE_KEY,
   TEAMS_KEY,
+  TIMER_RETRY_FENCES_PREFIX,
   UNFINISHED_KEY,
 } from "./store";
 
@@ -49,6 +50,7 @@ export function isAgentKey(key: string) {
     key.startsWith(CATCH_UP_PREFIX) ||
     key.startsWith(INTERRUPTED_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    key.startsWith(TIMER_RETRY_FENCES_PREFIX) ||
     // Saved wakes, each recorded before it is handed to a harness.
     key.startsWith(WAKE_PREFIX) ||
     key.startsWith(CODEX_KEYED_WAKE_PREFIX) ||
