@@ -96,14 +96,12 @@ it("finds an older thread Huddle when discovery recovers without a new cursor", 
   const store = createRelaySession(null);
   const root = "a".repeat(64);
   const now = Math.floor(Date.now() / 1000);
-  const target = {
-    id: "b".repeat(64),
-    pubkey: creator,
+  const target = signed(keypair(), {
     kind: 48100,
     created_at: now - 80,
     tags: [["h", parent]],
     content: JSON.stringify({ ephemeral_channel_id: room, thread_root: root }),
-  };
+  });
   const newer = Array.from({ length: 30 }, (_, index) => ({
     ...target,
     id: (index + 1).toString(16).padStart(64, "0"),
@@ -122,7 +120,7 @@ it("finds an older thread Huddle when discovery recovers without a new cursor", 
     reject = fail;
   });
   const read = vi
-    .fn<typeof store.session.read>()
+    .fn<typeof store.session.readRemote>()
     .mockReturnValueOnce(pending)
     .mockResolvedValue([target]);
   const session = {
@@ -138,7 +136,7 @@ it("finds an older thread Huddle when discovery recovers without a new cursor", 
       refresh: async () => {},
       dispose() {},
     }),
-    read,
+    readRemote: read,
   };
   const { result, unmount } = renderHook(() =>
     useIncomingHuddle(session, parent, root),

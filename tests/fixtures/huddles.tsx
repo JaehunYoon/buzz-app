@@ -189,6 +189,26 @@ const roomAdministration = {
 const transcriptionFixture = new URLSearchParams(location.search).has(
   "transcription",
 );
+const readFixture = async (
+  filters: readonly { kinds?: readonly number[] }[],
+) => {
+  if (invitePicker && filters.some((filter) => filter.kinds?.includes(39002)))
+    return [
+      {
+        id: "89".repeat(32),
+        pubkey: viewer,
+        kind: 39002,
+        created_at: 1,
+        content: "",
+        tags: [
+          ["d", roomId],
+          ["p", viewer, "owner"],
+        ],
+        sig: "",
+      },
+    ];
+  return legacyRoom ? [lifecycleEvent(48101, startedAt)] : [];
+};
 const session = {
   ...store.session,
   ...(transcriptionFixture && {
@@ -366,24 +386,8 @@ const session = {
       return messageId;
     },
   },
-  read: async (filters: readonly { kinds?: readonly number[] }[]) => {
-    if (invitePicker && filters.some((filter) => filter.kinds?.includes(39002)))
-      return [
-        {
-          id: "89".repeat(32),
-          pubkey: viewer,
-          kind: 39002,
-          created_at: 1,
-          content: "",
-          tags: [
-            ["d", roomId],
-            ["p", viewer, "owner"],
-          ],
-          sig: "",
-        },
-      ];
-    return legacyRoom ? [lifecycleEvent(48101, startedAt)] : [];
-  },
+  read: readFixture,
+  readRemote: readFixture,
   media: (url: string) =>
     url.startsWith("https://fixture.example/media/") && url.endsWith(".png")
       ? "/tests/fixtures/design-system/assets/avatar.png"

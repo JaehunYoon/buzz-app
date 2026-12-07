@@ -48,7 +48,7 @@ function harness(
   let partial = false;
   const accessListeners = new Set<() => void>();
   const store = createRelaySession(null);
-  const read = vi.fn<typeof store.session.read>(async () => []);
+  const read = vi.fn<typeof store.session.readRemote>(async () => []);
   const snapshotRead = vi.fn<NonNullable<typeof store.session.snapshotRead>>(
     async () => [],
   );
@@ -80,6 +80,7 @@ function harness(
     session: {
       ...store.session,
       read,
+      readRemote: read,
       snapshotRead,
       relayAuthor: relayKey.pubkey,
       outbox: writes.outbox,

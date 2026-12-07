@@ -3,6 +3,8 @@ import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelayData } from "../../features/relay/service";
 import type { Huddles } from "../../features/huddle/service";
 import { huddleLifecycle } from "../../features/huddle/lifecycle";
+import { readEventPages } from "../../features/relay/event-pages";
+import type { EventData } from "../../features/relay/events";
 import { HeadphonesIcon, PhoneEndIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useRelayConnection } from "../../features/relay/react";
@@ -61,9 +63,14 @@ export function HuddleCard({
     call.room === room &&
     call.destination?.scope === connection.scope &&
     call.phase === "connected";
+  const threaded = message.huddle?.threaded === true;
   useEffect(() => {
     setLoaded(false);
-    const view = connection.session.observe([
+    const abort = new AbortController();
+    const session = connection.session;
+    let starts: readonly EventData[] = [];
+    let requestedStart = false;
+    const view = session.observe([
       {
         kinds: [48100, 48101, 48102, 48103],
         "#h": [message.channelId],
@@ -72,25 +79,65 @@ export function HuddleCard({
     ]);
     const update = () => {
       const state = view.snapshot();
-      setHistory(
-        huddleLifecycle(
-          state.events,
-          room,
-          message.channelId,
-          connection.session.relayAuthor,
-        ),
+      const lifecycle = huddleLifecycle(
+        [...state.events, ...starts],
+        room,
+        message.channelId,
+        session.relayAuthor,
       );
-      // A failed read still leaves the verified start row and retained live evidence usable.
-      setLoaded(state.status === "ready" || state.status === "error");
+      setHistory(lifecycle);
+      const settled = state.status === "ready" || state.status === "error";
+      setLoaded(settled);
+      if (
+        !settled ||
+        !threaded ||
+        lifecycle.cardId === message.id ||
+        requestedStart ||
+        message.createdAt + 3600 <= Date.now() / 1000
+      )
+        return;
+      requestedStart = true;
+      // Participation events can fill the mixed page. Keep the start lookup
+      // separate and scoped to the author of this card.
+      void readEventPages(
+        (filters) =>
+          session.readRemote(filters, {
+            signal: abort.signal,
+            priority: "foreground",
+          }),
+        {
+          kinds: [48100],
+          "#h": [message.channelId],
+          authors: [message.authorId],
+          since: message.createdAt,
+          limit: 30,
+        },
+      ).then(
+        (events) => {
+          if (abort.signal.aborted) return;
+          starts = events;
+          update();
+        },
+        () => {},
+      );
     };
     const stop = view.subscribe(update);
     update();
     void view.refresh();
     return () => {
+      abort.abort();
       stop();
       view.dispose();
     };
-  }, [connection.session, message.channelId, room]);
+  }, [
+    connection.session,
+    message.authorId,
+    message.channelId,
+    message.createdAt,
+    message.id,
+    room,
+    threaded,
+  ]);
   const endedAt = message.huddle?.endedAt ?? history.endedAt;
   const ended = message.huddle?.state === "ended" || endedAt !== undefined;
   // A standalone start row is itself a relay-verified announcement. A

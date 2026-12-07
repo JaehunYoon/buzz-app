@@ -71,7 +71,7 @@ export async function readHuddleDiscovery(
 ) {
   const filters = huddleDiscoveryFilters(parent);
   const read = (page: readonly ReadFilter[]) =>
-    session.read(page, { signal, priority: "foreground", fresh: true });
+    session.readRemote(page, { signal, priority: "foreground" });
   const head = await read(filters);
   const pages = await Promise.all(
     filters.map((filter) =>

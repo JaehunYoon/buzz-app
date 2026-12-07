@@ -560,15 +560,21 @@ export function createHuddles(
         });
         if (!valid(attempt)) return;
         const metadata = connection.session.channels.get?.(roomId);
-        const origin =
-          metadata?.parentChannelId === destination.channelId &&
-          !metadata.cached
-            ? metadata.huddleTranscript
-            : undefined;
-        if (!origin)
+        if (!metadata || metadata.cached)
           throw new Error(
             "The Huddle’s transcript destination is unavailable.",
           );
+        const origin =
+          metadata.parentChannelId === destination.channelId
+            ? metadata.huddleTranscript
+            : undefined;
+        if (!origin) {
+          if (wantsTranscript)
+            transcriptError(
+              "The Huddle’s transcript destination is unavailable.",
+            );
+          return;
+        }
         const { root: _launchRoot, ...place } = destination;
         const { transcriptError: previousError, ...call } = snapshot;
         update({
