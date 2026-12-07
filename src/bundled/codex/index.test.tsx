@@ -1,9 +1,18 @@
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 // @vitest-environment jsdom
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentType, SessionUsage } from "../../features/agents/service";
 import type { HostProcessOptions } from "../../features/host/service";
 import { merge } from "../usage/stats";
+import { UsagePage } from "../usage/UsagePage";
 import type { Wire } from "./rpc";
 import { CodexLogoIcon } from "../../shared/design-system/icons";
 import { CodexRuntime } from "./runtime";
@@ -753,4 +762,90 @@ it("across restarts, reuses a settled conversation's cache, counts each timer on
   const fresh = await open(day0 + 34 * DAY - 90 * DAY);
   expect(ids(fresh)).toEqual([["talk", undefined]]);
   expect(ids(merge(warm, fresh))).toEqual([["talk", undefined]]);
+});
+
+it("never compares a Codex total with a period whose timer and watch spend has expired", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const registered = applied();
+  if (!registered?.usage) throw new Error("Codex usage is not registered");
+  const DAY = 86_400_000;
+  const noon = new Date().setHours(12, 0, 0, 0);
+  /** $1 of tokens at `daysAgo`, with its record's end when it has one. */
+  const spent = (id: string, daysAgo: number, more = {}): SessionUsage => {
+    const at = noon - daysAgo * DAY;
+    return {
+      id,
+      revision: id,
+      gaps: [],
+      startedAt: at,
+      lastAt: at,
+      observations: [
+        {
+          at,
+          model: "claude-opus-5-5",
+          tokens: { input: 250_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+      ...more,
+    };
+  };
+  // A daily timer at $1 a day, its turns before the record's 32 days gone,
+  // and a conversation from 60 days ago, whose transcript stays.
+  const sessions = [
+    ...Array.from({ length: 32 }, (_, day) =>
+      spent(`timer-${day}`, day, {
+        wake: "timer/daily",
+        expiresAt: noon - day * DAY + 32 * DAY,
+      }),
+    ),
+    spent("talk", 60, { channelId: "chan" }),
+  ];
+  const sol = {
+    key: "s".repeat(64),
+    pubkey: "s".repeat(64),
+    name: "Sol",
+    type: "buzz.codex/codex",
+    owner: "f".repeat(64),
+    relay: "wss://relay.example.com",
+    place: "here",
+  };
+  const snapshot = { status: "ready", agents: [sol], running: [sol] };
+  // The registered type as is, reading these sessions.
+  const types = [
+    {
+      ...registered,
+      key: "buzz.codex/codex",
+      usage: async (_: unknown, { since }: { since: number }) =>
+        sessions.filter((session) => session.lastAt >= since),
+    },
+  ];
+  const agents = {
+    snapshot: () => snapshot,
+    types: () => types,
+    subscribe: () => () => {},
+    conversationReads: () => ({ ownerReadable: () => true }),
+  };
+  render(<UsagePage agents={agents as never} open={vi.fn()} />);
+  const hero = await screen.findByRole("region", { name: "Estimated cost" });
+  expect(within(hero).getByText("$30.00")).toBeTruthy();
+  expect(hero.textContent).not.toContain("previous 30 days");
+  const user = userEvent.setup();
+  const period = async (name: string) => {
+    await user.click(screen.getByRole("combobox", { name: "Period" }));
+    await user.click(await screen.findByRole("option", { name }));
+    return screen.getByRole("region", { name: "Estimated cost" });
+  };
+  const week = await period("Last 7 days");
+  expect(within(week).getByText("$7.00")).toBeTruthy();
+  expect(week.textContent).toContain("No change from the previous 7 days");
+  const quarter = await period("Last 3 months");
+  await waitFor(() => expect(within(quarter).getByText("$33.00")).toBeTruthy());
+  cleanup();
 });

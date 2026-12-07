@@ -22,6 +22,7 @@ import {
   withWakes,
 } from "../../features/agents/session-usage";
 import {
+  STANDALONE_DAYS,
   standaloneEnds,
   standaloneSessions,
   usageOn,
@@ -431,6 +432,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     recommends: (candidate) => providerController.recommends(candidate),
     ...(spawn &&
       readFile && {
+        // A one-off turn's usage is kept only as long as its record, so
+        // older totals may lack timer and watch spend.
+        usageDays: STANDALONE_DAYS,
         usage: async (agent, { since, signal }) => {
           if (await ctx.agents.inspectExecution(agent.key))
             throw new Error("Usage is unavailable for remote Codex agents.");
