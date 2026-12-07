@@ -89,6 +89,9 @@ function armPending(
   };
 }
 
+/** The sidebar renders a Plugins list, shown or not. A contributed sidebar
+ * can leave it out. */
+const pluginListRendered = () => !!document.querySelector("nav.shell-pages");
 /** The sidebar's Plugins list, when it is rendered and shown. */
 const pluginList = () => {
   const list = document.querySelector<HTMLElement>("nav.shell-pages");
@@ -150,6 +153,10 @@ type ListKeys = {
   open(key: string): void;
   leave(): void;
   end(): void;
+  /** The press-time viewer, community and relay session still apply. */
+  inScope(): boolean;
+  /** Calls back on a viewer, community or relay session change. */
+  watchScope(changed: () => void): () => void;
   /** Holds a key the list used until it is released. */
   hold(code: string): void;
   pages(): readonly RegisteredPage[];
@@ -158,11 +165,18 @@ type ListKeys = {
 /**
  * While on, the list takes digits, arrows, Return, Space and Escape before its
  * rows do; Tab and anything modified go on as usual. Focus leaving the list,
- * a click, or the window losing focus ends it. Attached as the mode starts, so
+ * a click, the window losing focus, the list going, or a viewer, community
+ * or relay session change ends it. Attached as the mode starts, so
  * the very first key or blur after entry already reaches it.
  */
 function listenWhileOn(list: HTMLElement, keys: ListKeys) {
   const keydown = (event: KeyboardEvent) => {
+    // The numbers belong to the press's community and session. Escape still
+    // leaves, to the main content when the field it found is out of scope.
+    if (!keys.inScope() && event.key !== "Escape") {
+      keys.end();
+      return;
+    }
     // Tab moves on through the page as it always does; the numbers go.
     if (event.key === "Tab") {
       keys.end();
@@ -214,12 +228,23 @@ function listenWhileOn(list: HTMLElement, keys: ListKeys) {
   // A click into a guest page or another app takes the keyboard without a
   // focusout or a pointerdown here.
   const blurred = () => keys.end();
-  // WebKit sends no focusout when the focused row itself is removed, such as
-  // by unpinning its plugin, so a removal that takes focus ends it too.
+  // WebKit sends no focusout when the focused row is removed, such as by
+  // unpinning its plugin, or when the whole list is, as a community switch
+  // renders a new one. The document is watched so the list's own removal is
+  // seen too.
   const removed = new MutationObserver(() => {
-    if (!list.isConnected || !list.contains(document.activeElement)) keys.end();
+    if (
+      !list.isConnected ||
+      !list.contains(document.activeElement) ||
+      !keys.inScope()
+    )
+      keys.end();
   });
-  removed.observe(list, { childList: true, subtree: true });
+  removed.observe(document.body, { childList: true, subtree: true });
+  // A session can change under the same rows, with nothing removed.
+  const unwatch = keys.watchScope(() => {
+    if (!keys.inScope()) keys.end();
+  });
   list.addEventListener("keydown", keydown, true);
   list.addEventListener("focusout", focusout);
   window.addEventListener("pointerdown", pointer, true);
@@ -227,6 +252,7 @@ function listenWhileOn(list: HTMLElement, keys: ListKeys) {
   return () => {
     window.removeEventListener("blur", blurred);
     removed.disconnect();
+    unwatch();
     list.removeEventListener("keydown", keydown, true);
     list.removeEventListener("focusout", focusout);
     window.removeEventListener("pointerdown", pointer, true);
@@ -315,6 +341,9 @@ export function usePluginKeys({
       const list = pluginList();
       if (pending?.stale() || (!list && frames <= 0)) {
         actions.current?.stopShowing();
+        // A press that gives up hides the sidebar it showed.
+        shown.restore?.();
+        shown.restore = undefined;
         return;
       }
       if (!list) {
@@ -368,6 +397,15 @@ export function usePluginKeys({
         open: (key) => actions.current?.open(key),
         leave: () => actions.current?.leave(),
         end: () => actions.current?.end(),
+        inScope,
+        watchScope: (changed) => {
+          const community = communities.subscribe(changed);
+          const relay = communities.relay.subscribe(changed);
+          return () => {
+            community();
+            relay();
+          };
+        },
         hold: (code) => {
           held.current = code;
         },
@@ -428,10 +466,13 @@ export function usePluginKeys({
         order: HOST_SHORTCUT_ORDER.goToPlugins,
         allowInEditable: true,
         // Ctrl+D in a terminal is end of input; with no Plugins list to show
-        // the chord is left alone.
+        // the chord is left alone. A hidden sidebar counts only when it holds
+        // the list.
         when: () =>
           !(!isApplePlatform(platform) && inTerminal()) &&
-          (!!pluginList() || !!collapsedControl() || !!latest.current.reveal),
+          (!!pluginList() ||
+            !!collapsedControl() ||
+            (!!latest.current.reveal && pluginListRendered())),
         run: () => {
           if (mode.current) {
             const focused = document.activeElement;

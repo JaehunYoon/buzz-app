@@ -292,6 +292,27 @@ test.describe("Go to Plugins", () => {
     await expect(composer).toHaveText("first second");
   });
 
+  test("switching community drops the numbers; the new list's keys are its own", async ({
+    page,
+  }) => {
+    await page.goto(fixture);
+    await note(page).click();
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(bestieRow(page)).toBeFocused();
+    await expect(keysShown(page)).toHaveCount(1);
+    await page.evaluate(() => window.bestieFixture.switchCommunity());
+    await expect(keysShown(page)).toHaveCount(0);
+    await expect(page.locator("[aria-keyshortcuts]")).toHaveCount(0);
+    await page.getByRole("button", { name: /^Notes/ }).focus();
+    await page.keyboard.press("1");
+    expect(
+      await page.evaluate(() => window.bestieFixture.target()),
+    ).toMatchObject({ pluginId: "example.notes" });
+    await note(page).click();
+    await page.keyboard.type("2");
+    await expect(note(page)).toHaveValue("2");
+  });
+
   test("an embedded app with focus keeps the shortcut", async ({ page }) => {
     await page.goto(fixture);
     // An embedded app is another origin's document: its keys go to it, not

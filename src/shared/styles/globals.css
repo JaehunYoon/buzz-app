@@ -297,6 +297,12 @@
     place-content: center;
     place-items: center;
   }
+  /* A row's badges and its Go to Plugins number sit side by side. */
+  .shell-pages .navigation-item-trailing {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
   /* Go to Plugins numbers a row's key after its badges while the keys are on. */
   .shell-plugin-key {
     @apply text-caption;

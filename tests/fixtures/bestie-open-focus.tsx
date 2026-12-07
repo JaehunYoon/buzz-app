@@ -5,6 +5,8 @@
 // behind a loading notice until bestieFixture.finishLoadingDM(), ?no-bestie
 // leaves Bestie out of the Plugins rows, ?account shows the registered Bestie
 // page, which reads the saved choice until bestieFixture.finishReadingBestie().
+// bestieFixture.switchCommunity() selects another community; the sidebar is
+// keyed by community, as the app's is, so its Plugins list is rendered anew.
 import { StrictMode, useState, useSyncExternalStore } from "react";
 import { apply as applyBestie } from "../../src/bundled/bestie";
 import { Context } from "@deepseek-ai/cordis";
@@ -254,9 +256,13 @@ shortcutCtx.provide("pluginStatus", {
 });
 const bindings = createShortcutBindings(window);
 const shortcuts = new ShortcutsService(shortcutCtx, window, bindings);
-const client = { viewer: viewer.pubkey, selected: "community" };
+let client = { viewer: viewer.pubkey, selected: "community" };
+const communityListeners = new Set<() => void>();
 const communities = {
-  subscribe: () => () => {},
+  subscribe: (listener: () => void) => {
+    communityListeners.add(listener);
+    return () => communityListeners.delete(listener);
+  },
   snapshot: () => client,
   relay: { subscribe: () => () => {}, snapshot: () => snapshot },
 } as unknown as Communities;
@@ -298,6 +304,10 @@ Object.assign(window, {
       });
     },
     channelId: id,
+    switchCommunity() {
+      client = { ...client, selected: "other community" };
+      for (const listener of communityListeners) listener();
+    },
     attempt: () => navigator.snapshot().attempt.id,
     rootIds: roots.map((root) => root.id),
   },
@@ -344,6 +354,10 @@ function Shell() {
     navigator.subscribe,
     navigator.snapshot,
   );
+  const { selected: community } = useSyncExternalStore(
+    communities.subscribe,
+    communities.snapshot,
+  );
   const selected =
     entry.target.kind === "page"
       ? `${entry.target.pluginId}/${entry.target.pageId}`
@@ -370,7 +384,11 @@ function Shell() {
           color: "var(--text-standard)",
         }}
       >
-        <aside aria-label="Sidebar" style={{ width: 220, padding: 8 }}>
+        <aside
+          key={community}
+          aria-label="Sidebar"
+          style={{ width: 220, padding: 8 }}
+        >
           {searchShown && <input aria-label="Sidebar search" />}
           <nav aria-label="Pages" className="shell-pages">
             <PageRows

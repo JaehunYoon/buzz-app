@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Communities } from "../../features/communities/service";
 import type { RegisteredPage } from "../../features/pages/service";
@@ -52,6 +52,7 @@ function setup({
   platform = "Linux x86_64",
   hidden = false,
   collapsed = false,
+  list = true,
   extra,
 }: {
   pages?: readonly RegisteredPage[];
@@ -61,6 +62,8 @@ function setup({
   hidden?: boolean;
   /** The Plugins card starts collapsed; ⌘D expands it. */
   collapsed?: boolean;
+  /** The sidebar has a Plugins list; a contributed one can leave it out. */
+  list?: boolean;
   extra?: ReactNode;
 } = {}) {
   const ctx = new Context();
@@ -73,11 +76,22 @@ function setup({
   const shortcuts = new ShortcutsService(ctx, window, bindings);
   const client = { viewer: "viewer", selected: "community" as string | null };
   const relay = { session: {} as object };
+  const relayListeners = new Set<() => void>();
+  const listeners = new Set<() => void>();
   const communities = {
-    subscribe: () => () => {},
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     // Snapshots are immutable, as the service's are.
     snapshot: () => ({ ...client }),
-    relay: { subscribe: () => () => {}, snapshot: () => relay },
+    relay: {
+      subscribe: (listener: () => void) => {
+        relayListeners.add(listener);
+        return () => relayListeners.delete(listener);
+      },
+      snapshot: () => ({ ...relay }),
+    },
   } as unknown as Communities;
   // The shell opens the page; the row then puts focus in the main content.
   const onSelect = vi.fn((_key: string) => {});
@@ -91,6 +105,12 @@ function setup({
     const [shown, show] = useState(!hidden);
     setShown = show;
     const [open, setOpen] = useState(!collapsed);
+    // The sidebar is keyed by community, so a switch renders a new list.
+    const [community, setCommunity] = useState(client.selected);
+    useEffect(
+      () => communities.subscribe(() => setCommunity(client.selected)),
+      [],
+    );
     const pluginKeys = usePluginKeys({
       shortcuts,
       communities,
@@ -111,31 +131,33 @@ function setup({
           >
             Plugins
           </button>
-          <div id="plugins-card" hidden={!open}>
-            <nav aria-label="Pages" className="shell-pages">
-              {/* The DM's unread badge needs a real session; the keys don't. */}
-              <BestieConversationContext value={undefined}>
-                <PageNavigation
-                  pages={pages}
-                  selected=""
-                  onSelect={onSelect}
-                  previews
-                  pluginKeys={pluginKeys}
-                />
-              </BestieConversationContext>
-              <button
-                type="button"
-                className="navigation-item"
-                onClick={allPlugins}
-              >
-                All plugins
-              </button>
-              {pluginKeys.active && (
-                <span id={PLUGIN_KEYS_HINT_ID} hidden>
-                  {PLUGIN_KEYS_HINT}
-                </span>
-              )}
-            </nav>
+          <div id="plugins-card" hidden={!open} key={community}>
+            {list && (
+              <nav aria-label="Pages" className="shell-pages">
+                {/* The DM's unread badge needs a real session; the keys don't. */}
+                <BestieConversationContext value={undefined}>
+                  <PageNavigation
+                    pages={pages}
+                    selected=""
+                    onSelect={onSelect}
+                    previews
+                    pluginKeys={pluginKeys}
+                  />
+                </BestieConversationContext>
+                <button
+                  type="button"
+                  className="navigation-item"
+                  onClick={allPlugins}
+                >
+                  All plugins
+                </button>
+                {pluginKeys.active && (
+                  <span id={PLUGIN_KEYS_HINT_ID} hidden>
+                    {PLUGIN_KEYS_HINT}
+                  </span>
+                )}
+              </nav>
+            )}
           </div>
         </div>
         <main id="main-content" tabIndex={-1} />
@@ -150,6 +172,16 @@ function setup({
     shortcuts,
     bindings,
     client,
+    replaceSession: () =>
+      act(() => {
+        relay.session = {};
+        for (const listener of relayListeners) listener();
+      }),
+    switchCommunity: () =>
+      act(() => {
+        client.selected = "other";
+        for (const listener of listeners) listener();
+      }),
     onSelect,
     reveal,
     allPlugins,
@@ -603,6 +635,8 @@ it.each([
     await frames(4);
     expect(document.activeElement).toBe(how === "click" ? other : draft);
     expect(numbers()).toEqual([]);
+    // The sidebar the press showed goes with it.
+    expect(screen.getByTestId("sidebar")).not.toBeVisible();
     other.remove();
   },
 );
@@ -635,6 +669,41 @@ it("removing the focused row ends the keys, and ⌘D starts again", async () => 
   ctrlD();
   expect(row("Bestie")).toHaveFocus();
   expect(numbers().length).toBeGreaterThan(0);
+});
+
+it("switching community while the rows are numbered ends the keys; the new list's keys are its own", async () => {
+  const { draft, row, onSelect, switchCommunity } = setup();
+  draft.focus();
+  ctrlD();
+  expect(numbers()).toHaveLength(3);
+  // The old list goes with its focused row and no focusout, as in WebKit.
+  await act(async () => switchCommunity());
+  expect(numbers()).toEqual([]);
+  expect(document.querySelector("[aria-keyshortcuts]")).toBeNull();
+  act(() => row("Reminders").focus());
+  expect(press("1").defaultPrevented).toBe(false);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it("a new relay session under the same rows ends the keys; the next digit is the row's own", () => {
+  const { draft, row, onSelect, replaceSession } = setup();
+  draft.focus();
+  ctrlD();
+  expect(row("Bestie")).toHaveFocus();
+  replaceSession();
+  expect(numbers()).toEqual([]);
+  expect(press("2").defaultPrevented).toBe(false);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it("a hidden sidebar without a Plugins list leaves ⌘D alone", async () => {
+  const { draft, reveal } = setup({ hidden: true, list: false });
+  draft.focus();
+  expect(ctrlD().defaultPrevented).toBe(false);
+  await frames(4);
+  expect(reveal).not.toHaveBeenCalled();
+  expect(screen.getByTestId("sidebar")).not.toBeVisible();
+  expect(draft).toHaveFocus();
 });
 
 it("a row with a hover preview is numbered and described too", () => {
