@@ -363,20 +363,15 @@ if that desktop app is up and running.
 
 ## Huddles
 
-Huddles need the desktop app. Use the headphone button in a channel or DM, or start a Huddle from a thread. Before starting, choose whether to turn on **Transcription**. Typed chat and enabled transcripts post in the original conversation. In channels, they appear in a thread on the Huddle card or in the thread where the Huddle started. People with access to that conversation can read the messages. The Huddle ends when the last person leaves.
+Huddles need the desktop app. Use the headphone button in a channel or DM, or start a Huddle from a thread. Before starting, use **Transcription by default** to set your own initial setting and suggest a choice to people joining. Each participant chooses whether to transcribe their microphone. Typed chat and enabled transcripts post in the original conversation. In channels, they appear in a thread on the Huddle card or in the thread where the Huddle started. People with access to that conversation can read the messages. The Huddle ends when the last person leaves.
 
 Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. The Huddle card, conversation launcher, and compact incoming-call prompt offer a choice when Buzz can verify the room’s transcript destination. Joining from the separate incoming-call window leaves your microphone transcription off. If the provider is unavailable, the call can continue without microphone transcription.
 
 Voice-enabled Codex and Goose agents can join Huddles.
 Use the Huddle member controls to add people or agents already in the
 conversation. **Huddle voice** in Codex agent settings picks that agent’s voice.
-During a Huddle that allows transcription, use **Transcription** in the call
-controls or the main window's Huddle Audio settings to start or stop publishing
-speech from your microphone and agents hosted by that call. Other participants
-choose their own settings.
-In Huddle audio settings, **Show partial transcripts** controls live updates to your
-hosted microphone transcript and local Codex voice transcript while speech is in
-progress. Finished transcripts still post when the setting is off.
+During a Huddle, use **Transcription** in the call controls or the main window’s Huddle Audio settings to start or stop publishing your microphone transcript. Other participants choose their own settings.
+While transcription is on, **Show partial transcripts** in Huddle Audio settings lets you choose whether transcript text updates during speech. Finished transcripts still post when partial transcripts are off.
 Codex voice shares the session for the original conversation, according to the
 agent’s session scope. The voice model sees the current participants, recent chat
 messages, and new messages you type in that conversation. Codex Realtime provides agent audio, and replies from ordinary text turns appear in the chat. When you leave,
