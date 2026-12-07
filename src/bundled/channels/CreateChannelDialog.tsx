@@ -114,8 +114,15 @@ function OpenCreateChannelDialog({
   const [temporaryTtl, setTemporaryTtl] = useState(
     DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS,
   );
-  const [preferPrivate, setPrivateChannel] = useState(false);
-  const privateChannel = privateOnly || preferPrivate;
+  const [privateDefault, setPrivateDefault] = useState(privateOnly);
+  const [privatePreference, setPrivateChannel] = useState<boolean>();
+  const privateChannel = privateOnly || (privatePreference ?? privateDefault);
+  useEffect(() => {
+    if (!privateOnly) return;
+    setPrivateDefault(true);
+    setPrivateChannel(undefined);
+    setPrivacyChoice(undefined);
+  }, [privateOnly]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [groupId, setGroupId] = useState("");
@@ -270,7 +277,7 @@ function OpenCreateChannelDialog({
     setDescription("");
     setLifetime("ongoing");
     setTemporaryTtl(DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS);
-    setPrivateChannel(false);
+    setPrivateChannel(undefined);
     setPrivacyChoice(undefined);
     setConfirmDiscard(false);
     setError("");
@@ -296,7 +303,7 @@ function OpenCreateChannelDialog({
   const dirty =
     name !== "" ||
     description !== "" ||
-    preferPrivate ||
+    privateChannel !== (privateOnly || privateDefault) ||
     lifetime !== "ongoing" ||
     groupId !== initialGroup ||
     !shareWorkspaceInstructions ||
