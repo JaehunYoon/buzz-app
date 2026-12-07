@@ -91,3 +91,43 @@ it("keeps a group choice in this page when storage is full and saves it when sto
     stop();
   }
 });
+
+it("parses a stored group list once per storage revision", () => {
+  const scope = "shared-revision";
+  const storageKey = `buzz-view.v1:${JSON.stringify([scope, "collapsed-media"])}`;
+  const first = JSON.stringify(
+    Array.from({ length: 500 }, (_, id) => `group-${id}`),
+  );
+  const second = JSON.stringify(["new-group"]);
+  const parse = vi.spyOn(JSON, "parse");
+  const parsed = (revision: string) =>
+    parse.mock.calls.filter(([raw]) => raw === revision).length;
+  const read = () => [
+    mediaCollapsed(scope, "group-0"),
+    mediaCollapsed(scope, "new-group"),
+  ];
+  const observed: boolean[][] = [];
+  const stop = subscribeCollapsedMedia(scope, () => observed.push(read()));
+  try {
+    localStorage.setItem(storageKey, first);
+    for (let id = 0; id < 20; id++) expect(read()).toEqual([true, false]);
+    expect(parsed(first)).toBe(1);
+
+    localStorage.setItem(storageKey, second);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: storageKey,
+        oldValue: first,
+        newValue: second,
+        storageArea: localStorage,
+      }),
+    );
+    expect(observed).toEqual([[false, true]]);
+    for (let id = 0; id < 20; id++) expect(read()).toEqual([false, true]);
+    expect(parsed(second)).toBe(1);
+  } finally {
+    stop();
+    parse.mockRestore();
+    localStorage.removeItem(storageKey);
+  }
+});

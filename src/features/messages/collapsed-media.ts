@@ -1,6 +1,5 @@
 import type { ChannelMessage } from "../relay/contracts";
 import {
-  readView,
   subscribeView,
   viewScopePurgeToken,
   viewRevision,
@@ -9,8 +8,21 @@ import {
 
 const viewKey = "collapsed-media";
 const limit = 500;
-type PageGroups = {
+type GroupSelection = {
   keys: string[];
+  members: Set<string>;
+};
+const selection = (keys: string[]): GroupSelection => ({
+  keys,
+  members: new Set(keys),
+});
+const empty = selection([]);
+const savedGroups = new Map<
+  string,
+  { revision: string; value: GroupSelection }
+>();
+type PageGroups = {
+  value: GroupSelection;
   purgeToken: string | null | undefined;
   savedRevision: string | null | undefined;
 };
@@ -26,26 +38,43 @@ function changedSince(
   return before !== undefined && now !== undefined && before !== now;
 }
 
-function groups(scope: string | undefined): string[] {
+function groups(scope: string | undefined): GroupSelection {
+  const revision =
+    scope === undefined ? undefined : viewRevision(scope, viewKey);
   const unsaved = pageGroups.get(scope);
   if (unsaved) {
     if (
       scope === undefined ||
       (!changedSince(unsaved.purgeToken, viewScopePurgeToken(scope)) &&
-        !changedSince(unsaved.savedRevision, viewRevision(scope, viewKey)))
+        !changedSince(unsaved.savedRevision, revision))
     )
-      return unsaved.keys;
+      return unsaved.value;
     pageGroups.delete(scope);
   }
-  if (scope === undefined) return [];
-  const saved = readView<unknown>(scope, viewKey, []);
-  return Array.isArray(saved)
-    ? saved.filter((key): key is string => typeof key === "string")
-    : [];
+  if (scope === undefined || revision === undefined) return empty;
+  if (revision === null) {
+    savedGroups.delete(scope);
+    return empty;
+  }
+  const cached = savedGroups.get(scope);
+  if (cached?.revision === revision) return cached.value;
+  let value = empty;
+  try {
+    const saved: unknown = JSON.parse(revision);
+    if (Array.isArray(saved)) {
+      value = selection(
+        saved.filter((key): key is string => typeof key === "string"),
+      );
+    }
+  } catch {
+    // A malformed list has no saved groups.
+  }
+  savedGroups.set(scope, { revision, value });
+  return value;
 }
 
 export function mediaCollapsed(scope: string | undefined, key: string) {
-  return groups(scope).includes(key);
+  return groups(scope).members.has(key);
 }
 
 export function setMediaCollapsed(
@@ -54,15 +83,15 @@ export function setMediaCollapsed(
   collapsed: boolean,
 ) {
   const saved = groups(scope);
-  if (saved.includes(key) === collapsed) return;
+  if (saved.members.has(key) === collapsed) return;
   const next = collapsed
-    ? [...saved.slice(1 - limit), key]
-    : saved.filter((group) => group !== key);
+    ? [...saved.keys.slice(1 - limit), key]
+    : saved.keys.filter((group) => group !== key);
   // A successful write notifies synchronously. Its readers must see the saved list.
   pageGroups.delete(scope);
   if (scope !== undefined && writeView(scope, viewKey, next)) return;
   pageGroups.set(scope, {
-    keys: next,
+    value: selection(next),
     purgeToken: scope === undefined ? undefined : viewScopePurgeToken(scope),
     savedRevision:
       scope === undefined ? undefined : viewRevision(scope, viewKey),
@@ -112,18 +141,17 @@ export function createMediaSeek(
   keepHidden = false,
 ) {
   const keys = row.attachments.map(({ url }) => mediaGroupKey(row.id, url));
-  const retiredGroups = new Set(
-    keepHidden ? groups(scope).filter((key) => keys.includes(key)) : [],
-  );
+  const hidden = keepHidden ? groups(scope).members : empty.members;
+  const retiredGroups = new Set(keys.filter((key) => hidden.has(key)));
   return {
     seconds,
     request,
     retiredGroups,
     // Another view can hide the same group while this row is unmounted.
     observeHides() {
-      let previous = new Set(groups(scope));
+      let previous = groups(scope).members;
       return subscribeCollapsedMedia(scope, () => {
-        const current = new Set(groups(scope));
+        const current = groups(scope).members;
         for (const key of keys) {
           if (current.has(key) && !previous.has(key)) retiredGroups.add(key);
         }
