@@ -13666,6 +13666,55 @@ it.each(["channel", "community"] as const)(
   },
 );
 
+it("resumes interrupted work before a follow-up sent during Huddle startup", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const first = f.delivery("Prepare the report");
+  const { config } = scoped(first, "channel");
+  const openingMedia = deferred<void>();
+  const mediaRequested = deferred<void>();
+  const followupReceived = deferred<void>();
+  vi.mocked(openVoice).mockImplementationOnce(async () => {
+    mediaRequested.resolve();
+    await openingMedia.promise;
+    return { input() {}, async close() {} };
+  });
+  await f.runtime.run({ ...first, config });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const opening = join(f, first, {
+    config,
+    conversation: { channelId: "channel" },
+  });
+  let followup: Promise<void> | undefined;
+  try {
+    await mediaRequested.promise;
+    followup = f.runtime.run({
+      ...f.delivery("Send the finished report"),
+      config,
+      effort: "high",
+      workingUntil: () => followupReceived.resolve(),
+    });
+    await followupReceived.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.starts()).toHaveLength(1);
+    openingMedia.resolve();
+    await opening;
+    await followup;
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(inputText(f.starts()[1])).toContain("Prepare the report");
+    expect(inputText(f.starts()[1])).not.toContain("Send the finished report");
+    await f.complete(1);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+    expect(inputText(f.starts()[2])).toContain("Send the finished report");
+    await f.complete(2);
+  } finally {
+    openingMedia.resolve();
+    await f.runtime.dispose();
+    await followup?.catch(() => {});
+    await (await opening.catch(() => undefined))?.close();
+  }
+});
+
 it("continues community work when Huddle startup is cancelled during a pending steer", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();

@@ -355,7 +355,7 @@ type Lane = {
     /** Ends the seat, and tells its owner why. */
     end(error: Error): void;
   };
-  voiceOpening?: true;
+  voiceOpening?: Promise<void>;
 };
 type Entry = {
   project: ProjectSource;
@@ -2305,15 +2305,25 @@ export class CodexRuntime {
     }
     if (lane.voice || lane.voiceOpening)
       throw new Error("This conversation already has a voice seat");
-    lane.voiceOpening = true;
+    let releaseOpening!: () => void;
+    lane.voiceOpening = new Promise<void>((resolve) => {
+      releaseOpening = resolve;
+    });
     const continuations: VoiceContinuation[] = [];
+    const finishOpening = () => {
+      delete lane.voiceOpening;
+      try {
+        this.resumeVoiceWork(key, continuations);
+      } finally {
+        releaseOpening();
+      }
+    };
     try {
       const active = lane.active;
       if (active && !finishPreemption)
         await this.interruptForVoice(entry, key, active, continuations);
     } catch (error) {
-      delete lane.voiceOpening;
-      this.resumeVoiceWork(key, continuations);
+      finishOpening();
       if (
         !lane.active &&
         !lane.queued.length &&
@@ -2705,8 +2715,7 @@ export class CodexRuntime {
       await close();
       throw error;
     } finally {
-      delete lane.voiceOpening;
-      this.resumeVoiceWork(key, continuations);
+      finishOpening();
     }
   }
   run(delivery: Delivery): Promise<void> {
@@ -2997,6 +3006,22 @@ export class CodexRuntime {
     }
     const key = conversationKey;
     const entry = this.entry(agent.key, request.scope);
+    // Work arriving during startup waits until the interrupted turn has
+    // reclaimed its place. The opening itself can still use the same lane.
+    try {
+      for (
+        let opening = entry.lanes.get(key)?.voiceOpening;
+        opening;
+        opening = entry.lanes.get(key)?.voiceOpening
+      )
+        await abortable(
+          opening,
+          AbortSignal.any([delivery.signal, entry.abort.signal]),
+        );
+    } catch (error) {
+      failActivity(message(error));
+      throw error;
+    }
     // Reserve the shared position before asynchronous admission can yield.
     const communityLane =
       settings.scope === "community" ? laneFor(entry, key, true) : undefined;
