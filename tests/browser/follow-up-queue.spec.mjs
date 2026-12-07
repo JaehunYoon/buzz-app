@@ -997,3 +997,31 @@ test("Recover leaves every saved draft alone, also when its page closes mid-reco
   await expect(peerForm).not.toContainText("probe.pdf");
   expect(sent()).toHaveLength(0);
 });
+
+test("another window's Recover moves focus from this window's Recover to Edit", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, row, recover, sent } = await interruptedRow(
+    page,
+    context,
+    app,
+  );
+  await recover.focus();
+  const peer = await context.newPage();
+  await openChat(peer, app);
+  const peerRow = peer
+    .getByRole("region", { name: "Queued follow-ups" })
+    .getByRole("listitem")
+    .filter({ hasText: "Interrupted row" });
+  await peerRow.hover();
+  await peerRow.getByRole("button", { name: "Recover queued message" }).click();
+  await expect(row).toContainText("Recovered. Send when ready.");
+  await expect(recover).toHaveCount(0);
+  await expect(
+    row.getByRole("button", { name: "Edit queued message" }),
+  ).toBeFocused();
+  await expect(reopened.getByRole("alert")).toHaveCount(0);
+  expect(sent()).toHaveLength(0);
+});

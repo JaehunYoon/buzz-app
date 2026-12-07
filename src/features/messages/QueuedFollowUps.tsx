@@ -166,6 +166,8 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   data-queue-action="recover"
                   onFocus={() => {
                     focused.current = { id: entry.id, action: "recover" };
+                    // Another window's recovery also removes this button.
+                    recovered.current = entry.id;
                   }}
                   aria-label="Recover queued message"
                   variant="subtle"
