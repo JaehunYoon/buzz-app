@@ -207,3 +207,19 @@ it("keeps the verified restriction when a save readback omits policy", async () 
   expect(result.current.readError).toBeUndefined();
   expect(result.current.supportsPolicyEdits).toBe(true);
 });
+
+it("reports an accepted save as unconfirmed when discovery reports the other policy", async () => {
+  readInfo
+    .mockResolvedValueOnce({ channel_creation: "members" })
+    .mockResolvedValueOnce({ channel_creation: "members" });
+  settings.mockResolvedValueOnce({ accepted: true });
+  const community = "policy-propagation.example";
+  const { result } = renderHook(() => useChannelCreation(community));
+  await waitFor(() => expect(result.current.policy).toBe("members"));
+  await act(async () => {
+    await expect(saveChannelCreation(community, "maintainers")).rejects.toThrow(
+      "has not reported the requested policy",
+    );
+  });
+  expect(result.current.policy).toBe("members");
+});

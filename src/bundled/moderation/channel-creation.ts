@@ -17,7 +17,10 @@ type Snapshot = Readonly<{
   error?: string;
   nextReadAt: number;
 }>;
-type Entry = { snapshot?: Snapshot; read?: Promise<boolean> };
+type Entry = {
+  snapshot?: Snapshot;
+  read?: Promise<ChannelCreation | undefined>;
+};
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 const notify = () => {
@@ -29,7 +32,7 @@ const READ_ERROR = "Could not read who can create channels.";
 function loadChannelCreation(
   community: string,
   fresh = false,
-): Promise<boolean> {
+): Promise<ChannelCreation | undefined> {
   const entry = entries.get(community) ?? {};
   entries.set(community, entry);
   if (entry.read) {
@@ -43,7 +46,7 @@ function loadChannelCreation(
     !entry.snapshot.error &&
     performance.now() < entry.snapshot.nextReadAt
   )
-    return Promise.resolve(true);
+    return Promise.resolve(entry.snapshot.verifiedPolicy);
   entry.read = readPublicRelayInfo(community, AbortSignal.timeout(12_000), {
     fresh,
   })
@@ -64,7 +67,7 @@ function loadChannelCreation(
             info.supported_extensions.includes("buzz-community-maintainers"),
           nextReadAt: performance.now() + TTL,
         };
-        return !missingPolicy;
+        return verifiedPolicy;
       },
       () => {
         entry.snapshot = {
@@ -74,7 +77,7 @@ function loadChannelCreation(
           error: READ_ERROR,
           nextReadAt: performance.now() + TTL,
         };
-        return false;
+        return undefined;
       },
     )
     .finally(() => {
@@ -95,9 +98,14 @@ export async function saveChannelCreation(
   }>(community, "settings", { channel_creation: value });
   if (!receipt.accepted)
     throw new Error(receipt.message || "The relay did not accept the change");
-  if (!(await loadChannelCreation(community, true)))
+  const confirmed = await loadChannelCreation(community, true);
+  if (confirmed === undefined)
     throw new Error(
       "The relay accepted the change, but its policy could not be refreshed.",
+    );
+  if (confirmed !== value)
+    throw new Error(
+      "The relay accepted the change, but has not reported the requested policy. Try again.",
     );
 }
 

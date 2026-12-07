@@ -34,6 +34,7 @@ export function createCommunityMembership(relay: RelayData) {
   let key = "";
   let latestRoster: EventData | undefined;
   let controller: AbortController | undefined;
+  let explicitRefresh = false;
   let disposed = false;
   let demands = 0;
   let stopLive: (() => void) | undefined;
@@ -60,6 +61,7 @@ export function createCommunityMembership(relay: RelayData) {
     event: EventData | undefined,
     author: string,
     viewer: string,
+    refreshing = false,
   ) => {
     const members = event ? membersFromSnapshot(event, author) : null;
     if (event) latestRoster = event;
@@ -68,7 +70,7 @@ export function createCommunityMembership(relay: RelayData) {
       status: "ready",
       members,
       ...(self ? { role: self.role, self } : {}),
-      refreshing: false,
+      refreshing,
     });
   };
   const load = async (fresh: boolean, reacquired = false) => {
@@ -100,8 +102,9 @@ export function createCommunityMembership(relay: RelayData) {
             (latestRoster && newestFirst(latest, latestRoster) >= 0)
           )
             return;
-          controller?.abort();
-          publishRoster(latest, author, viewer);
+          const confirming = explicitRefresh && value.refreshing;
+          if (!confirming) controller?.abort();
+          publishRoster(latest, author, viewer, confirming);
         },
         { replay: true },
       );
@@ -114,6 +117,7 @@ export function createCommunityMembership(relay: RelayData) {
     controller?.abort();
     const owner = new AbortController();
     controller = owner;
+    explicitRefresh = fresh;
     const capturedKey = key;
     const retained = value.status === "ready" ? value.members : null;
     publish({
@@ -147,12 +151,11 @@ export function createCommunityMembership(relay: RelayData) {
         cancellationRetried !== capturedKey
       ) {
         cancellationRetried = capturedKey;
-        void load(true);
-        return;
+        return load(true);
       }
       publish({
-        status: retained ? "ready" : "error",
-        members: retained,
+        status: value.members ? "ready" : "error",
+        members: value.members,
         ...(value.role ? { role: value.role } : {}),
         ...(value.self ? { self: value.self } : {}),
         refreshing: false,

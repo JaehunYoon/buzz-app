@@ -201,3 +201,30 @@ it("applies newer roster replay without allowing old reads or replays to restore
   expect(replay.size).toBe(0);
   membership.dispose();
 });
+
+it("keeps an explicit refresh pending when a delayed live roster arrives", async () => {
+  const { membership, live, read } = setup("owner");
+  const release = membership.ensure();
+  await vi.waitFor(() => expect(membership.snapshot().role).toBe("owner"));
+  let finish!: (events: ReturnType<typeof roster>[]) => void;
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = membership.refresh();
+  for (const listener of live) listener({ events: [roster("admin", 2)] });
+  expect(membership.snapshot()).toMatchObject({
+    role: "admin",
+    refreshing: true,
+  });
+  finish([roster("member", 3)]);
+  await pending;
+  expect(membership.snapshot()).toMatchObject({
+    role: "member",
+    refreshing: false,
+  });
+  release();
+  membership.dispose();
+});

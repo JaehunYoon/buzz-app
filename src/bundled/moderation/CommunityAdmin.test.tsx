@@ -338,10 +338,12 @@ it.each([
 it("lets an admin appoint a maintainer and limit channel creation", async () => {
   const user = userEvent.setup();
   let creation = "members";
+  let policyWrites = 0;
   const calls = broker({
     member: () => Response.json({ accepted: true }),
     settings: (body) => {
-      creation = (body as { channel_creation: string }).channel_creation;
+      if (++policyWrites === 2)
+        creation = (body as { channel_creation: string }).channel_creation;
       return Response.json({ accepted: true });
     },
     "icon-info": () =>
@@ -387,18 +389,31 @@ it("lets an admin appoint a maintainer and limit channel creation", async () => 
   expect(await screen.findByText(/Member · Maintainer/)).toBeVisible();
 
   await waitFor(() => expect(choice).toHaveTextContent("Everyone"));
-  await user.click(choice);
-  await user.click(
-    await screen.findByRole("menuitemradio", {
-      name: "Maintainers and admins",
-    }),
+  const requestRestriction = async () => {
+    await user.click(choice);
+    await user.click(
+      await screen.findByRole("menuitemradio", {
+        name: "Maintainers and admins",
+      }),
+    );
+  };
+  await requestRestriction();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "has not reported the requested policy",
   );
+  expect(choice).toHaveTextContent("Everyone");
+  expect(choice).toBeEnabled();
+  await requestRestriction();
   await waitFor(() =>
     expect(choice).toHaveTextContent("Maintainers and admins"),
   );
-  expect(calls.find((c) => c.route === "settings")?.body).toEqual({
-    channel_creation: "maintainers",
-  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(
+    calls.filter((c) => c.route === "settings").map((c) => c.body),
+  ).toEqual([
+    { channel_creation: "maintainers" },
+    { channel_creation: "maintainers" },
+  ]);
 });
 
 it("keeps an accepted removal when the refresh fails and retries read-only", async () => {
