@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import type { RelaySession } from "../relay/session";
+import { createChannelWrites } from "../relay/channel-writes";
+import { createOutbox, PublishRejected } from "../relay/outbox";
+import { createRelaySession, type RelaySession } from "../relay/session";
+import { keypair, signed } from "../relay/testing";
 import type { ListenOptions } from "../speech/listen";
 import type { Speech } from "../speech/service";
 import { startHostedHuddleTranscript } from "./hosted-transcript";
@@ -356,3 +359,116 @@ it("bounds stalled relay writes and resumes after the outbox drains", async () =
     controller.abort();
   }
 });
+
+it.each(["rejected", "expired", "expired without readback"] as const)(
+  "bounds automatic transcript writes across repeated %s calls",
+  async (mode) => {
+    vi.useFakeTimers();
+    const viewer = keypair();
+    const relay = createRelaySession(null);
+    const lifetime = new AbortController();
+    const { outbox, local, dispose } = createOutbox(
+      viewer.pubkey,
+      {
+        sign: async (event) => signed(viewer, event),
+        async publish(_event, signal) {
+          if (mode === "rejected") throw new PublishRejected("Write rejected");
+          await new Promise<never>((_, reject) => {
+            if (signal?.aborted) reject(signal.reason);
+            else
+              signal?.addEventListener("abort", () => reject(signal.reason), {
+                once: true,
+              });
+          });
+        },
+      },
+      { load: () => [], save: () => {} },
+      { timeoutMs: 40 },
+    );
+    const canVerify = mode !== "expired without readback";
+    const snapshotRead = vi.fn(async () => {
+      if (!canVerify) throw new Error("Relay unavailable");
+      return [];
+    });
+    const session = {
+      ...relay.session,
+      outbox,
+      snapshotRead,
+      channelWrites: createChannelWrites(
+        outbox,
+        relay.session.channels,
+        { read: async () => [] },
+        lifetime.signal,
+        local,
+      ),
+    };
+    let options: ListenOptions | undefined;
+    const speech = {
+      backend: () => "hosted",
+      subscribe: () => () => {},
+      listen(next: ListenOptions) {
+        options = next;
+        return { cancel() {} };
+      },
+    } as unknown as Speech;
+    let call: AbortController | undefined;
+    try {
+      for (let round = 0; round < 4; round++) {
+        call = new AbortController();
+        const hosted = startHostedHuddleTranscript(
+          speech,
+          () => ({}) as MediaStreamTrack,
+          session,
+          "https://community.example",
+          { channelId: "design" },
+          call.signal,
+          () => true,
+          () => false,
+          () => {},
+        );
+        for (let index = 0; index < 20; index++) {
+          options?.continuous?.onItem(String(index), {
+            final: `Call ${round}, utterance ${index}`,
+          });
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        const pending = outbox.snapshot();
+        expect(pending).toHaveLength(
+          canVerify ? 8 : Math.min(round + 1, 3) * 8,
+        );
+        expect(
+          pending.every(({ delivery }) =>
+            mode === "rejected"
+              ? delivery === "failed"
+              : delivery === "unknown",
+          ),
+        ).toBe(true);
+        if (round % 2 === 0) call.abort();
+        else await hosted?.finish();
+        if (canVerify)
+          await vi.waitFor(() => expect(outbox.snapshot()).toHaveLength(0));
+        if (mode !== "rejected" && canVerify) {
+          for (const { event } of pending)
+            expect(snapshotRead).toHaveBeenCalledWith(
+              [{ ids: [event.id], limit: 1, consistency: "strong" }],
+              expect.anything(),
+            );
+        }
+        call.abort();
+      }
+      expect(() =>
+        outbox.send({
+          kind: 9,
+          content: "An ordinary chat message can still enter the outbox.",
+          tags: [["h", "design"]],
+        }),
+      ).not.toThrow();
+    } finally {
+      call?.abort();
+      lifetime.abort();
+      dispose();
+      relay.dispose();
+      vi.useRealTimers();
+    }
+  },
+);

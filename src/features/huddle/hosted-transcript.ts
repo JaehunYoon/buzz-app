@@ -6,6 +6,7 @@ import type { Listening, Speech } from "../speech/service";
 const sampleRate = 48_000;
 const idleClearMs = 1000;
 const pendingTranscriptLimit = 8;
+const sessionTranscriptLimit = 24;
 const transcriptSource = "huddle-transcript";
 const transcriptBacklog = new Error(
   "Microphone transcripts are waiting to send. Transcription will resume when those writes clear.",
@@ -49,20 +50,63 @@ export function startHostedHuddleTranscript(
     fatal("The microphone audio track is unavailable for transcription.");
     return;
   }
+  const ownedWrites = new Set<string>();
+  const retiringWrites = new Set<string>();
+  const retireWrite = async (id: string) => {
+    if (retiringWrites.has(id)) return;
+    const outgoing = () =>
+      outbox.snapshot().find((item) => item.event.id === id);
+    const item = outgoing();
+    if (!item || item.delivery === "seen" || item.delivery === "accepted") {
+      ownedWrites.delete(id);
+      return;
+    }
+    if (item.delivery !== "failed" && item.delivery !== "unknown") return;
+    retiringWrites.add(id);
+    try {
+      if (item.delivery === "unknown") {
+        // A lost receipt might already be in history. Resolve that uncertainty
+        // against the writer before removing the optimistic entry.
+        if (!session.snapshotRead) return;
+        await session.snapshotRead(
+          [{ ids: [id], limit: 1, consistency: "strong" }],
+          { signal: AbortSignal.timeout(2_000), priority: "background" },
+        );
+        if (outgoing()?.delivery !== "unknown") return;
+      }
+      await outbox.dismiss(id);
+      if (!outgoing()) ownedWrites.delete(id);
+    } catch {
+      // Keep the journal entry when verification or durable removal fails.
+    } finally {
+      retiringWrites.delete(id);
+    }
+  };
+  const retireWrites = () => Promise.all([...ownedWrites].map(retireWrite));
   let reportedBacklog = false;
   const hasWriteCapacity = (replacing?: string) => {
     const pending = outbox
       .snapshot()
       .filter(
         ({ event, delivery }) =>
-          (delivery === "sending" || delivery === "accepted") &&
+          delivery !== "seen" &&
           event.id !== replacing &&
           event.tags.some(
             ([tag, value]) =>
               tag === MESSAGE_SOURCE_TAG && value === transcriptSource,
           ),
       );
-    const available = pending.length < pendingTranscriptLimit;
+    const current = pending.filter(
+      ({ event, delivery }) =>
+        ownedWrites.has(event.id) ||
+        delivery === "sending" ||
+        delivery === "accepted",
+    );
+    // Missing receipts can survive a disconnect. Bound them across calls as
+    // well so transcription cannot consume the shared outbox.
+    const available =
+      current.length < pendingTranscriptLimit &&
+      pending.length < sessionTranscriptLimit;
     if (!available && !reportedBacklog) report(transcriptBacklog);
     reportedBacklog = !available;
     return available;
@@ -180,17 +224,16 @@ export function startHostedHuddleTranscript(
                   tags.push([MESSAGE_SOURCE_TAG, transcriptSource]);
                 const input = { ...event, tags };
                 let eventId: string;
-                if (absentOriginal) {
+                const replaced = absentOriginal;
+                if (replaced) {
                   if (!outbox.replace)
                     throw new Error(
                       "Couldn’t replace the earlier Huddle transcript.",
                     );
-                  eventId = await outbox.replace(
-                    input,
-                    [absentOriginal],
-                    active,
-                  );
+                  eventId = await outbox.replace(input, [replaced], active);
+                  ownedWrites.delete(replaced);
                 } else eventId = outbox.send(input, undefined, active);
+                ownedWrites.add(eventId);
                 const createdAt = outbox
                   .snapshot()
                   .find((item) => item.event.id === eventId)?.event.created_at;
@@ -201,6 +244,7 @@ export function startHostedHuddleTranscript(
                     false,
                     false,
                   );
+                  ownedWrites.delete(eventId);
                 } catch (error) {
                   if (event.kind !== 9 || !active()) throw error;
                   // A lost receipt can still leave a message visible. Preserve its ID.
@@ -208,6 +252,8 @@ export function startHostedHuddleTranscript(
                     `Agent event ${eventId} unconfirmed; it may or may not have been accepted`,
                     { cause: error },
                   );
+                } finally {
+                  if (signal.aborted) void retireWrite(eventId);
                 }
                 return {
                   id: eventId,
@@ -258,6 +304,7 @@ export function startHostedHuddleTranscript(
                   throw new Error(
                     "Couldn’t discard the earlier Huddle transcript.",
                   );
+                ownedWrites.delete(id);
               },
             );
             if ("delta" in update) utterances.set(id, line);
@@ -347,6 +394,7 @@ export function startHostedHuddleTranscript(
       unsubscribe();
       for (const feed of feeds) cancel(feed);
       current = standby = undefined;
+      void retireWrites();
     },
     { once: true },
   );
@@ -386,6 +434,7 @@ export function startHostedHuddleTranscript(
       else if (current) cancel(current);
       await Promise.all(drains);
       await Promise.all(writes);
+      await retireWrites();
     },
   };
 }
