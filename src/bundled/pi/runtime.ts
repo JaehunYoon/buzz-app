@@ -1296,7 +1296,13 @@ export class PiRuntime {
       signal.throwIfAborted();
       entry.handle = agent;
       entry.team = team ?? "";
-      const refresh = !community && !!delivery.dispatching;
+      const refresh = !!delivery.dispatching;
+      const input = (text: string | undefined) =>
+        community
+          ? [NO_PROJECT.section, text, ownerInstructions(undefined, true)]
+              .filter(Boolean)
+              .join("\n\n")
+          : text;
       const text = refresh ? undefined : await prompt();
       if (!refresh && text === undefined) return { ok: true };
       const turn = await this.turnOf(
@@ -1312,43 +1318,42 @@ export class PiRuntime {
       }
       request = `${key}/${crypto.randomUUID()}`;
       entry.standalone.add(request);
-      if (community)
+      if (community || refresh)
         entry.receipts.set(request, {
-          key: COMMUNITY_SESSION,
-          scope: COMMUNITY_SESSION,
-          published,
-          acknowledged: () => entry.project.resolve(undefined, NO_PROJECT),
-          settled: new Promise<void>((resolve) => {
-            release = resolve;
-          }),
-        });
-      else if (refresh)
-        entry.receipts.set(request, {
-          key,
-          scope: key,
-          prompt: async () => {
-            if (signal.aborted || delivery.current?.() === false) return;
-            const text = await prompt();
-            if (
-              text === undefined ||
-              signal.aborted ||
-              delivery.current?.() === false
-            )
-              return;
-            return { text, steer: text };
-          },
+          key: community ? COMMUNITY_SESSION : key,
+          scope: community ? COMMUNITY_SESSION : key,
+          ...(community
+            ? {
+                published,
+                acknowledged: () =>
+                  entry.project.resolve(undefined, NO_PROJECT),
+                settled: new Promise<void>((resolve) => {
+                  release = resolve;
+                }),
+              }
+            : {}),
+          ...(refresh
+            ? {
+                prompt: async () => {
+                  if (signal.aborted || delivery.current?.() === false) return;
+                  const text = await prompt();
+                  if (
+                    text === undefined ||
+                    signal.aborted ||
+                    delivery.current?.() === false
+                  )
+                    return;
+                  return { text: input(text) ?? text, steer: text };
+                },
+              }
+            : {}),
         });
       const submitted = await this.pi.request<Delivered | false>(
         community ? "deliver" : "once",
         {
           agent: agent.key,
-          text: community
-            ? [NO_PROJECT.section, text, ownerInstructions(undefined, true)]
-                .filter(Boolean)
-                .join("\n\n")
-            : text,
+          ...(refresh ? { refresh: true } : { text: input(text) }),
           request,
-          ...(refresh ? { refresh: true } : {}),
           ...(this.seam
             ? { gatewayTurn: this.seam.turnContext(delivery) }
             : {}),

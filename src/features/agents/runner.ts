@@ -121,6 +121,7 @@ import {
   recordId,
   revisionOf,
   stateOf,
+  timerGeneration,
   timerOccurrence,
   timerRetryCurrent,
   timerRetryInterestPauseId,
@@ -3837,6 +3838,7 @@ export class AgentRunners {
       | {
           slug: string;
           timer: TimerWatch;
+          modifiedAt: number;
           state: TimerState;
         }
       | undefined;
@@ -3861,10 +3863,15 @@ export class AgentRunners {
       // Its Interest's lane is busy: it goes once that lane is free.
       if (!idle(timer.interest_id, object.slug)) continue;
       if (!next || state.nextDue < next.state.nextDue)
-        next = { slug: object.slug, timer, state };
+        next = {
+          slug: object.slug,
+          timer,
+          modifiedAt: object.modifiedAt,
+          state,
+        };
     }
     if (!next) return { progress: changed };
-    const { slug, timer, state } = next;
+    const { slug, timer, modifiedAt, state } = next;
     const reservationId = bytesToHex(
       crypto.getRandomValues(new Uint8Array(32)),
     );
@@ -3873,7 +3880,7 @@ export class AgentRunners {
       reservationId,
       used: state.used + 1,
       nextDue: nextOccurrence(timer, now),
-      generation: state.generation ?? `legacy-${state.armedAt}`,
+      generation: timerGeneration(timer, modifiedAt, state),
     };
     return {
       progress: { ...changed, [slug]: { seen: timers[slug], next: ran } },

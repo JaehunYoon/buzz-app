@@ -2808,27 +2808,45 @@ describe("saved timer occurrences", () => {
     }
   });
 
-  it("allows a legacy restart with the same armed time to use its reset budget", async () => {
-    const files = sharedFiles();
-    const first = await armed(files.open());
-    await vi.advanceTimersByTimeAsync(60_000);
-    await compactedTimers(first.storage);
-    const disk = files.open();
-    const key = `buzz.agent.v1:${bot}`;
-    const saved = JSON.parse(disk.get(key) ?? "{}");
-    expect(saved.timers["watch/tick"].used).toBe(1);
-    saved.timers["watch/tick"] = { armedAt: 1_000, nextDue: 1_060, used: 0 };
-    await first.ctx.fiber.dispose();
-    await disk.set(key, JSON.stringify(saved));
-    const next = await setup({ storage: disk, identities: [echo] });
-    try {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(next.run).toHaveBeenCalledOnce();
-      expect(next.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
-    } finally {
-      await next.ctx.fiber.dispose();
-    }
-  });
+  it.each(["new", "legacy"] as const)(
+    "allows a legacy restart with the same armed time to reset a %s timer's budget",
+    async (original) => {
+      const files = sharedFiles();
+      const key = `buzz.agent.v1:${bot}`;
+      let first = await armed(files.open(), undefined, { max_occurrences: 2 });
+      if (original === "legacy") {
+        await first.ctx.fiber.dispose();
+        const disk = files.open();
+        const saved = JSON.parse(disk.get(key) ?? "{}");
+        saved.timers["watch/tick"] = {
+          armedAt: 1_000,
+          nextDue: 1_060,
+          used: 0,
+        };
+        await disk.set(key, JSON.stringify(saved));
+        first = await setup({ storage: files.open(), identities: [echo] });
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      await compactedTimers(first.storage);
+      const disk = files.open();
+      const saved = JSON.parse(disk.get(key) ?? "{}");
+      expect(saved.timers["watch/tick"].used).toBe(1);
+      saved.timers["watch/tick"] = { armedAt: 1_000, nextDue: 1_060, used: 0 };
+      saved.attention["watch/tick"].modifiedAt = 1_060;
+      await first.ctx.fiber.dispose();
+      await disk.set(key, JSON.stringify(saved));
+      const next = await setup({ storage: disk, identities: [echo] });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(next.run).toHaveBeenCalledOnce();
+        expect(next.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(next.run).toHaveBeenCalledTimes(2);
+      } finally {
+        await next.ctx.fiber.dispose();
+      }
+    },
+  );
 
   it("recovers healthy timers while a prepared timer's checkpoint cannot be read", async () => {
     const files = sharedFiles();

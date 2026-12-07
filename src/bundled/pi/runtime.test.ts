@@ -3488,33 +3488,40 @@ it("leaves no receipt for a standalone community turn Pi withdrew", async () => 
   expect(received).not.toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "submits a standalone timer only while it is current after Pi setup (%s)",
-  async (cancelled) => {
+it.each([
+  ["thread", false],
+  ["thread", true],
+  ["community", false],
+  ["community", true],
+] as const)(
+  "submits a standalone timer in %s scope only while current after Pi setup (cancelled: %s)",
+  async (scope, cancelled) => {
     let current = true;
     const submitted: string[] = [];
+    const submit: Handler = async (params, process) => {
+      current = !cancelled;
+      const refreshed = params.refresh
+        ? ((
+            await process.tool(
+              { agent: self, request: params.request },
+              "prompt",
+            )
+          ).result as { text: string } | undefined)
+        : { text: String(params.text) };
+      if (!refreshed) return false;
+      submitted.push(refreshed.text);
+      return { submission: 1, conversation: CONVERSATION };
+    };
     const f = setup({
-      once: async (params, process) => {
-        current = !cancelled;
-        const refreshed = params.refresh
-          ? ((
-              await process.tool(
-                { agent: self, request: params.request },
-                "prompt",
-              )
-            ).result as { text: string } | undefined)
-          : { text: String(params.text) };
-        if (!refreshed) return false;
-        submitted.push(refreshed.text);
-        return { submission: 1, conversation: CONVERSATION };
-      },
+      once: submit,
+      deliver: submit,
       wait: () => ({ status: "done", answer: 1, text: "Done" }),
     });
     const received = vi.fn();
     await f.runtime.runOnce({
       delivery: {
         agent: f.agent,
-        config: DEFAULT_CONFIG,
+        config: { ...DEFAULT_CONFIG, scope },
         current: () => current,
         dispatching: async () => true,
         received,
@@ -3523,7 +3530,9 @@ it.each([false, true])(
       signal: new AbortController().signal,
       prompt: async () => "Check",
     } as unknown as StandaloneTurn);
-    expect(submitted).toEqual(cancelled ? [] : ["Check"]);
+    expect(submitted).toEqual(
+      cancelled ? [] : [expect.stringContaining("Check")],
+    );
     expect(received).toHaveBeenCalledTimes(cancelled ? 0 : 1);
   },
 );

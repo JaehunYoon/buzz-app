@@ -41,6 +41,16 @@ const HOOKS: AcpHooks = {
   env: { HOOK: "hook", SHARED: "hook" },
 };
 
+const deferred = <T = void>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+};
+
 const tools: ToolServer = async (_conversation, message) => ({
   jsonrpc: "2.0",
   id: message.id,
@@ -614,6 +624,51 @@ describe("a session with a steering hook", () => {
     expect(harness.sent("steer")).toEqual([]);
     harness.turns[0]?.finish();
     await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+  });
+
+  it("records a successful steer that Stop overlapped", async () => {
+    const accepted = deferred();
+    const steering = deferred();
+    const harness = fakeHarness({ hold: true });
+    const acp = await start(
+      harness,
+      {},
+      {
+        ...HOOKS,
+        steering: {
+          runId: (update) =>
+            update.sessionUpdate === "announce" ? String(update.runId) : null,
+          steer: async () => {
+            steering.resolve();
+            await accepted.promise;
+          },
+        },
+      },
+    );
+    try {
+      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+      const first = session.send("first");
+      await flush();
+      session.update({ sessionUpdate: "announce", runId: "run-1" });
+      const delivered = vi.fn();
+      const acknowledged = vi.fn();
+      const second = session.send("second", {
+        dispatching: async () => true,
+        delivered,
+        acknowledged,
+      });
+      await steering.promise;
+      session.interrupt();
+      accepted.resolve();
+      await flush();
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(acknowledged).not.toHaveBeenCalled();
+      harness.turns[0]?.finish();
+      await Promise.all([first, second]);
+    } finally {
+      accepted.resolve();
+      await acp.stop();
+    }
   });
 });
 
@@ -2408,15 +2463,6 @@ describe("holding a conversation", () => {
     });
     return { sessions, saved, harness };
   }
-  const deferred = <T = void>() => {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((yes, no) => {
-      resolve = yes;
-      reject = no;
-    });
-    return { promise, resolve, reject };
-  };
 
   it("starts its work only once the old session's close is acknowledged, and messages wait for it", async () => {
     const harness = fakeHarness({ capabilities: CLOSES, holdClose: true });
@@ -2805,15 +2851,6 @@ describe("saved sessions under holds", () => {
   const CLOSES = {
     mcpCapabilities: { http: true },
     sessionCapabilities: { close: {} },
-  };
-  const deferred = <T = void>() => {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((yes, no) => {
-      resolve = yes;
-      reject = no;
-    });
-    return { promise, resolve, reject };
   };
   const sessionsWith = (
     saved = new Map<string, SavedConversation>(),

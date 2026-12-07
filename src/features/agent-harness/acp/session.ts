@@ -533,10 +533,8 @@ export class AcpSession {
           // the next native prompt, either request may own a fresh action.
           this.actionReceipt = undefined;
           await steering.steer(this.acp, this.id, runId, said);
-          if (live()) {
-            activity.delivered?.();
-            this.acknowledge(activity, waiter);
-          }
+          activity.delivered?.();
+          if (live()) this.acknowledge(activity, waiter);
           return;
         } catch (error) {
           // A saved wake's steer may have gone in: never send it again.

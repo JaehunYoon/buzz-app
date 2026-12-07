@@ -254,6 +254,15 @@ const hash = (value: unknown) =>
   );
 /** The timer's settings, as an occurrence runs them. */
 export const revisionOf = (timer: TimerWatch) => hash(timer);
+
+/** A legacy restart can keep its armed time but updates the saved object. */
+export const timerGeneration = (
+  timer: TimerWatch,
+  modifiedAt: number,
+  state?: TimerState,
+) =>
+  state?.generation ??
+  `legacy-${state?.armedAt ?? timer.armed_at}-${modifiedAt}`;
 export const timerRoute = (timer: TimerWatch): WakeRoute =>
   timer.channel
     ? {
@@ -272,7 +281,7 @@ export const timerOccurrence = (
 /** Whether a timer occurrence may still run: its timer is on, of the same
  * schedule generation, under attention that is on. With attention off, as
  * while plugins start, it waits (`off`) rather than being voided. A state
- * without a generation can only match a legacy occurrence at its armed time. */
+ * without a generation matches a legacy occurrence at the same saved revision. */
 export function fenceTimer(
   occurrence: TimerOccurrence,
   agent: Readonly<{
@@ -292,6 +301,7 @@ export function fenceTimer(
   const object = agent.attention[occurrence.slug];
   const timer = object?.value;
   if (
+    !object ||
     timer?.type !== "timer" ||
     !timer.enabled ||
     (timer.max_occurrences !== null && occurrence.n > timer.max_occurrences) ||
@@ -302,8 +312,7 @@ export function fenceTimer(
   const state = agent.timers?.[occurrence.slug];
   if (!settled && state?.cancellationId !== occurrence.cancellationId)
     return { current: false, reason: "suppressed" };
-  const generation =
-    state?.generation ?? `legacy-${state?.armedAt ?? timer.armed_at}`;
+  const generation = timerGeneration(timer, object.modifiedAt, state);
   const same = generation === occurrence.generation;
   return same
     ? {
