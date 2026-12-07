@@ -40,6 +40,7 @@ vi.mock("../../features/messages/MessageComposer", () => ({
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 it("switches between recent chats and agents in the same panel", async () => {
@@ -143,15 +144,53 @@ it("switches between recent chats and agents in the same panel", async () => {
     "Keep this draft",
   );
 
-  const picker = screen.getByRole("button", {
+  let picker = screen.getByRole("button", {
     name: "Choose agent. Selected: First agent",
   });
   await user.click(picker);
   expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Edit list" }));
+  expect(
+    screen.getByRole("heading", { name: "Available agents" }),
+  ).toBeVisible();
+  const search = screen.getByRole("searchbox", { name: "Search agents" });
+  expect(search).toHaveFocus();
+  await user.type(search, "First");
+  expect(screen.queryByRole("checkbox", { name: "Second agent" })).toBeNull();
+  await user.click(screen.getByRole("checkbox", { name: "First agent" }));
+  await user.clear(search);
+  await user.click(screen.getByRole("checkbox", { name: "Second agent" }));
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("button", { name: "First agent" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Second agent" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Edit list" })).toHaveFocus();
+  expect(
+    screen.getByRole("textbox", { name: "Message First agent" }),
+  ).toHaveValue("Keep this draft");
+
+  await user.click(screen.getByRole("button", { name: "Edit list" }));
+  await user.click(screen.getByRole("checkbox", { name: "Second agent" }));
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Edit list" })).toHaveFocus();
+  await user.keyboard("{Escape}{Escape}");
+  await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+  picker = screen.getByRole("button", {
+    name: "Choose agent. Selected: First agent",
+  });
+  await user.click(picker);
+  expect(screen.queryByRole("button", { name: "First agent" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Second agent" })).toBeVisible();
+  expect(
+    screen.getByRole("textbox", { name: "Message First agent" }),
+  ).toHaveValue("Keep this draft");
+  await user.click(screen.getByRole("button", { name: "Edit list" }));
+  await user.click(screen.getByRole("checkbox", { name: "First agent" }));
+  await user.click(screen.getByRole("button", { name: "Done" }));
   expect(screen.getByRole("button", { name: "First agent" })).toHaveAttribute(
     "aria-current",
     "true",
   );
+  picker.focus();
   await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
 
   expect(screen.queryByRole("region", { name: "Your agents" })).toBeNull();

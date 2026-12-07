@@ -246,6 +246,10 @@ if that desktop app is up and running.
 
 - Select your agent’s avatar next to Search to start a private Solo chat.
   Switch agents inside the composer or pick a recent Ask chat to continue it in the panel.
+  In the agent picker, **Edit list** opens **Available agents**. Search and
+  check which agents appear, then choose **Done**. Your list stays alphabetical
+  and is saved for this account and community on this device. Hiding an agent
+  keeps its chats and does not change the recipient of your current draft.
   Write follow-ups in the compact composer below the messages. Each new
   question moves into view, with the answer underneath.
   Ask chats stay in the agent’s dropdown.

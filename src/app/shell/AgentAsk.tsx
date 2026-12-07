@@ -47,6 +47,10 @@ import {
   registerAskOpener,
 } from "../../features/solo/ask-workspace";
 import { useSavedAgentState } from "../../features/solo/default-agent";
+import {
+  setAskAgentIncluded,
+  useAskAgentList,
+} from "../../features/solo/ask-agent-list";
 import { SoloDraft } from "../../features/solo/SoloDraft";
 import { compareRecent } from "../../bundled/channels/sidebar-sections";
 import {
@@ -58,6 +62,10 @@ import {
 import { avatarMedia } from "../../shared/avatar-source";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { Button } from "../../shared/design-system/ui/Button";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
+import { InlineHeader } from "../../shared/design-system/ui/Header";
+import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
@@ -99,6 +107,7 @@ export function AgentAsk({
   }>();
   const channelList = useChannelList(session.channels);
   const [choosingAgent, setChoosingAgent] = useState(false);
+  const [editingAgents, setEditingAgents] = useState(false);
   const agentOptionsId = useId();
   const agentPicker = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -139,6 +148,7 @@ export function AgentAsk({
   const closeForHandoff = () => {
     openingChat.current = true;
     setOpen(false);
+    setEditingAgents(false);
     setChoosingAgent(false);
     setConversation(undefined);
   };
@@ -160,6 +170,7 @@ export function AgentAsk({
         setPicked(agent.pubkey);
         writeView(scope, lastAgentKey, agent.pubkey);
         openingChat.current = false;
+        setEditingAgents(false);
         setChoosingAgent(false);
         setConversation({
           channel,
@@ -206,6 +217,7 @@ export function AgentAsk({
         onOpenChange={(next) => {
           if (next) openingChat.current = false;
           else {
+            setEditingAgents(false);
             setChoosingAgent(false);
             setConversation(undefined);
           }
@@ -213,6 +225,10 @@ export function AgentAsk({
         }}
         preventClose={busy}
         onEscape={() => {
+          if (editingAgents) {
+            setEditingAgents(false);
+            return true;
+          }
           if (conversation) {
             setConversation(undefined);
             return true;
@@ -224,6 +240,7 @@ export function AgentAsk({
         }}
         title="Ask an agent"
         presentation="search"
+        footerGap={conversation ? "default" : "none"}
         placement="topbar"
         modal={!!conversation}
         trigger={
@@ -283,6 +300,7 @@ export function AgentAsk({
               onKeyDown={(event) => {
                 if (
                   busy ||
+                  editingAgents ||
                   event.defaultPrevented ||
                   event.nativeEvent.isComposing ||
                   event.nativeEvent.keyCode === 229 ||
@@ -417,15 +435,19 @@ export function AgentAsk({
                     name={name}
                     pickAgent={(pubkey) => {
                       pickAgent(pubkey);
+                      setEditingAgents(false);
                       setChoosingAgent(false);
                       content.current
                         ?.querySelector<HTMLElement>('[role="textbox"]')
                         ?.focus();
                     }}
                     choosingAgent={choosingAgent}
-                    toggleAgentPicker={() =>
-                      setChoosingAgent((current) => !current)
-                    }
+                    editingAgents={editingAgents}
+                    setEditingAgents={setEditingAgents}
+                    toggleAgentPicker={() => {
+                      setEditingAgents(false);
+                      setChoosingAgent((current) => !current);
+                    }}
                     agentPicker={agentPicker}
                     agentOptionsId={agentOptionsId}
                     session={session}
@@ -469,6 +491,8 @@ function AgentAskContent({
   name,
   pickAgent,
   choosingAgent,
+  editingAgents,
+  setEditingAgents,
   toggleAgentPicker,
   agentPicker,
   agentOptionsId,
@@ -487,6 +511,8 @@ function AgentAskContent({
   name: string;
   pickAgent: (pubkey: string) => void;
   choosingAgent: boolean;
+  editingAgents: boolean;
+  setEditingAgents: (editing: boolean) => void;
   toggleAgentPicker: () => void;
   agentPicker: RefObject<HTMLButtonElement | null>;
   agentOptionsId: string;
@@ -499,6 +525,30 @@ function AgentAskContent({
   droppedLink: MessageComposerProps["droppedLink"];
 }) {
   const { scope, sidebarPreferences: preferences } = session;
+  const selectedAgents = useAskAgentList(scope);
+  const orderedAgents = [...agents].sort(
+    (a, b) =>
+      (a.managedName ?? a.name).localeCompare(b.managedName ?? b.name) ||
+      a.pubkey.localeCompare(b.pubkey),
+  );
+  const visibleAgents = orderedAgents.filter(
+    (agent) =>
+      selectedAgents === undefined || selectedAgents.includes(agent.pubkey),
+  );
+  const [agentQuery, setAgentQuery] = useState("");
+  const agentSearch = useRef<HTMLElement>(null);
+  const editList = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useLayoutEffect(() => {
+    if (editingAgents) agentSearch.current?.focus();
+    else if (wasEditing.current) editList.current?.focus();
+    wasEditing.current = editingAgents;
+  }, [editingAgents]);
+  const matchingAgents = orderedAgents.filter((agent) =>
+    (agent.managedName ?? agent.name)
+      .toLocaleLowerCase()
+      .includes(agentQuery.trim().toLocaleLowerCase()),
+  );
   const project = active ? askWorkspaceId(active.pubkey) : undefined;
   const list = useChannelList(session.channels);
   const sidebar = useSyncExternalStore(
@@ -624,38 +674,146 @@ function AgentAskContent({
                 <AskListFade
                   key="agents"
                   id={agentOptionsId}
-                  aria-label="Your agents"
-                  className="grid min-h-0 min-w-0 auto-rows-max overflow-y-auto overscroll-contain pe-3 pb-3"
+                  aria-label={
+                    editingAgents ? "Available agents" : "Your agents"
+                  }
+                  className="flex min-h-0 min-w-0 flex-col pe-3 pb-3"
                 >
-                  {agents.map((agent) => {
-                    const selected = agent.pubkey === active.pubkey;
-                    return (
-                      <NavigationItem
-                        key={agent.pubkey}
-                        data-ask-option=""
-                        variant="search"
-                        label={
-                          <span className="text-label">
-                            {agent.managedName ?? agent.name}
-                          </span>
-                        }
-                        icon={
-                          <AskAvatar
-                            session={session}
-                            agent={agent}
-                            size="default"
-                          />
-                        }
-                        selected={selected}
-                        aria-current={selected}
-                        trailing={
-                          selected && <CheckIcon size={16} aria-hidden="true" />
-                        }
-                        disabled={busy}
-                        onClick={() => pickAgent(agent.pubkey)}
-                      />
-                    );
-                  })}
+                  {editingAgents ? (
+                    <>
+                      <div className="shrink-0 space-y-2 px-3 pb-2">
+                        <InlineHeader
+                          title="Available agents"
+                          actions={
+                            <Button
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => setEditingAgents(false)}
+                            >
+                              Done
+                            </Button>
+                          }
+                        />
+                        <p className="text-body-sm text-subtle">
+                          Choose which agents appear in this list.
+                        </p>
+                        <SearchField
+                          inputRef={agentSearch}
+                          label="Search agents"
+                          placeholder="Search agents"
+                          value={agentQuery}
+                          onValueChange={setAgentQuery}
+                        />
+                      </div>
+                      <div className="grid min-h-0 overflow-y-auto overscroll-contain">
+                        {matchingAgents.map((agent) => (
+                          <div key={agent.pubkey} className="px-3 py-2">
+                            <Checkbox
+                              disabled={busy}
+                              checked={
+                                selectedAgents === undefined ||
+                                selectedAgents.includes(agent.pubkey)
+                              }
+                              onCheckedChange={(included) => {
+                                if (
+                                  !setAskAgentIncluded(
+                                    scope,
+                                    agent.pubkey,
+                                    included,
+                                    agents.map(({ pubkey }) => pubkey),
+                                  )
+                                )
+                                  notify(
+                                    "Couldn’t save your agent list. Try again.",
+                                    "error",
+                                  );
+                              }}
+                              label={
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <AskAvatar
+                                    session={session}
+                                    agent={agent}
+                                    size="small"
+                                  />
+                                  <span className="text-label break-words">
+                                    {agent.managedName ?? agent.name}
+                                  </span>
+                                </span>
+                              }
+                            />
+                          </div>
+                        ))}
+                        {matchingAgents.length === 0 && (
+                          <p
+                            role="status"
+                            className="px-3 py-2 text-body-sm text-subtle"
+                          >
+                            No agents match your search.
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="grid min-h-0 overflow-y-auto overscroll-contain">
+                        {visibleAgents.map((agent) => {
+                          const selected = agent.pubkey === active.pubkey;
+                          return (
+                            <NavigationItem
+                              key={agent.pubkey}
+                              data-ask-option=""
+                              variant="search"
+                              label={
+                                <span className="text-label">
+                                  {agent.managedName ?? agent.name}
+                                </span>
+                              }
+                              icon={
+                                <AskAvatar
+                                  session={session}
+                                  agent={agent}
+                                  size="default"
+                                />
+                              }
+                              selected={selected}
+                              aria-current={selected}
+                              trailing={
+                                selected && (
+                                  <CheckIcon size={16} aria-hidden="true" />
+                                )
+                              }
+                              disabled={busy}
+                              onClick={() => pickAgent(agent.pubkey)}
+                            />
+                          );
+                        })}
+                        {visibleAgents.length === 0 && (
+                          <p
+                            role="status"
+                            className="px-3 py-2 text-body-sm text-subtle"
+                          >
+                            No agents in your list. Choose Edit list to add
+                            some.
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-2 shrink-0 border-t border-standard pt-2">
+                        <Button
+                          ref={editList}
+                          data-ask-option=""
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => {
+                            setAgentQuery("");
+                            setEditingAgents(true);
+                          }}
+                        >
+                          Edit list
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </AskListFade>
               ) : (
                 chats.length > 0 && (
@@ -675,13 +833,6 @@ function AgentAskContent({
                             size={16}
                             className="text-subtle"
                             aria-hidden="true"
-                          />
-                        }
-                        trailing={
-                          <AskAvatar
-                            session={session}
-                            agent={active}
-                            size="small"
                           />
                         }
                         disabled={busy}
