@@ -85,7 +85,7 @@ it("counts each model response once from Codex's running totals, under the model
   expect(rpc.listening).toBe(0);
 });
 
-it("counts a spawned agent under its own model, including what it reports after the parent's turn ends", async () => {
+it("counts a spawned agent under its own model, as either multi-agent protocol reports it, including what it reports after the parent's turn ends", async () => {
   const rpc = connection();
   const recorder = onceUsage(rpc, "root", "gpt-a", () => 5);
   recorder.turn("turn-1");
@@ -100,24 +100,65 @@ it("counts a spawned agent under its own model, including what it reports after 
       model: "gpt-luna",
     },
   });
+  // Codex 0.174's multi_agent_v2 names the model of the agent it spawned in
+  // an activity item instead.
+  rpc.send("item/completed", {
+    threadId: "root",
+    turnId: "turn-1",
+    item: {
+      type: "subAgentActivity",
+      id: "call-2",
+      kind: "started",
+      agentThreadId: "v2-child",
+      agentPath: "/root/helper",
+      model: "gpt-sol",
+      reasoningEffort: null,
+    },
+  });
   rpc.send("turn/started", {
     threadId: "child",
     turn: { id: "child-turn", rootTurnId: "turn-1" },
   });
-  // A grandchild, known only by the root turn it serves.
+  rpc.send("turn/started", {
+    threadId: "v2-child",
+    turn: { id: "v2-turn", rootTurnId: "turn-1" },
+  });
+  rpc.send(...update("v2-child", usage(200, 0, 2), usage(200, 0, 2)));
+  // A grandchild, known first only by the root turn it serves, so of no
+  // known model until its spawn says, and one never named at all.
   rpc.send("turn/started", {
     threadId: "grandchild",
     turn: { id: "g-turn", rootTurnId: "turn-1" },
   });
   rpc.send(...update("grandchild", usage(10, 0, 1), usage(10, 0, 1)));
-  rpc.send("turn/completed", {
-    threadId: "grandchild",
-    turn: { id: "g-turn", status: "completed" },
+  rpc.send("item/completed", {
+    threadId: "v2-child",
+    turnId: "v2-turn",
+    item: {
+      type: "subAgentActivity",
+      id: "call-3",
+      kind: "started",
+      agentThreadId: "grandchild",
+      agentPath: "/root/helper/sub",
+      model: "gpt-mini",
+      reasoningEffort: null,
+    },
   });
-  rpc.send("turn/completed", {
-    threadId: "root",
-    turn: { id: "turn-1", status: "completed" },
+  rpc.send("turn/started", {
+    threadId: "unnamed",
+    turn: { id: "u-turn", rootTurnId: "turn-1" },
   });
+  rpc.send(...update("unnamed", usage(7, 0, 1), usage(7, 0, 1)));
+  for (const [threadId, id] of [
+    ["grandchild", "g-turn"],
+    ["unnamed", "u-turn"],
+    ["v2-child", "v2-turn"],
+    ["root", "turn-1"],
+  ])
+    rpc.send("turn/completed", {
+      threadId,
+      turn: { id, status: "completed" },
+    });
   const done = recorder.finish();
   // The child's total covers only its own responses, never the parent's.
   rpc.send(...update("child", usage(300, 0, 4), usage(300, 0, 4)));
@@ -131,7 +172,9 @@ it("counts a spawned agent under its own model, including what it reports after 
     found.observations.map(({ model, tokens }) => [model, tokens]),
   ).toEqual([
     ["gpt-a", { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 }],
-    ["gpt-a", { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 }],
+    ["gpt-sol", { input: 200, output: 2, cacheRead: 0, cacheWrite: 0 }],
+    ["gpt-mini", { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 }],
+    [UNKNOWN_MODEL, { input: 7, output: 1, cacheRead: 0, cacheWrite: 0 }],
     ["gpt-luna", { input: 300, output: 4, cacheRead: 0, cacheWrite: 0 }],
   ]);
 });

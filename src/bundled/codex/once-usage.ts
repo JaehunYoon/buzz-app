@@ -8,10 +8,15 @@
 // A response is counted as the change in `total`, so an update sent twice
 // adds nothing; a thread's first update counts `last`, as does one whose
 // total went down. A spawned agent runs on a thread of its own, on the same
-// connection: it is this turn's when the spawn call (`collabAgentToolCall`)
-// names it, or its turn serves this turn (`rootTurnId`; the turn's own start
-// names itself so). Its own updates count only its responses, so nothing is
-// counted twice.
+// connection: it is this turn's when its spawn names it, or its turn serves
+// this turn (`rootTurnId`; the turn's own start names itself so). Its own
+// updates count only its responses, so nothing is counted twice.
+//
+// A spawn names the agent's model: the spawn call (`collabAgentToolCall`)
+// does, and with Codex 0.174's `multi_agent_v2` an activity item
+// (`subAgentActivity`, `started`) does instead. A spawned agent known only by
+// the turn it serves is of no known model until its spawn names one, and what
+// it answered before then is counted under that model once named.
 //
 // A response is the thread's model's unless Codex says otherwise: it sends
 // `model/rerouted` as the first response of a turn that another model served
@@ -19,10 +24,7 @@
 // reports no usage sends none, so each response counted after a reroute that
 // turn is of no known model (`UNKNOWN_MODEL`): its tokens count, its cost is
 // unknown, until the thread's next turn starts.
-import type {
-  TokenCounts,
-  UsageObservation,
-} from "../../features/agents/service";
+import type { TokenCounts } from "../../features/agents/service";
 import type { TurnUsage } from "../../features/agents/standalone-sessions";
 import type { AppServer } from "./rpc";
 
@@ -112,25 +114,36 @@ export function onceUsage(
   now: () => number = Date.now,
 ) {
   type Thread = {
-    model: string;
+    /** Undefined while no spawn has named it. */
+    model: string | undefined;
+    /** What it answered while its model was not named yet. */
+    unnamed: Noted[];
     total?: Breakdown;
     running: boolean;
     /** Whether responses this turn are of no known model. */
     unknown?: boolean;
   };
   const threads = new Map<string, Thread>([
-    [threadId, { model, running: false }],
+    [threadId, { model, unnamed: [], running: false }],
   ]);
-  const observations: UsageObservation[] = [];
+  /** A response noted: its model can still be named. */
+  type Noted = { at: number; model: string; tokens: TokenCounts };
+  const observations: Noted[] = [];
   let lastAt = now();
   let rootTurn: string | undefined;
   let ended: (() => void) | undefined;
-  const join = (id: string, model: string) => {
+  const join = (id: string, model?: string) => {
     const thread = threads.get(id);
     if (thread) return thread;
-    const joined: Thread = { model, running: true };
+    const joined: Thread = { model, unnamed: [], running: true };
     threads.set(id, joined);
     return joined;
+  };
+  /** A spawn named `child`'s model. */
+  const name = (child: Thread, model: string) => {
+    child.model = model;
+    for (const observation of child.unnamed) observation.model = model;
+    child.unnamed = [];
   };
   const off = rpc.onMessage(({ method, params }) => {
     const p = object(params);
@@ -143,7 +156,7 @@ export function onceUsage(
       rootTurn &&
       str(turn?.rootTurnId) === rootTurn
     )
-      join(id, model).running = true;
+      join(id).running = true;
     const thread = threads.get(id);
     if (!thread) return;
     if (method === "turn/started") thread.unknown = false;
@@ -158,7 +171,15 @@ export function onceUsage(
         const child = str(receiver);
         if (!child || child === threadId) continue;
         const joined = join(child, spawned ?? thread.model);
-        if (spawned) joined.model = spawned;
+        if (spawned) name(joined, spawned);
+      }
+    }
+    if (item?.type === "subAgentActivity" && item.kind === "started") {
+      const child = str(item.agentThreadId);
+      const spawned = str(item.model);
+      if (child && child !== threadId) {
+        const joined = join(child);
+        if (spawned) name(joined, spawned);
       }
     }
     if (method === "turn/completed" && id !== threadId) {
@@ -176,12 +197,17 @@ export function onceUsage(
       before && total ? (less(total, before) ?? last) : (last ?? total);
     if (!used || FIELDS.every((field) => !used[field])) return;
     lastAt = now();
-    const served = thread.unknown ? UNKNOWN_MODEL : thread.model;
-    observations.push({
+    const observation: Noted = {
       at: lastAt,
-      model: served || "codex",
+      model:
+        thread.unknown || thread.model === undefined
+          ? UNKNOWN_MODEL
+          : thread.model || "codex",
       tokens: tokens(used),
-    });
+    };
+    if (!thread.unknown && thread.model === undefined)
+      thread.unnamed.push(observation);
+    observations.push(observation);
   });
   return {
     /** The turn's id, by which its spawned agents' turns name it. */
