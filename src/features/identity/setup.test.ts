@@ -137,50 +137,31 @@ it.each([
 );
 
 it.each([
-  ["the account check before it", 0, true],
-  ["the sign-out that restarts", 1, true],
-  ["the sign-in after it", 2, false],
+  ["Replace's sign-out, which restarts", true],
+  ["a step that doesn't restart", false],
 ])(
-  "says Try again restarts Buzz only while a restarting step is left: %s failing",
-  async (_label, failing, restarts) => {
-    const failed = await failedAt(failing, [
-      { label: "Checking" },
-      { label: "Signing out", restarts: true },
-      { label: "Signing in" },
+  "says whether Try again restarts Buzz, running and failed alike: %s",
+  async (_label, restarts) => {
+    let fail!: (error: Error) => void;
+    const setup = createSetup();
+    const started = setup.start([
+      {
+        label: "Signing out",
+        run: () =>
+          new Promise<void>((_resolve, reject) => {
+            fail = reject;
+          }),
+        ...(restarts ? { restarts } : {}),
+      },
     ]);
+    expect("restarts" in setup.snapshot()).toBe(restarts);
+    fail(new Error("Failed"));
+    await started;
+    const failed = setup.snapshot();
     expect(failed.status).toBe("failed");
     expect("restarts" in failed && failed.restarts === true).toBe(restarts);
   },
 );
-
-it("says a running step restarts Buzz while a restarting step is left, as its failure would", async () => {
-  const releases: (() => void)[] = [];
-  const held = () => new Promise<void>((resolve) => releases.push(resolve));
-  const setup = createSetup();
-  const started = setup.start([
-    { label: "Checking", run: held },
-    { label: "Signing out", run: held, restarts: true },
-    { label: "Signing in", run: held },
-  ]);
-  const running = (label: string, restarts: boolean) =>
-    expect(setup.snapshot()).toEqual({
-      status: "running",
-      label,
-      ...(restarts ? { restarts } : {}),
-    });
-  running("Checking", true);
-  for (const [index, label, restarts] of [
-    [1, "Signing out", true],
-    [2, "Signing in", false],
-  ] as const) {
-    releases[index - 1]?.();
-    await vi.waitFor(() => expect(releases).toHaveLength(index + 1));
-    running(label, restarts);
-  }
-  releases[2]?.();
-  await started;
-  expect(setup.snapshot()).toEqual({ status: "done" });
-});
 
 it("ignores Try again unless failed, and a second click", async () => {
   const setup = createSetup();

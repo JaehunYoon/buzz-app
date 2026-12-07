@@ -139,6 +139,20 @@ function leadsToJoin(progress: SetupSnapshot, stuck: boolean) {
   return progress.status === "failed" && !stuck && !progress.restarts;
 }
 
+/**
+ * Back from Join with an invite link (`returning`) returns focus to the
+ * landing's action that opens it: Join with an invite link, or I'm new to
+ * Buzz on a build with no Builderlab sign-in.
+ */
+function focusOnReturn(
+  returning: { current: boolean },
+  element: HTMLElement | null,
+) {
+  if (!element || !returning.current) return;
+  returning.current = false;
+  element.focus();
+}
+
 /** How long a replaced key's sign-out may take to restart Buzz before setup says so. */
 const RESTART_WAIT_MS = 30_000;
 /** The sign-in after Replace's restart reached an account other than the one it replaced the key for. */
@@ -530,6 +544,10 @@ export function Welcome({
             // typed first or not, is the link now: every way back that holds
             // a link keeps it.
             if (held) fromLink.current = true;
+            // Any other link is the deep-link owner's, the latest: the one
+            // Use a different account left for the app can't open over it
+            // later, as on the idle key landing.
+            else appLink.current = undefined;
             return held;
           }
           if (!noIdentity) {
@@ -1146,6 +1164,9 @@ export function Welcome({
     setJoinError(undefined);
     setProfileStep(undefined);
     setOtherOptions(!!entry);
+    // Join with an invite link, not Let's find your account, holds the link,
+    // so its Back reaches the landing.
+    if (entry) setFindingAccount(false);
     if (!toInvited) {
       fromLink.current = false;
       setFinding(undefined);
@@ -1943,6 +1964,11 @@ export function Welcome({
               size="lg"
               disabled={restoring}
               data-return-focus="sign-up"
+              ref={
+                connect
+                  ? undefined
+                  : (button) => focusOnReturn(returningFromOptions, button)
+              }
               onClick={() => {
                 intent.current = "new";
                 if (connect) start(true);
@@ -2009,12 +2035,7 @@ export function Welcome({
               <Button
                 size="lg"
                 variant="ghost"
-                ref={(button) => {
-                  if (button && returningFromOptions.current) {
-                    returningFromOptions.current = false;
-                    button.focus();
-                  }
-                }}
+                ref={(button) => focusOnReturn(returningFromOptions, button)}
                 onClick={() => {
                   // Leaving a sign-up for a community's sign-in: an earlier
                   // I'm new to Buzz no longer stands.

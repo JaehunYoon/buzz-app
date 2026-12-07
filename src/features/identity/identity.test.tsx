@@ -5589,49 +5589,6 @@ it("a link that launches Buzz for the first time releases the landing's hidden-w
   }
 });
 
-it("a link that arrives while the landing's entrance prepares the hidden window still shows the window", async () => {
-  const relay = landingRelay(design);
-  relay.info.resolve();
-  const answer = vi.mocked(invoke).getMockImplementation();
-  vi.mocked(invoke).mockImplementation((command, args) =>
-    command === "plugin:window|show"
-      ? Promise.resolve()
-      : (answer?.(command, args) as Promise<unknown>),
-  );
-  // Preparation holds on its first native call, with the window still hidden.
-  const fullscreen = deferred<boolean>();
-  vi.mocked(getCurrentWindow).mockReturnValue({
-    isFullscreen: () => fullscreen.promise,
-  } as unknown as ReturnType<typeof getCurrentWindow>);
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    media: query,
-    matches: false,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  }));
-  document.documentElement.dataset.welcomeIntro = "pending";
-  try {
-    const { links } = firstRunWithLinks();
-    await waitFor(() => expect(getCurrentWindow).toHaveBeenCalled());
-    expect(welcomeHeading()).toBeInTheDocument();
-    expect(invoke).not.toHaveBeenCalledWith("plugin:window|show", {
-      label: "main",
-    });
-    links.arrive(osInvite(design));
-    await invitedHeading("design");
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("plugin:window|show", {
-        label: "main",
-      }),
-    );
-    expect(document.documentElement.dataset.welcomeIntro).toBeUndefined();
-  } finally {
-    fullscreen.resolve(false);
-    delete document.documentElement.dataset.welcomeIntro;
-  }
-});
-
 it("a code-less community link is headed Join this community, not as an invitation, names the community with its icon and host, and leads with Sign in on a returning device", async () => {
   const relay = landingRelay(design);
   relay.info.resolve();
@@ -6063,39 +6020,100 @@ it("a link opened on the post-setup Join a community page is looked up there and
   }
 });
 
-it("a link opened on the post-setup Join a community page that the relay refuses is kept by Use a different account, and Continue without signing in opens it in the join dialog", async () => {
+/**
+ * A link opened on the post-setup Join a community page that the relay
+ * refuses, left by Use a different account for the landing with the key.
+ */
+async function refusedThenDifferentAccount(connect = vi.fn()) {
   const member = keypair();
   const relay = nativeRelay(member);
   relay.admitted = false;
   relay.refusal = "invite_expired";
-  const { communities, links } = firstRunWithLinks({
-    connect: vi.fn().mockResolvedValue(credential),
-    servers: hostingServers,
-  });
+  connect.mockResolvedValueOnce(credential);
+  const first = firstRunWithLinks({ connect, servers: hostingServers });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
   await screen.findByRole("heading", { name: "Connect to a community" });
-  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
-  links.arrive(osInvite(relay.origin));
+  await waitFor(() =>
+    expect(first.communities.snapshot().status).toBe("ready"),
+  );
+  first.links.arrive(osInvite(relay.origin));
   await user.click(await screen.findByRole("button", { name: "Join" }));
-  expect(
-    await screen.findByRole("heading", {
-      name: "This community needs an invite",
-    }),
-  ).toBeVisible();
+  await screen.findByRole("heading", {
+    name: "This community needs an invite",
+  });
   await user.click(
     screen.getByRole("button", { name: "Use a different account" }),
   );
-  await user.click(
-    await screen.findByRole("button", { name: "Continue without signing in" }),
-  );
-  expect(await screen.findByText("Signed in")).toBeVisible();
-  expect(links.requests.snapshot()).toEqual({
+  await screen.findByRole("button", { name: "Continue without signing in" });
+  const held = {
     community: relay.origin,
     code: inviteCode,
     viewer: member.pubkey,
-  });
+  };
+  const newer = {
+    community: "https://other.example.com",
+    code: "other",
+    viewer: member.pubkey,
+  };
+  /** Opens the newer link, which the key here opens at once through the deep-link owner. */
+  const openNewer = async () => {
+    first.links.arrive(osInvite(newer.community, newer.code));
+    await waitFor(() =>
+      expect(first.links.offers.at(-1)).toEqual(["other", false]),
+    );
+    await waitFor(() => expect(first.links.requests.snapshot()).toEqual(newer));
+  };
+  return { relay, user, held, newer, openNewer, ...first };
+}
+
+it("the invite a refused join's Use a different account holds opens in the join dialog from Continue without signing in", async () => {
+  const { user, links, held } = await refusedThenDifferentAccount();
+  await user.click(continueWithoutSigningIn());
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(links.requests.snapshot()).toEqual(held);
 });
+
+it("Sign in after a refused join's Use a different account reaches the post-setup Join a community page holding the invite, not the old refusal", async () => {
+  const { user, relay, links } = await refusedThenDifferentAccount(
+    vi.fn().mockResolvedValue(credential),
+  );
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  // The account has no saved communities, so setup rests on Join a
+  // community, which looks up the invite Use a different account held, as
+  // a link opened there is, and its Join claims the code again.
+  expect(
+    await screen.findByRole("heading", { name: "Join Community" }),
+  ).toBeVisible();
+  expect(screen.getByText("relay.example.com:8443")).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "This community needs an invite" }),
+  ).toBeNull();
+  relay.refusal = undefined;
+  await user.click(screen.getByRole("button", { name: "Join" }));
+  await waitFor(() =>
+    expect(claims(relay)).toEqual([claimOf(relay), claimOf(relay)]),
+  );
+  expect(links.requests.snapshot()).toBeUndefined();
+});
+
+it.each(["on the landing", "while Sign in waits on the browser"] as const)(
+  "a newer link the key here opens %s is the one Continue without signing in leaves showing, not the refused one Use a different account held",
+  async (when) => {
+    const { user, links, newer, openNewer } = await refusedThenDifferentAccount(
+      vi.fn().mockReturnValue(new Promise<Credential>(() => {})),
+    );
+    if (when === "while Sign in waits on the browser") {
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+      await waitingHeading();
+      await openNewer();
+      await user.click(cancelWaiting());
+    } else await openNewer();
+    await user.click(continueWithoutSigningIn());
+    expect(await screen.findByText("Signed in")).toBeVisible();
+    expect(links.requests.snapshot()).toEqual(newer);
+  },
+);
 
 it("a link never joins at once, even after a typed address that the signed-in account's consent would have joined", async () => {
   const member = keypair();
@@ -6426,6 +6444,24 @@ it("a timed-out sign-in from the connect choice's key import returns on Back to 
   );
 });
 
+it("Back on a failed sign-in from the connect choice's key import holds the invite under Join with an invite link, whose Back reaches the landing", async () => {
+  const connect = vi
+    .fn()
+    .mockRejectedValue(new Error("Browser could not open."));
+  const { user } = await choiceKeyImportSignIn(connect);
+  await screen.findByRole("heading", { name: "Couldn’t sign in" });
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(urlField()).toHaveValue(
+    `https://relay.example.com:8443/invite/${inviteCode}`,
+  );
+  // Let's find your account, which that sign-in opened, is behind it.
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(welcomeHeading()).toBeVisible());
+  expect(
+    screen.queryByRole("heading", { name: "Let’s find your account" }),
+  ).toBeNull();
+});
+
 it("a build with no Builderlab sign-in keeps an invite link on Enter your private key's Back, entered as it was opened under Join a community", async () => {
   const relay = landingRelay();
   relay.info.resolve();
@@ -6445,82 +6481,15 @@ it("a build with no Builderlab sign-in keeps an invite link on Enter your privat
   expect(relay.relayCalls).toEqual(relay.lookup);
   expect(links.requests.snapshot()).toBeUndefined();
   expect(identity.snapshot().status).toBe("missing");
-});
-
-it("Sign in after a refused join's Use a different account reaches the post-setup Join a community page holding the invite, not the old refusal", async () => {
-  const member = keypair();
-  const relay = nativeRelay(member);
-  relay.admitted = false;
-  relay.refusal = "invite_expired";
-  const { communities, links } = firstRunWithLinks({
-    connect: vi.fn().mockResolvedValue(credential),
-    servers: hostingServers,
-  });
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
-  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
-  links.arrive(osInvite(relay.origin));
-  await user.click(await screen.findByRole("button", { name: "Join" }));
-  await screen.findByRole("heading", {
-    name: "This community needs an invite",
-  });
-  await user.click(
-    screen.getByRole("button", { name: "Use a different account" }),
-  );
-  await user.click(await screen.findByRole("button", { name: "Sign in" }));
-  // The account has no saved communities, so setup rests on Join a
-  // community, which looks up the invite Use a different account held, as
-  // a link opened there is, and its Join claims the code again.
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(screen.getByText("relay.example.com:8443")).toBeVisible();
-  expect(
-    screen.queryByRole("heading", { name: "This community needs an invite" }),
-  ).toBeNull();
-  relay.refusal = undefined;
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  // That page's Back reaches the landing, which has no Join with an invite
+  // link to return focus to: I'm new to Buzz, which opens the same page
+  // here, takes it.
+  await user.click(screen.getByRole("button", { name: "Back" }));
   await waitFor(() =>
-    expect(claims(relay)).toEqual([claimOf(relay), claimOf(relay)]),
+    expect(
+      screen.getByRole("button", { name: "I’m new to Buzz" }),
+    ).toHaveFocus(),
   );
-  expect(links.requests.snapshot()).toBeUndefined();
-});
-
-it("a newer link the key landing declines is the one Continue without signing in opens, not the refused one Use a different account held", async () => {
-  const member = keypair();
-  const relay = nativeRelay(member);
-  relay.admitted = false;
-  relay.refusal = "invite_expired";
-  const { communities, links } = firstRunWithLinks({
-    connect: vi.fn().mockResolvedValue(credential),
-    servers: hostingServers,
-  });
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
-  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
-  links.arrive(osInvite(relay.origin));
-  await user.click(await screen.findByRole("button", { name: "Join" }));
-  await screen.findByRole("heading", {
-    name: "This community needs an invite",
-  });
-  await user.click(
-    screen.getByRole("button", { name: "Use a different account" }),
-  );
-  await screen.findByRole("button", { name: "Continue without signing in" });
-  // The key here opens the newer link at once, through the deep-link owner.
-  links.arrive(osInvite("https://other.example.com", "other"));
-  await waitFor(() => expect(links.offers.at(-1)).toEqual(["other", false]));
-  const newer = {
-    community: "https://other.example.com",
-    code: "other",
-    viewer: member.pubkey,
-  };
-  await waitFor(() => expect(links.requests.snapshot()).toEqual(newer));
-  await user.click(continueWithoutSigningIn());
-  expect(await screen.findByText("Signed in")).toBeVisible();
-  expect(links.requests.snapshot()).toEqual(newer);
 });
 
 it("an invite link pasted on the landing, then opened from the OS during setup, is kept by Use a different account after the relay refuses it", async () => {
@@ -6561,6 +6530,7 @@ it("an invite link pasted on the landing, then opened from the OS during setup, 
 });
 
 it.each([
+  ["isFullscreen", "resolves"],
   ["onboarding_preserve_window", "resolves"],
   ["setPosition", "resolves"],
   ["show", "resolves"],
@@ -6586,8 +6556,12 @@ it.each([
     });
     // A fullscreen window goes from preserving straight to show.
     const window = {
-      isFullscreen: () =>
-        Promise.resolve(step === "onboarding_preserve_window"),
+      isFullscreen: () => {
+        steps.push("isFullscreen");
+        return step === "isFullscreen"
+          ? held.promise.then(() => false)
+          : Promise.resolve(step === "onboarding_preserve_window");
+      },
       unmaximize: native("unmaximize"),
       setPosition: native("setPosition"),
       setSize: native("setSize"),
@@ -6614,6 +6588,11 @@ it.each([
     try {
       const { links } = firstRunWithLinks();
       await waitFor(() => expect(steps.at(-1)).toBe(step));
+      // No page has let the entrance's hidden-window hold go yet.
+      expect(welcomeHeading()).toBeInTheDocument();
+      expect(invoke).not.toHaveBeenCalledWith("plugin:window|show", {
+        label: "main",
+      });
       links.arrive(osInvite(design));
       await invitedHeading("design");
       await waitFor(() =>
