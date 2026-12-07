@@ -56,6 +56,12 @@ export type SearchDestination = {
   detail?: string;
   /** Quiet metadata at the row's end, such as a count. */
   trailing?: ReactNode;
+  /** Host-owned optional actions, evaluated only for the highlighted row. */
+  secondaryActions?: () => readonly {
+    key: string;
+    label: string;
+    run(): void;
+  }[];
   /** Leads `detail`, as a channel mention's icon leads its name in a
    * message. */
   detailIcon?: typeof ChatCircleIcon | undefined;
@@ -484,9 +490,6 @@ export function SearchChoices({
     showScope(order[next]);
     return true;
   };
-  const hasControls = groups.some((group) =>
-    group.destinations.some((row) => row.content),
-  );
   const destinations = groups.flatMap((group) => group.destinations);
   const apple = isApplePlatform(navigator.platform);
   const shortcutNumbers = new Map(
@@ -519,6 +522,13 @@ export function SearchChoices({
         : {}),
   });
   const selected = highlight.active;
+  const secondaryActions =
+    destinations.find(({ key }) => key === selected)?.secondaryActions?.() ??
+    [];
+  const secondaryDescriptionId = `${highlight.rowId(selected)}-actions`;
+  const hasControls =
+    secondaryActions.length > 0 ||
+    groups.some((group) => group.destinations.some((row) => row.content));
   const onMove = peek?.onMove;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Reports each text's first move once.
   useEffect(() => {
@@ -776,6 +786,11 @@ export function SearchChoices({
             : undefined
         }
         aria-selected={hasControls ? selected === key : undefined}
+        aria-describedby={
+          selected === key && secondaryActions.length
+            ? secondaryDescriptionId
+            : undefined
+        }
         tabIndex={hasControls ? -1 : undefined}
         data-search-result={hasControls ? "" : undefined}
         data-search-key={watching ? key : undefined}
@@ -795,6 +810,14 @@ export function SearchChoices({
         }
       >
         <div role={hasControls ? "gridcell" : "presentation"}>
+          {selected === key && secondaryActions.length > 0 && (
+            <span id={secondaryDescriptionId} hidden>
+              Related pages:{" "}
+              {secondaryActions.map(({ label }) => label).join(", ")}. Press
+              Right Arrow at the end of the search field to focus these actions.
+              Left Arrow or Escape returns to search.
+            </span>
+          )}
           <NavigationItem
             variant="search"
             key={key}
@@ -868,6 +891,46 @@ export function SearchChoices({
             onClick={() => highlight.choose(key)}
           />
         </div>
+        {(selected === key ? secondaryActions : []).map((action) => (
+          // biome-ignore lint/a11y/useSemanticElements: Interactive search grid, not a data table.
+          <div
+            key={action.key}
+            role="gridcell"
+            tabIndex={-1}
+            className="px-3 pb-2"
+          >
+            <Button
+              variant="link"
+              size="sm"
+              data-search-secondary-action=""
+              onClick={action.run}
+              onKeyDown={(event) => {
+                if (
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.shiftKey &&
+                  ["ArrowLeft", "Escape", "ArrowUp", "ArrowDown"].includes(
+                    event.key,
+                  )
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    restore.current = 0;
+                    highlight.move(event.key === "ArrowDown");
+                  }
+                  input.current?.focus();
+                  return;
+                }
+                if (event.key === "Enter" || event.key === " ")
+                  event.stopPropagation();
+              }}
+            >
+              {action.label}
+            </Button>
+          </div>
+        ))}
       </div>
     );
   return (
@@ -1014,6 +1077,29 @@ export function SearchChoices({
                   host.removeEventListener("keydown", step),
                 );
                 return;
+              }
+              if (
+                event.key === "ArrowRight" &&
+                !native.altKey &&
+                !native.ctrlKey &&
+                !native.metaKey &&
+                !native.shiftKey &&
+                !native.getModifierState("AltGraph") &&
+                event.currentTarget.selectionStart ===
+                  event.currentTarget.value.length &&
+                event.currentTarget.selectionEnd ===
+                  event.currentTarget.value.length
+              ) {
+                const action = document
+                  .getElementById(highlight.rowId(selected))
+                  ?.querySelector<HTMLButtonElement>(
+                    "[data-search-secondary-action]",
+                  );
+                if (action) {
+                  event.preventDefault();
+                  action.focus();
+                  return;
+                }
               }
             }
             const shortcutNumber = /^Digit([1-9])$/.exec(event.code)?.[1];
@@ -1416,6 +1502,11 @@ export function SearchChoices({
           <span>
             <kbd>↵</kbd> {onBack ? "Add" : "Open"}
           </span>
+          {secondaryActions.length > 0 && (
+            <span>
+              <kbd>→</kbd> Related pages
+            </span>
+          )}
           {conversationShortcut && (
             <span>
               <kbd>{formatBinding(conversationShortcut, apple).text}</kbd> This

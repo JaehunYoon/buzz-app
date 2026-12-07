@@ -1,5 +1,6 @@
 // Installed fixture code only; app composition, manager, contributions and UI remain production.
 import { newChatFixture } from "./new-chat-fixture";
+import { messageSearchLinksFixture } from "./message-search-links-fixture";
 import { soloRegionFixture } from "./solo-region-fixture";
 import { companionPlugins } from "./companion-fixture";
 import { trailingBrief, trailingCard } from "./trailing-fixture";
@@ -193,6 +194,7 @@ function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
 }
 
 export const fixturePlugins: readonly BundledPlugin[] = [
+  messageSearchLinksFixture,
   {
     manifest: {
       id: "fixture.message-link",

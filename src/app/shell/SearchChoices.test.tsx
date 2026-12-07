@@ -569,14 +569,23 @@ it("draws a long group Peek shows whole near the view, keeping the highlighted r
   expect(highlighted).toHaveAttribute("aria-setsize", "120");
 });
 
-it("says how much of a group Top results shows and opens the rest from its header", () => {
+it("keeps unmatched rows and group controls accessible even when another row has related pages", () => {
   render(
     <SearchChoices
       query="channel"
       onQueryChange={() => {}}
       input={createRef<HTMLInputElement>()}
       groups={[
-        { label: "Channels", destinations: destinations.slice(0, 6) },
+        {
+          label: "Channels",
+          destinations: destinations.slice(0, 6).map((row, index) => ({
+            ...row,
+            secondaryActions: () =>
+              index === 5
+                ? [{ key: "board", label: "Board", run: () => {} }]
+                : [],
+          })),
+        },
         { label: "Pages", destinations: destinations.slice(6, 8) },
       ]}
       peek={{ ranked: true, preview: () => null }}
@@ -584,6 +593,16 @@ it("says how much of a group Top results shows and opens the rest from its heade
   );
   const field = screen.getByRole("combobox");
   field.focus();
+  expect(field).toHaveAttribute("aria-haspopup", "listbox");
+  expect(screen.getByRole("listbox")).toBeVisible();
+  expect(screen.getByRole("option", { selected: true })).toHaveAttribute(
+    "aria-posinset",
+    "1",
+  );
+  expect(screen.getByRole("option", { selected: true })).toHaveAttribute(
+    "aria-setsize",
+    "6",
+  );
   // Top results counts nothing of its own: it shows only some of each group.
   expect(
     screen.getByRole("button", { name: /^Top results/, pressed: true }),
@@ -607,6 +626,71 @@ it("says how much of a group Top results shows and opens the rest from its heade
   fireEvent.click(channels.getByRole("button", { name: "Show all Channels" }));
   expect(screen.getAllByRole("option")).toHaveLength(6);
   expect(field).toHaveFocus();
+});
+
+it("reaches the highlighted row's related action from the field without changing primary Enter or text editing", () => {
+  const related = vi.fn();
+  render(
+    <SearchChoices
+      query="channel"
+      onQueryChange={() => {}}
+      input={createRef<HTMLInputElement>()}
+      groups={[
+        {
+          label: "Channels",
+          destinations: destinations.slice(0, 2).map((row, index) => ({
+            ...row,
+            secondaryActions: () =>
+              index === 0
+                ? [{ key: "board", label: "Open Board", run: related }]
+                : [],
+          })),
+        },
+      ]}
+    />,
+  );
+  const field = screen.getByRole<HTMLInputElement>("combobox");
+  const action = screen.getByRole("button", { name: "Open Board" });
+  expect(
+    screen.getByRole("row", { selected: true }),
+  ).toHaveAccessibleDescription(
+    /Related pages: Open Board.*Right Arrow.*Left Arrow or Escape/s,
+  );
+  field.focus();
+  field.setSelectionRange(2, 2);
+  expect(fireEvent.keyDown(field, { key: "ArrowRight" })).toBe(true);
+  expect(field).toHaveFocus();
+  field.setSelectionRange(field.value.length, field.value.length);
+  for (const modifier of [
+    { shiftKey: true },
+    { ctrlKey: true },
+    { isComposing: true },
+  ]) {
+    expect(fireEvent.keyDown(field, { key: "ArrowRight", ...modifier })).toBe(
+      true,
+    );
+    expect(field).toHaveFocus();
+  }
+  fireEvent.keyDown(field, { key: "ArrowRight" });
+  expect(action).toHaveFocus();
+  fireEvent.keyDown(action, { key: "Escape" });
+  expect(field).toHaveFocus();
+  fireEvent.keyDown(field, { key: "ArrowRight" });
+  fireEvent.keyDown(action, { key: "ArrowLeft" });
+  expect(field).toHaveFocus();
+  expect(run).not.toHaveBeenCalled();
+  expect(related).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(run).toHaveBeenCalledExactlyOnceWith(0);
+  expect(related).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "ArrowRight" });
+  fireEvent.keyDown(action, { key: "ArrowDown" });
+  expect(field).toHaveFocus();
+  expect(screen.getByRole("listbox")).toBeVisible();
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+    "channel-1",
+  );
+  expect(screen.queryByRole("button", { name: "Open Board" })).toBeNull();
 });
 
 it("drops a highlight a pinned heading covers, so Enter never opens a hidden row", () => {

@@ -31,6 +31,7 @@ export type {
   PagePreviewProps,
   PageSidebarProps,
   Pages,
+  MessagePageLink,
   QuickView,
   QuickViewProps,
   SearchSupplement,

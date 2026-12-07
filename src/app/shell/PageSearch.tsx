@@ -54,6 +54,7 @@ import { attachmentDraftCount } from "../../features/messages/attachment-draft";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { usageScope } from "../../features/search/usage";
 import type { PageTarget } from "./useSearchSupplements";
+import { messageLinksFor } from "../../features/pages/message-links";
 import { unreadFirstPreference } from "../../features/search/unread-first-preference";
 import {
   type DeviceIndex,
@@ -88,6 +89,7 @@ const NO_OVERRIDES: ShortcutBindingsSnapshot = { overrides: {}, error: null };
 const noSubscribe = () => () => {};
 const NO_SUPPLEMENTS: readonly RegisteredSearchSupplement[] = [];
 const noSupplements = () => NO_SUPPLEMENTS;
+const noMessageLinks = () => 0;
 const noOverrides = () => NO_OVERRIDES;
 /** How long a closed search keeps its place for the next opening. */
 const SEARCH_MEMORY = 5 * 60_000;
@@ -506,6 +508,11 @@ function CommunitySearch({
     services.communities.snapshot,
   );
   const supplementReader = services.pages?.searchSupplements;
+  const messageLinks = messageLinksFor(services.pages);
+  useSyncExternalStore(
+    messageLinks?.subscribe ?? noSubscribe,
+    messageLinks?.snapshot ?? noMessageLinks,
+  );
   const supplements = useSyncExternalStore(
     supplementReader?.subscribe ?? noSubscribe,
     supplementReader?.snapshot ?? noSupplements,
@@ -660,6 +667,30 @@ function CommunitySearch({
         views={views}
         offline={saved ? offline : undefined}
         openConversation={openConversation}
+        messageLinks={
+          messageLinks?.available()
+            ? {
+                reader: messageLinks,
+                scope,
+                open: (link, hit) => {
+                  if (
+                    !current() ||
+                    !connection.session.channels.get?.(hit.channelId)
+                  )
+                    return;
+                  const target = messageLinks.activate(link, scope, hit);
+                  if (
+                    !target ||
+                    !current() ||
+                    !connection.session.channels.get?.(hit.channelId)
+                  )
+                    return;
+                  close();
+                  void services.navigation.open(target);
+                },
+              }
+            : undefined
+        }
         supplements={
           supplements.length
             ? {

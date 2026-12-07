@@ -99,6 +99,11 @@ import {
   useSearchSupplements,
 } from "./useSearchSupplements";
 import { useUnreadFirstPreference } from "../../features/search/unread-first-preference";
+import type {
+  MessageLinksReader,
+  RelatedMessagePage,
+} from "../../features/pages/message-links";
+import type { NavigationScope } from "../../features/navigation/targets";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import {
   noSearchUsage,
@@ -294,10 +299,21 @@ export function SearchResults({
   community,
   deviceIndex,
   supplements,
+  messageLinks,
 }: {
   session: RelaySession;
   /** Plugin search supplements, each shown as its own ranked group. */
   supplements?: SupplementSource | undefined;
+  messageLinks?:
+    | Readonly<{
+        reader: MessageLinksReader;
+        scope: NavigationScope;
+        open(
+          link: RelatedMessagePage,
+          hit: { channelId: string; messageId: string; threadRootId?: string },
+        ): void;
+      }>
+    | undefined;
   /** Messages this device already received, matched on every key above
    * the relay's hits. */
   deviceIndex?: DeviceIndex | undefined;
@@ -2323,6 +2339,27 @@ export function SearchResults({
     const shown = snippet(text, terms);
     return {
       key: message.id,
+      ...(messageLinks
+        ? {
+            secondaryActions: () => {
+              if (!session.channels.get?.(message.channelId)) return [];
+              const hit = {
+                channelId: message.channelId,
+                messageId: message.id,
+                ...(message.threadRootId
+                  ? { threadRootId: message.threadRootId }
+                  : {}),
+              };
+              return messageLinks.reader
+                .match(messageLinks.scope, hit)
+                .map((link) => ({
+                  key: link.key,
+                  label: `Open ${link.label}`,
+                  run: () => messageLinks.open(link, hit),
+                }));
+            },
+          }
+        : {}),
       label: shown.text || "Attachment",
       ...(shown.matches.length ? { matches: shown.matches } : {}),
       labelContent: shown.text ? (

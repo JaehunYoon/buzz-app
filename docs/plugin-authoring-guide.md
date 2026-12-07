@@ -81,6 +81,7 @@ Each line is the main call. Read the types for every field.
 | `pages` | A page, optionally in navigation | `ctx.pages.register({ id, title, component, primary? })` |
 | `pages` | A quick view: a body in the host's search-style palette | `ctx.pages.registerQuickView({ id, title, component })`, then `ctx.pages.openQuickView(id)`, for example from a shortcut. The component gets `close()`; call it after opening something. Check that `registerQuickView` exists first; older hosts lack it. |
 | `pages` | A group of your rows in Buzz search | `ctx.pages.registerSearchSupplement?.({ id, title, search(request), subscribe? })`, below. Older hosts lack it. |
+| `pages` | An optional page link beside a matching native message-search hit | `ctx.pages.registerMessageLink?.({ id, scope, channelId, threadRootId?, label, target })` returns a disposer. Publish only bindings you already know, as described below. |
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
@@ -253,6 +254,39 @@ if (result?.status === "available") {
 `available` includes a 64-character lowercase hexadecimal SHA-256 in `sha256`. `absent` means a ready catalog has no matching ID. `unavailable` means the catalog is not ready, the ID is ambiguous, or Buzz cannot confirm a supported stored artifact digest (for example, an errored entry, a bundled plugin, or invalid digest metadata). A disabled external plugin can still have an available digest. Subscribe with `subscribeInstallationStatus(id, listener)` before reading; its callback is an invalidation signal, so re-read the hash when it fires.
 
 Equal recorded digests mean the catalogued revisions have the same package digest. They do not verify current file bytes or prove a common source, publisher, trust level, or version order.
+
+### Related pages on message-search results
+
+`pages.registerMessageLink?.(binding)` publishes a conversation or thread your
+plugin already knows belongs to one of its pages. A binding has an `id`, a
+`scope` (`viewer` and `communityOrigin`), a `channelId`, an optional
+`threadRootId`, a one-line `label`, and a `target`. Register the page first.
+The target must be a version 1 `page` target owned by your plugin, in the same
+scope, without `join`; its route version and params must pass your page's
+validator. Older hosts lack this method.
+
+Buzz privately matches bindings against the highlighted native message-search
+row. It adds a separate **Open [label]** action, including in conversation
+search and filtered searches. At the end of the search field, Right Arrow
+focuses that row's related actions; Left Arrow or Escape returns to the field.
+Clicking the message or pressing Enter in the search field still opens the
+native message; ordering, filters and previews are unchanged. A thread binding
+matches its root and replies and takes precedence over that plugin's
+whole-conversation binding. Equally specific
+bindings with different destinations produce no action for that plugin.
+
+There is no hit callback or binding-list API: the plugin receives no search
+query, message ID, body, author or timestamp through this contract, and Buzz
+does no extra search or relay lookup. Do not fetch data to discover matches.
+The route validator runs at registration and on explicit activation, not
+when a search hit appears. The action rechecks current conversation access,
+scope, binding and page before opening; the page still checks its own data.
+
+Keep the returned disposer and call it when the association or your access to
+it ends. Registering the same `id` replaces the binding; an older disposer
+cannot remove its replacement. All bindings also end with their registering
+Cordis scope. Disabling or unloading the plugin removes its actions. No
+bindings means ordinary message search is unchanged.
 
 ### Route a message link to your page
 

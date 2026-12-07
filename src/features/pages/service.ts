@@ -6,6 +6,7 @@ import {
   type Contribution,
 } from "../../plugins/contributions.ts";
 import { isBundledOwner } from "../../plugins/provenance";
+import { installMessageLinks } from "./message-links";
 import type { JsonValue, NavigationScope } from "../navigation/targets";
 
 type AdmittedMessageLink = Readonly<{
@@ -155,10 +156,23 @@ export type SearchSupplement = Readonly<{
   subscribe?(listener: () => void): () => void;
 }>;
 export type RegisteredSearchSupplement = Contribution<SearchSupplement>;
+/** A provider-owned binding, never a request containing search hits. */
+export type MessagePageLink = Readonly<{
+  id: string;
+  scope: NavigationScope;
+  channelId: string;
+  /** Omit for a conversation; otherwise matches this root and its replies. */
+  threadRootId?: string;
+  label: string;
+  /** A same-scope page target owned by the registering plugin. */
+  target: import("../navigation/targets").OpenTarget;
+}>;
 export type Pages = PagesReader & {
   register(page: Page): void;
   /** Newer hosts. Check it exists before calling. */
   registerSearchSupplement?(supplement: SearchSupplement): void;
+  /** Newer hosts. Publishes an already-known binding; dispose to revoke it. */
+  registerMessageLink?(link: MessagePageLink): () => void;
   readonly searchSupplements?: Readonly<{
     snapshot: () => readonly RegisteredSearchSupplement[];
     subscribe: (listener: () => void) => () => void;
@@ -189,6 +203,7 @@ declare module "@deepseek-ai/cordis" {
 const dataImageUrl = /^data:image\/[\w.+-]+(?:;[^,]*)?,/i;
 
 export class PagesService extends Service implements Pages {
+  readonly registerMessageLink: NonNullable<Pages["registerMessageLink"]>;
   private readonly contributions;
   private readonly overlayContributions;
   private readonly quickViewContributions;
@@ -200,6 +215,17 @@ export class PagesService extends Service implements Pages {
   constructor(ctx: Context) {
     super(ctx, "pages");
     this.contributions = createContributions<Page>(ctx);
+    const messageLinks = installMessageLinks(this, ctx);
+    // Keep the controller lexical, while ordinary functions let Cordis bind
+    // each call to the registering plugin's context rather than the host's.
+    this.registerMessageLink = function (this: PagesService, link) {
+      return messageLinks.register(this.ctx, link);
+    };
+    const registerPage = this.register;
+    this.register = function (this: PagesService, page) {
+      registerPage.call(this, page);
+      messageLinks.rememberPage(this.ctx, page);
+    };
     this.searchSupplementContributions =
       createContributions<SearchSupplement>(ctx);
     this.searchSupplements = Object.freeze({

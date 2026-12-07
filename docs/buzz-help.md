@@ -256,6 +256,10 @@ if that desktop app is up and running.
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. Sorting a conversation's results by **Most recent** shows
   only the community's results, newest first.
+  A plugin can offer **Open [label]** below the highlighted message result when
+  it already knows a related page. At the end of the search field, Right Arrow
+  focuses the action; Left Arrow or Escape returns to search. The message
+  itself and Enter in the search field still jump to the conversation.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
