@@ -1,3 +1,10 @@
+import { splitPartition } from "../../features/relay/partition";
+import { telemetryEmitter } from "../../features/telemetry/emitter";
+import {
+  createSearchTelemetry,
+  type SearchTelemetry,
+} from "../../features/telemetry/search";
+import type { SearchResultInfo } from "../../features/telemetry/search-events";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
 import {
   useIdentityNames,
@@ -838,6 +845,53 @@ export function SearchResults({
   const [sort, setSort] = useState<SearchSort>(messageSortPreference);
   // The chip or a single resolved `in:` limits results to one conversation.
   const effectiveChannelId = scopedChannelId ?? operatorChannelId;
+  const effectiveSort = effectiveChannelId ? sort : "relevance";
+  const searchTelemetry = useRef<SearchTelemetry>(undefined);
+  const observingSearch = telemetryEmitter.hasListeners("search");
+  const telemetryCommunity = observingSearch
+    ? (community ?? splitPartition(session.scope)?.communityOrigin ?? "")
+    : "";
+  const telemetryKey = observingSearch
+    ? JSON.stringify([
+        telemetryCommunity,
+        query,
+        scopedChannelId ?? null,
+        effectiveChannelId ?? null,
+        effectiveSort,
+      ])
+    : undefined;
+  useLayoutEffect(() => {
+    if (open === false) {
+      searchTelemetry.current?.close("closed");
+      return;
+    }
+    if (!telemetryKey) {
+      searchTelemetry.current?.close("subscribers_changed");
+      return;
+    }
+    if (!searchTelemetry.current)
+      searchTelemetry.current = createSearchTelemetry();
+    const observer = searchTelemetry.current;
+    observer.update(
+      telemetryKey,
+      {
+        community: telemetryCommunity,
+        scope: scopedChannelId ? "conversation" : "global",
+      },
+      {
+        queryText: query,
+        filters: {
+          from: parsed.from,
+          in: parsed.in,
+          since: parsed.since,
+          until: parsed.until,
+          channelId: effectiveChannelId,
+        },
+        sort: effectiveSort,
+      },
+    );
+  });
+  useEffect(() => () => searchTelemetry.current?.close("disposed"), []);
   const canRerank = useCanRerank(decisions);
   // One search: its text within its conversation. Changing either reads a
   // new set of hits.
@@ -863,8 +917,11 @@ export function SearchResults({
     ),
     // Only one conversation's results offer the choice; across
     // conversations, search keeps relevance.
-    effectiveChannelId ? sort : "relevance",
+    effectiveSort,
     rerankable ? RERANK_PAGES : 1,
+    telemetryKey
+      ? () => searchTelemetry.current?.observe(telemetryKey)
+      : undefined,
   );
   // Offline or asking, nothing is searched, so there is no order to choose.
   const sortable =
@@ -3077,6 +3134,33 @@ export function SearchResults({
                   ...(hits ? [] : [messageGroup]),
                 ];
   const groups = guideOpen ? [guideGroup] : resultGroups;
+  const telemetryResult = telemetryKey
+    ? (row: SearchDestination, group: SearchGroup): SearchResultInfo => {
+        const message = row.peek?.kind === "message" ? row.peek : undefined;
+        const prefix = row.key.split(":")[0];
+        const hit = message
+          ? search.messages.find((item) => item.id === message.messageId)
+          : undefined;
+        return {
+          kind: message
+            ? "message"
+            : (row.kind ??
+              group.tone ??
+              (["channel", "person", "agent", "chat", "page"].includes(
+                prefix ?? "",
+              )
+                ? (prefix ?? "other")
+                : "other")),
+          eventId: message?.messageId ?? null,
+          relayRank: hit?.relayRank ?? null,
+          source: message
+            ? deviceIds.has(message.messageId)
+              ? "device"
+              : (hit?.searchSource ?? "unknown")
+            : "local",
+        };
+      }
+    : undefined;
   const askReader =
     openAsk && !offline && (asking || guideOpen || !!parsed.text) ? (
       <DefaultAgent
@@ -3089,6 +3173,43 @@ export function SearchResults({
     <>
       {askReader}
       <SearchChoices
+        onResultsChanged={
+          telemetryKey && telemetryResult
+            ? (shown) =>
+                searchTelemetry.current?.results(
+                  telemetryKey,
+                  offline
+                    ? "offline"
+                    : search.error || search.moreError
+                      ? "error"
+                      : messagesPending ||
+                          search.loadingMore ||
+                          directoryPending
+                        ? "loading"
+                        : "ok",
+                  shown.map((group) => ({
+                    group: group.label,
+                    results: group.destinations.map((row) => ({
+                      key: row.key,
+                      ...telemetryResult(row, group),
+                    })),
+                  })),
+                )
+            : undefined
+        }
+        onActivated={
+          telemetryKey && telemetryResult
+            ? (row, group, position, belowMessages) => {
+                if (!isSearchAction(row.key))
+                  searchTelemetry.current?.activate(telemetryKey, {
+                    ...telemetryResult(row, group),
+                    group: group.label,
+                    position,
+                    belowMessages,
+                  });
+              }
+            : undefined
+        }
         onRowsShown={(keys) => {
           // Only channel results without a roster read a count.
           const unknown = new Set(

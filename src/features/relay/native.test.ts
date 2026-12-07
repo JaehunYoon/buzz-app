@@ -62,6 +62,19 @@ let respond: (
   | { status?: number; body: unknown }
   | Promise<{ status?: number; body: unknown }>;
 const requests: Request[] = [];
+it("preserves optional search join keys in the exact signed native query body", async () => {
+  const transport = await connectNativeTransport(community);
+  const filter = {
+    kinds: [9],
+    search: "needle",
+    limit: 20,
+    query_id: "11111111-2222-4333-8444-555555555555",
+    attempt: 2,
+  };
+  await transport.query([filter]);
+  expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual([filter]);
+});
+
 it("sends no correlation IPC field by default; valid provider context reaches native and the request event", async () => {
   const events = vi.fn();
   const unsubscribe = telemetryEmitter.subscribe("requests", events);

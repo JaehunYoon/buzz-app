@@ -275,6 +275,8 @@ export function SearchChoices({
   views,
   highlightEmpty = false,
   onRowsShown,
+  onResultsChanged,
+  onActivated,
   peek,
   completing = false,
   completionPending = false,
@@ -304,6 +306,17 @@ export function SearchChoices({
   /** Hears the keys of rows scrolled into (or near) view, for details worth
    * reading only for the rows someone can see. */
   onRowsShown?: ((keys: readonly string[]) => void) | undefined;
+  /** Committed displayed groups, after clipping/group selection and inline settings. */
+  onResultsChanged?: ((groups: readonly SearchGroup[]) => void) | undefined;
+  /** Exact row/order being chosen, before its action can close the dialog. */
+  onActivated?:
+    | ((
+        row: SearchDestination,
+        group: SearchGroup,
+        position: number,
+        belowMessages: boolean,
+      ) => void)
+    | undefined;
   peek?: SearchPeek | undefined;
   /** The rows complete an unfinished filter, such as `in:` or `from:`, so
    * Tab chooses the highlighted one as Enter does. */
@@ -463,6 +476,9 @@ export function SearchChoices({
               total: /^\d+$/.test(count) ? Number(count) : -1,
             };
           });
+  useEffect(() => {
+    onResultsChanged?.(groups);
+  });
   const showScope = (label: string | undefined, focusInput = true) => {
     setPeekScope(label);
     const first = (
@@ -502,7 +518,25 @@ export function SearchChoices({
     onChoose: (key) => {
       // Choosing acts on the order shown: a later rerank must not move it.
       peek?.onMove?.();
-      destinations.find((row) => row.key === key)?.run();
+      const row = destinations.find((row) => row.key === key);
+      if (!row) return;
+      if (onActivated) {
+        const index = groups.findIndex((group) =>
+          group.destinations.includes(row),
+        );
+        const group = groups[index];
+        const messages = groups.findIndex((group) =>
+          group.destinations.some((item) => item.peek?.kind === "message"),
+        );
+        if (group)
+          onActivated(
+            row,
+            group,
+            group.destinations.indexOf(row) + 1,
+            messages >= 0 && index > messages,
+          );
+      }
+      row.run();
     },
     open,
     pending,

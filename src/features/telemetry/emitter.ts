@@ -38,6 +38,13 @@ export function createTelemetryEmitter() {
     requests: new Set(),
     livePhase: new Set(),
     ui: new Set(),
+    search: new Set(),
+  };
+  const revisions: Record<keyof TelemetryTopics, number> = {
+    requests: 0,
+    livePhase: 0,
+    ui: 0,
+    search: 0,
   };
   const providers = new Set<
     Entry<RequestInfo> & { provider: TraceContextProvider }
@@ -45,6 +52,9 @@ export function createTelemetryEmitter() {
   return {
     hasListeners(topic: keyof TelemetryTopics) {
       return topics[topic].size > 0;
+    },
+    revision(topic: keyof TelemetryTopics) {
+      return revisions[topic];
     },
     requestsActive() {
       return topics.requests.size > 0 || providers.size > 0;
@@ -56,9 +66,12 @@ export function createTelemetryEmitter() {
       const entries: Set<Entry<TelemetryTopics[K]>> = topics[topic];
       const entry = { active: true, listener };
       entries.add(entry);
+      revisions[topic]++;
       return () => {
+        if (!entry.active) return;
         entry.active = false;
         entries.delete(entry);
+        revisions[topic]++;
       };
     },
     /** Snapshot identities, not callbacks alone: disposed/replaced consumers cannot receive old work. */

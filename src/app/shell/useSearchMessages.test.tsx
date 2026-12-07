@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
+import { createTelemetryEmitter } from "../../features/telemetry/emitter";
+import { createSearchTelemetry } from "../../features/telemetry/search";
 import { ReadError } from "../../features/relay/errors";
 import { createRelaySession } from "../../features/relay/session";
 import {
@@ -13,6 +15,154 @@ import {
 } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
 import { PAGE_SIZE, useSearchMessages } from "./useSearchMessages";
+
+it.each([false, true])(
+  "adds matching search join fields only with a live observation (%s), including pages and detach",
+  async (observed) => {
+    const viewer = keypair(),
+      relay = keypair();
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const discovery = [
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey]),
+    ];
+    const queued = message(viewer, "crew", "deploy queued", 1700000200);
+    const owner = createRelaySession(
+      {
+        ...wire.transport,
+        writer: {
+          sign: async (template) => signed(viewer, template),
+          publish: async () => {},
+        },
+        query(filters, signal) {
+          return filters.some((filter) => filter.kinds?.includes(9))
+            ? wire.transport.query(filters, signal)
+            : Promise.resolve(
+                discovery.filter((event) =>
+                  filters.some((filter) => filter.kinds?.includes(event.kind)),
+                ),
+              );
+        },
+      },
+      observed
+        ? {
+            outboxStorage: {
+              load: () => [{ event: queued, delivery: "unknown" }],
+              save() {},
+            },
+          }
+        : {},
+    );
+    const reads = vi.fn(owner.session.readPage);
+    const searchSession = { ...owner.session, readPage: reads };
+    const emitter = createTelemetryEmitter();
+    const events: import("../../features/telemetry/search-events").SearchEvent[] =
+      [];
+    const off = observed
+      ? emitter.subscribe("search", (event) => events.push(event))
+      : () => {};
+    const observer = createSearchTelemetry(emitter);
+    observer.update(
+      "one",
+      { community: "https://relay.test", scope: "global" },
+      { queryText: "deploy", filters: {}, sort: "relevance" },
+    );
+    try {
+      owner.session.channels.ensureList();
+      await waitFor(() =>
+        expect(owner.session.channels.get?.("crew")).toBeDefined(),
+      );
+      const hook = renderHook(() =>
+        useSearchMessages(
+          searchSession,
+          "deploy",
+          undefined,
+          undefined,
+          undefined,
+          "relevance",
+          1,
+          () => observer.observe("one"),
+        ),
+      );
+      await waitFor(() => expect(wire.pending).toHaveLength(1));
+      const first = wire.next();
+      if (observed) {
+        const issued = events.find((event) => event.type === "queryIssued");
+        assert.exists(issued);
+        expect(first.filters[0]).toMatchObject({
+          query_id: issued.queryId,
+          attempt: issued.attempt,
+        });
+      } else {
+        expect(first.filters[0]).not.toHaveProperty("query_id");
+        expect(first.filters[0]).not.toHaveProperty("attempt");
+      }
+      const hits = Array.from({ length: PAGE_SIZE }, (_, index) =>
+        message(
+          viewer,
+          observed && index === 0 ? "ghost" : "crew",
+          `deploy ${index}`,
+          1700000000 + index,
+        ),
+      );
+      await act(async () => first.respond(hits));
+      await waitFor(() => expect(hook.result.current.loading).toBe(false));
+      const firstVisible = hook.result.current.messages.find(
+        (hit) => hit.id === hits[observed ? 1 : 0]?.id,
+      );
+      expect(firstVisible?.relayRank).toBe(observed ? 2 : undefined);
+      const pageAnswer = await reads.mock.results[0]?.value;
+      if (observed) {
+        expect([...(pageAnswer?.relayRanks?.keys() ?? [])]).toEqual(
+          hits.slice(1).map((hit) => hit.id),
+        );
+        expect(firstVisible?.searchSource).toBe("relay");
+        const local = hook.result.current.messages.find(
+          (hit) => hit.id === queued.id,
+        );
+        // Ordinary local projection cannot decide server-ranked text eligibility.
+        expect(local).toBeUndefined();
+        expect(
+          hook.result.current.messages.some((hit) => hit.channelId === "ghost"),
+        ).toBe(false);
+      } else expect(pageAnswer).not.toHaveProperty("relayRanks");
+      act(() => hook.result.current.loadMore());
+      await waitFor(() => expect(wire.pending).toHaveLength(1));
+      const page = wire.next();
+      if (observed)
+        expect(page.filters[0]).toMatchObject({
+          query_id: first.filters[0]?.query_id,
+          attempt: 1,
+          page: 2,
+        });
+      else expect(page.filters[0]).not.toHaveProperty("query_id");
+      await act(async () => page.respond([]));
+      await waitFor(() => expect(hook.result.current.loadingMore).toBe(false));
+      if (observed) {
+        act(() => hook.result.current.retry());
+        await waitFor(() => expect(wire.pending).toHaveLength(1));
+        const retry = wire.next();
+        expect(retry.filters[0]).toMatchObject({
+          query_id: first.filters[0]?.query_id,
+          attempt: 2,
+        });
+        await act(async () => retry.respond([]));
+        await waitFor(() => expect(hook.result.current.loading).toBe(false));
+      }
+      off();
+      act(() => hook.result.current.retry());
+      await waitFor(() => expect(wire.pending).toHaveLength(1));
+      const unobserved = wire.next();
+      expect(unobserved.filters[0]).not.toHaveProperty("query_id");
+      expect(unobserved.filters[0]).not.toHaveProperty("attempt");
+      await act(async () => unobserved.respond([]));
+    } finally {
+      off();
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
 
 it.each([
   { count: 0, scope: "crew", dropped: false },
@@ -132,6 +282,14 @@ it.each([
 ])(
   "reads $limit hits first for $query when three ranked pages are asked for",
   async ({ query, limit, next: nextPage }) => {
+    const emitter = createTelemetryEmitter();
+    const off = emitter.subscribe("search", () => {});
+    const observer = createSearchTelemetry(emitter);
+    observer.update(
+      "ranked",
+      { community: "https://relay.test", scope: "global" },
+      { queryText: query, filters: {}, sort: "relevance" },
+    );
     const viewer = keypair();
     const relay = keypair();
     const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -165,11 +323,20 @@ it.each([
           undefined,
           "relevance",
           3,
+          () => observer.observe("ranked"),
         ),
       );
       await waitFor(() => expect(wire.pending).toHaveLength(1));
       const first = wire.next();
       expect(first.filters[0]?.limit).toBe(limit);
+      if (query.startsWith("before:")) {
+        expect(first.filters[0]).not.toHaveProperty("query_id");
+        expect(first.filters[0]).not.toHaveProperty("attempt");
+      } else
+        expect(first.filters[0]).toMatchObject({
+          query_id: expect.any(String),
+          attempt: 1,
+        });
       await act(async () =>
         first.respond(
           Array.from({ length: limit }, (_, index) =>
@@ -187,6 +354,7 @@ it.each([
         { ...first.filters[0], limit: 20, page: nextPage },
       ]);
     } finally {
+      off();
       cleanup();
       owner.dispose();
     }

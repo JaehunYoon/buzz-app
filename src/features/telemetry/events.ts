@@ -1,4 +1,5 @@
-/** Payloads deliberately contain no query text, content, URLs or unbounded errors. */
+import type { SearchEvent } from "./search-events.ts";
+/** Operational payloads contain no content. The separate search topic is raw and opt-in. */
 export type RequestOperation =
   | "query"
   | "search"
@@ -56,6 +57,7 @@ export type TelemetryTopics = {
   requests: RequestEvent;
   livePhase: LivePhaseEvent;
   ui: UiTimingEvent;
+  search: SearchEvent;
 };
 export type TraceContextProvider = (
   request: RequestInfo,
