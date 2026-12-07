@@ -3243,6 +3243,164 @@ describe("Stop pause across windows and restarts", () => {
     expect(storage.held("third")).toBe(false);
   });
 
+  /** Chat-lock requests: every release attempt takes one. */
+  function chatLockRequests() {
+    const request = navigator.locks.request.bind(navigator.locks);
+    const calls: string[] = [];
+    const spy = vi.spyOn(navigator.locks, "request").mockImplementation(((
+      name: string,
+      ...rest: unknown[]
+    ) => {
+      if (name.startsWith("buzz-follow-up-chat:")) calls.push(name);
+      return (request as (...args: unknown[]) => Promise<unknown>)(
+        name,
+        ...rest,
+      );
+    }) as typeof navigator.locks.request);
+    return { calls, stop: () => spy.mockRestore() };
+  }
+  /** Two rows saved behind another window's hand-off, with a saved pause. */
+  function rowsBehind(owner?: string) {
+    const storage = followUpStorage(scope);
+    const handoff = {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      ...(owner ? { owner } : {}),
+    };
+    storage.save({ ...dmMessage, text: "Second", id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, text: "Third", id: "third", createdAt: 3 });
+    storage.claim("chat", handoff);
+    writeSavedPause(scope, "chat");
+    return { storage, handoff };
+  }
+  async function sendsInOrder(h: ReturnType<typeof fixture>) {
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Second");
+    const sent = h.send.mock.results[0]?.value as string;
+    h.work(sent, "done");
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
+    await releasesSettled(scope);
+    expect(h.send.mock.calls.map((call) => call[1])).toEqual([
+      "Second",
+      "Third",
+    ]);
+    expect(h.publish).toHaveBeenCalledTimes(2);
+  }
+  /** The wait asks for no release attempt until new evidence arrives. */
+  async function stillWaiting(h: ReturnType<typeof fixture>) {
+    await releasesSettled(scope);
+    const attempts = chatLockRequests();
+    h.finish();
+    window.dispatchEvent(new StorageEvent("storage"));
+    h.finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(attempts.calls).toEqual([]);
+    attempts.stop();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.publish).not.toHaveBeenCalled();
+    // Neither row shows an error that needs its own Send.
+    expect(h.queue.snapshot().map((row) => row.error)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(followUpStorage(scope).held("second")).toBe(false);
+    expect(followUpStorage(scope).held("third")).toBe(false);
+  }
+
+  it("waits on a live window's hand-off when only a storage event reports its completion", async () => {
+    const live = await followUpStorage(scope).owner();
+    const { storage, handoff } = rowsBehind(live);
+    const resuming = fixture(scope, [], true, true);
+    await resuming.owner.ready;
+    // No activity is running here when Resume lands.
+    resuming.finish();
+    await resuming.queue.resume("chat");
+    await stillWaiting(resuming);
+    storage.claim("chat", { ...handoff, complete: true });
+    window.dispatchEvent(new StorageEvent("storage"));
+    await sendsInOrder(resuming);
+  });
+
+  it.each(["storage event", "activity"])(
+    "waits on a live window's hand-off when this window sees the turn end after Resume (completion by %s)",
+    async (by) => {
+      const live = await followUpStorage(scope).owner();
+      const { storage, handoff } = rowsBehind(live);
+      const resuming = fixture(scope, [], true, true);
+      await resuming.owner.ready;
+      await resuming.queue.resume("chat");
+      // The turn ends here before the other window records completion.
+      resuming.finish();
+      await stillWaiting(resuming);
+      if (by === "storage event") {
+        storage.claim("chat", { ...handoff, complete: true });
+        window.dispatchEvent(new StorageEvent("storage"));
+      } else resuming.work(handoff.message, "done");
+      await sendsInOrder(resuming);
+    },
+  );
+
+  it("sends both rows once, in order, when completion is saved before Resume", async () => {
+    const live = await followUpStorage(scope).owner();
+    const { storage, handoff } = rowsBehind(live);
+    storage.claim("chat", { ...handoff, complete: true });
+    const resuming = fixture(scope, [], true, true);
+    await resuming.owner.ready;
+    resuming.finish();
+    await resuming.queue.resume("chat");
+    await sendsInOrder(resuming);
+  });
+
+  it.each([
+    ["a closed window", "buzz-follow-up-window:closed"],
+    ["a legacy hand-off with no owner", undefined],
+  ])("still needs each row's own Send behind %s", async (_name, owner) => {
+    rowsBehind(owner);
+    const resuming = fixture(scope, [], true, true);
+    await resuming.owner.ready;
+    resuming.finish();
+    await resuming.queue.resume("chat");
+    await releasesSettled(scope);
+    expect(resuming.send).not.toHaveBeenCalled();
+    expect(resuming.queue.snapshot()[0]?.error).toBeTruthy();
+    resuming.queue.sendNow("second");
+    await vi.waitFor(() => expect(resuming.send).toHaveBeenCalledOnce());
+    resuming.work(resuming.send.mock.results[0]?.value as string, "done");
+    await releasesSettled(scope);
+    // The next row does not follow on its own.
+    expect(resuming.send).toHaveBeenCalledOnce();
+    resuming.queue.sendNow("third");
+    await vi.waitFor(() => expect(resuming.send).toHaveBeenCalledTimes(2));
+    expect(resuming.send.mock.calls.map((call) => call[1])).toEqual([
+      "Second",
+      "Third",
+    ]);
+    expect(resuming.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it("needs its own Send once the live window closes before its hand-off resolves", async () => {
+    const live = "buzz-follow-up-window:closing";
+    const closing = deferredVoid();
+    void navigator.locks.request(live, () => closing.promise);
+    rowsBehind(live);
+    const resuming = fixture(scope, [], true, true);
+    await resuming.owner.ready;
+    await resuming.queue.resume("chat");
+    resuming.finish();
+    await stillWaiting(resuming);
+    closing.resolve();
+    await vi.waitFor(() =>
+      expect(resuming.queue.snapshot()[0]?.error).toContain(
+        "earlier queued message",
+      ),
+    );
+    expect(resuming.send).not.toHaveBeenCalled();
+    resuming.queue.sendNow("second");
+    await vi.waitFor(() => expect(resuming.send).toHaveBeenCalledOnce());
+    expect(resuming.send.mock.calls[0]?.[1]).toBe("Second");
+  });
+
   it("saves the hold on later rows when Send now goes first, across another restart", async () => {
     const storage = followUpStorage(scope);
     storage.save({ ...dmMessage, id: "second", createdAt: 2 });

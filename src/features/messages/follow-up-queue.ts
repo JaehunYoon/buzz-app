@@ -24,6 +24,8 @@ type Entry = {
   message?: FollowUpMessage;
   restored?: boolean;
   recovered?: true;
+  /** Resume queue released this saved row to follow earlier work. */
+  resumed?: true;
   admitted?: boolean;
   resumedBy?: Set<string>;
   deliveryId?: string | undefined;
@@ -419,6 +421,9 @@ function createQueue(session: RelaySession) {
   // check their recipients again before taking them back.
   const revalidating = new Set<string>();
   const requested = new Map<string, (() => void) | undefined>();
+  // Chats whose saved hand-off belongs to another window still open: rows
+  // wait for its completion or its exit rather than take an error.
+  const liveWaits = new Map<string, { id: string; owner: string }>();
   const holds = new Map<string, number>();
   // Sends that had nothing to wait for; a hold keeps only what queued earlier.
   const passing = new Set<string>();
@@ -487,6 +492,7 @@ function createQueue(session: RelaySession) {
     );
     for (const handoff of earlier) if (handoff.owner) watchExit(handoff.owner);
     if (earlier.length) return true;
+    if (waitingOnLiveHandoff(channelId, marker)) return true;
     return (
       current.length > 0 ||
       (session.typing?.snapshot() ?? []).some(
@@ -504,6 +510,35 @@ function createQueue(session: RelaySession) {
         activity.status !== "listening" &&
         activity.status !== "unavailable")
     );
+  }
+  /**
+   * A release saw another window still open holding the chat's saved
+   * hand-off. Its completion, or its exit, lifts the wait; a closed window
+   * with no completion evidence leaves delivery uncertain instead.
+   */
+  function waitingOnLiveHandoff(
+    channelId: string,
+    marker?: FollowUpHandoff | null,
+  ) {
+    const wait = liveWaits.get(channelId);
+    if (!wait) return false;
+    try {
+      const handoff =
+        marker === undefined ? storage?.handoff(channelId) : marker;
+      if (
+        handoff?.id === wait.id &&
+        !handoff.complete &&
+        !handoffFinished(handoff) &&
+        !exited.has(wait.owner)
+      ) {
+        watchExit(wait.owner);
+        return true;
+      }
+    } catch {
+      // The release reports a record it cannot read.
+    }
+    liveWaits.delete(channelId);
+    return false;
   }
   // Called only while owning the saved row (or for an in-memory-only row).
   async function clearDismissed(entry: Entry) {
@@ -981,6 +1016,24 @@ function createQueue(session: RelaySession) {
             (row) =>
               row.channelId === entry.channelId && !gateOwned.has(row.id),
           );
+        // A resumed row behind another window still open that is handing off
+        // the row ahead waits: its completion or exit releases it. Without
+        // owner evidence a hand-off may never finish, so that case still
+        // needs the row's own Send.
+        if (
+          entry.resumed &&
+          !requested.has(entry.id) &&
+          first?.id === entry.id &&
+          heldBy === "live" &&
+          predecessor?.owner
+        ) {
+          liveWaits.set(entry.channelId, {
+            id: predecessor.id,
+            owner: predecessor.owner,
+          });
+          watchExit(predecessor.owner);
+          return;
+        }
         if (
           !requested.has(entry.id) &&
           (first?.id !== entry.id || livePredecessor)
@@ -2350,6 +2403,7 @@ function createQueue(session: RelaySession) {
             showHold(entry, hold);
           } else {
             entry.restored = false;
+            entry.resumed = true;
             if (check) entry.beforePublish ??= () => check(entry);
           }
         }
