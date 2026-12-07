@@ -5522,6 +5522,36 @@ describe("goose turns through the agent gateway", () => {
         session: "session-1",
         value: { v: 1, identity },
       });
+      const launcherId = g.opens[0]?.inference[headers.launcher_session];
+      localSessions(f.storage, self).set("malformed/key", {
+        at: 1,
+        sessions: ["session-bad"],
+        binding: { session: "session-bad", value: { v: 1 } },
+      });
+      const usage = (id: string) => ({
+        id,
+        revision: id,
+        gaps: [],
+        startedAt: 1,
+        lastAt: 2,
+        observations: [],
+      });
+      const decorated = await f.runtime.withLauncherSessionIds(self, [
+        usage("session-1"),
+        usage("session-unbound"),
+        usage("session-bad"),
+      ]);
+      expect(decorated).toEqual([
+        {
+          ...usage("session-1"),
+          launcherSessionId: launcherId,
+          revision: expect.any(String),
+        },
+        usage("session-unbound"),
+        usage("session-bad"),
+      ]);
+      expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+      expect(decorated[2]).not.toHaveProperty("launcherSessionId");
       await f.deliver(
         message("2", "Again", {
           tags: [

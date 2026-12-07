@@ -594,6 +594,63 @@
     width: auto;
     padding-inline: var(--space-half);
   }
+  /* A joined split is one filled surface: no hairline, one shared hover
+     fill, and a trailing icon action (such as a dismiss) set inside the
+     capsule's end. */
+  .buzz-split-button[data-joined] {
+    gap: 0;
+  }
+  .buzz-split-button[data-joined] > .buzz-button:first-of-type {
+    padding-inline-end: var(--space-2);
+  }
+  .buzz-split-button[data-joined]
+    > .buzz-button[data-icon-variant]:last-of-type {
+    width: auto;
+    padding-inline: var(--space-1) var(--space-3);
+  }
+  /* With a pointer, a "reveal" join reserves no room for its trailing
+     action: the main half keeps its full padding, and the action shows over
+     the capsule's end only on hover or focus. The label beneath it gives up
+     the room (see ActionLabel in PluginUpdates). Touch keeps the action in
+     place and always visible. */
+  @media (hover: hover) and (pointer: fine) {
+    .buzz-split-button[data-joined="reveal"] {
+      position: relative;
+    }
+    .buzz-split-button[data-joined="reveal"] > .buzz-button:first-of-type {
+      padding-inline-end: var(--space-4);
+      border-radius: var(--radius-capsule);
+    }
+    .buzz-split-button[data-joined="reveal"]
+      > .buzz-button[data-icon-variant]:last-of-type {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      height: auto;
+      opacity: 0;
+    }
+    .buzz-split-button[data-joined="reveal"]:is(:hover, :focus-within)
+      > .buzz-button[data-icon-variant]:last-of-type {
+      opacity: 1;
+    }
+  }
+  /* Low specificity so a pressed half stays a step stronger. */
+  @media (hover: hover) and (pointer: fine) {
+    :where(
+        .buzz-split-button[data-joined][data-variant="prominent"]:hover:not(
+          :has([data-disabled])
+        )
+      )
+      > .buzz-button[data-variant="prominent"] {
+      background: var(--affordance-prominent-hover);
+    }
+  }
+  /* While a half's menu is open, the whole capsule takes the pressed fill. */
+  .buzz-split-button[data-joined][data-variant="prominent"]:has(
+    [aria-expanded="true"]
+  ) > .buzz-button[data-variant="prominent"]:not([data-disabled]) {
+    background: var(--affordance-prominent-pressed);
+  }
   /* The focused half's ring stays above its neighbour. */
   .buzz-split-button > .buzz-button:focus-visible,
   :where(.buzz-dialog) .buzz-split-button > .buzz-button:focus {
@@ -1045,6 +1102,11 @@
     height: 2.5rem;
   }
 
+  .buzz-avatar[data-size="xlarge"] {
+    width: var(--size-control-lg);
+    height: var(--size-control-lg);
+  }
+
   .buzz-avatar[data-size="fill"] {
     width: 100%;
     height: 100%;
@@ -1321,19 +1383,32 @@
 
   /* A scrolling strip fades out on each edge that has tabs past them, so a cut
      tab reads as "more this way" rather than as clipped. Only the panel and
-     navigation lists scroll; the others never hide a tab to fade. */
+     navigation lists and icon-only segments scroll; the others never hide a
+     tab to fade. */
   .buzz-tabs-list {
     --tabs-fade: var(--space-8);
   }
-  .buzz-tabs:is([data-variant="panel"], [data-variant="navigation"])
+  .buzz-tabs:is(
+      [data-variant="panel"],
+      [data-variant="navigation"],
+      [data-variant="segmented-icons"]
+    )
     .buzz-tabs-list[data-overflow-start] {
     mask-image: linear-gradient(to right, transparent, #000 var(--tabs-fade));
   }
-  .buzz-tabs:is([data-variant="panel"], [data-variant="navigation"])
+  .buzz-tabs:is(
+      [data-variant="panel"],
+      [data-variant="navigation"],
+      [data-variant="segmented-icons"]
+    )
     .buzz-tabs-list[data-overflow-end] {
     mask-image: linear-gradient(to left, transparent, #000 var(--tabs-fade));
   }
-  .buzz-tabs:is([data-variant="panel"], [data-variant="navigation"])
+  .buzz-tabs:is(
+      [data-variant="panel"],
+      [data-variant="navigation"],
+      [data-variant="segmented-icons"]
+    )
     .buzz-tabs-list[data-overflow-start][data-overflow-end] {
     mask-image: linear-gradient(
       to right,
@@ -1344,12 +1419,20 @@
     );
   }
   [dir="rtl"]
-    .buzz-tabs:is([data-variant="panel"], [data-variant="navigation"])
+    .buzz-tabs:is(
+      [data-variant="panel"],
+      [data-variant="navigation"],
+      [data-variant="segmented-icons"]
+    )
     .buzz-tabs-list[data-overflow-start]:not([data-overflow-end]) {
     mask-image: linear-gradient(to left, transparent, #000 var(--tabs-fade));
   }
   [dir="rtl"]
-    .buzz-tabs:is([data-variant="panel"], [data-variant="navigation"])
+    .buzz-tabs:is(
+      [data-variant="panel"],
+      [data-variant="navigation"],
+      [data-variant="segmented-icons"]
+    )
     .buzz-tabs-list[data-overflow-end]:not([data-overflow-start]) {
     mask-image: linear-gradient(to right, transparent, #000 var(--tabs-fade));
   }
@@ -1583,6 +1666,35 @@
     border-radius: var(--radius-pill);
     background: var(--surface-control-selected);
     box-shadow: var(--shadow-xs);
+  }
+  /* Icon segments keep their size and scroll within the track when a host
+     offers more choices than fit, as plugins' avatar sources can. */
+  .buzz-tabs[data-variant="segmented-icons"] {
+    min-width: 0;
+    max-width: 100%;
+  }
+  /* As with panel tabs, scrolling clips the block axis too; the list's own
+     inset gives the focus ring room and the negative margin keeps the track's
+     geometry. */
+  .buzz-tabs[data-variant="segmented-icons"] .buzz-tabs-list {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: var(--space-1);
+    margin: calc(var(--space-1) * -1);
+    /* The negative margin widens the box; the inset stays outside the tabs,
+       so tabs that fit never scroll. */
+    width: calc(100% + var(--space-1) * 2);
+    scroll-padding-inline: var(--space-1);
+  }
+  /* The pill spans its tab, the hover shape, not the list's block inset. */
+  .buzz-tabs[data-variant="segmented-icons"] .buzz-tabs-indicator {
+    inset-block: var(--space-1);
+  }
+  /* They still share a wide track, as segmented tabs do, but never shrink
+     below their icon: past the track's width, the list scrolls. */
+  .buzz-tabs[data-variant="segmented-icons"] .buzz-tabs-tab {
+    flex: 1 0 auto;
   }
   /* Only a new selection travels; resizing the selected tab follows layout. */
   .buzz-tabs:is([data-variant="segmented"], [data-variant="segmented-icons"])
@@ -2997,10 +3109,16 @@
     color: var(--text-metadata);
   }
   .buzz-menu-separator,
-  .buzz-select-separator {
+  .buzz-select-separator,
+  .buzz-menu-section:not(:empty) ~ .buzz-menu-section:not(:empty)::before {
     height: 1px;
     margin: var(--space-1) 0;
     background: var(--border-standard);
+  }
+  /* Between two sections that have items; an empty one takes no divider. */
+  .buzz-menu-section:not(:empty) ~ .buzz-menu-section:not(:empty)::before {
+    display: block;
+    content: "";
   }
   .buzz-menu-note {
     margin: 0;
@@ -3534,6 +3652,91 @@
     > .buzz-accordion-trigger
     > svg {
     transition: none;
+  }
+}
+
+@layer components {
+  /* A few ordered steps: a short track with a mark per step, then the
+     current step's name. */
+  .buzz-slider {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--text-standard);
+  }
+  .buzz-slider-root {
+    inline-size: calc(6 * var(--space-4));
+  }
+  .buzz-slider-control {
+    display: flex;
+    align-items: center;
+    block-size: var(--space-6);
+    padding-inline: var(--space-2);
+    cursor: pointer;
+    touch-action: none;
+  }
+  .buzz-slider-track {
+    position: relative;
+    inline-size: 100%;
+    block-size: var(--space-1);
+    border: 1px solid var(--border-standard);
+    border-radius: var(--radius-pill);
+    background: var(--affordance-subtle-hover);
+  }
+  .buzz-slider-indicator {
+    block-size: 100%;
+    border-radius: var(--radius-pill);
+    background: var(--affordance-prominent);
+  }
+  .buzz-slider-step {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: calc(var(--slider-step) * 100%);
+    inline-size: var(--space-1h);
+    block-size: var(--space-1h);
+    border-radius: var(--radius-pill);
+    background: var(--affordance-subtle-pressed);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  .buzz-slider-step[data-filled] {
+    background: var(--affordance-prominent);
+  }
+  .buzz-slider-thumb {
+    inline-size: var(--space-4);
+    block-size: var(--space-4);
+    border: 1px solid var(--border-standard);
+    border-radius: var(--radius-pill);
+    background: var(--surface-popover);
+    box-shadow: var(--shadow-xs);
+  }
+  .buzz-slider-root[data-disabled] .buzz-slider-control {
+    cursor: not-allowed;
+  }
+  .buzz-slider-root[data-disabled] .buzz-slider-indicator,
+  .buzz-slider-root[data-disabled] .buzz-slider-step[data-filled] {
+    background: var(--affordance-selected);
+  }
+  .buzz-slider-root[data-disabled] .buzz-slider-thumb {
+    background: var(--affordance-subtle-pressed);
+    box-shadow: none;
+  }
+  .buzz-slider:has(.buzz-slider-root[data-disabled]) {
+    color: var(--text-unavailable);
+  }
+  html[data-keyboard-navigation] .buzz-slider-thumb:has(:focus-visible) {
+    outline: 2px solid var(--text-standard);
+    outline-offset: 2px;
+  }
+  .buzz-slider-value {
+    display: grid;
+  }
+  .buzz-slider-value > span {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  .buzz-slider-value > span[data-current] {
+    visibility: visible;
   }
 }
 

@@ -17,6 +17,7 @@ export function policyRelay({
   pending,
   discovery,
   acceptPublication,
+  newChatCreation = false,
   latencyMs = 0,
   holdOlder = true,
   holdThreadPages = false,
@@ -324,7 +325,7 @@ export function policyRelay({
           expect(ids.length).toBeGreaterThan(0);
           expect(ids.length).toBeLessThanOrEqual(128);
           expect(new Set(ids).size).toBe(ids.length);
-          if (filters[0].consistency === "strong")
+          if (filters[0].consistency === "strong" && !filters[1]["#p"])
             expect(filters).toEqual(
               [39000, 39002].map((kind) => ({
                 kinds: [kind],
@@ -334,13 +335,18 @@ export function policyRelay({
                 consistency: "strong",
               })),
             );
-          else
+          else {
+            const consistency =
+              newChatCreation && filters[0].consistency === "strong"
+                ? { consistency: "strong" }
+                : {};
             expect(filters).toEqual([
               {
                 kinds: [39000],
                 authors: [relayAuthor],
                 "#d": ids,
                 limit: ids.length + 1,
+                ...consistency,
               },
               {
                 kinds: [39002],
@@ -348,8 +354,10 @@ export function policyRelay({
                 "#d": ids,
                 "#p": [viewer],
                 limit: ids.length + 1,
+                ...consistency,
               },
             ]);
+          }
           const community = communityOf(url);
           for (const filter of filters)
             report.queries.push({ community, filter, at: performance.now() });
@@ -503,6 +511,12 @@ export function policyRelay({
         }
         const filter = filters[0],
           community = communityOf(url);
+        if (
+          newChatCreation &&
+          filter.artifact === "current" &&
+          filter.kinds?.includes(45010)
+        )
+          return Response.json([]);
         report.queries.push({ community, filter, at: performance.now() });
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([

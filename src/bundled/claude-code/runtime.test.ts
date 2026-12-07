@@ -4567,6 +4567,38 @@ it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz sess
     .list()
     .map(([, saved]) => saved);
   expect(saved?.gateway).toMatchObject({ client_session_id: session });
+  // Exposes the saved gateway binding's launcherSessionId on SessionUsage,
+  // and omits it for sessions without a valid binding.
+  localSessions(f.storage, self).set("malformed/key", {
+    id: "bad-session",
+    seen: 1,
+    at: 1,
+    gateway: { v: 1, client_session_id: "not-a-uuid" },
+  });
+  const usage = (id: string) => ({
+    id,
+    revision: id,
+    gaps: [],
+    startedAt: 1,
+    lastAt: 2,
+    observations: [],
+  });
+  const decorated = await f.runtime.withLauncherSessionIds(self, [
+    usage(saved?.id ?? ""),
+    usage("unbound-session"),
+    usage("bad-session"),
+  ]);
+  expect(decorated).toEqual([
+    {
+      ...usage(saved?.id ?? ""),
+      launcherSessionId: session,
+      revision: expect.any(String),
+    },
+    usage("unbound-session"),
+    usage("bad-session"),
+  ]);
+  expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+  expect(decorated[2]).not.toHaveProperty("launcherSessionId");
   f.runtime.dispose();
 });
 

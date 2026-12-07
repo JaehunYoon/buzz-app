@@ -341,6 +341,9 @@ export interface ChannelQueries {
     query: Readonly<{ creator: string; label: string }>,
     options?: ChannelReadOptions,
   ): Promise<readonly ChannelSummary[]>;
+  /** Whether the connected relay advertises NIP-CL, so it can hold labeled
+   * and system channels; undefined while there is no connection. */
+  channelIdentity?(): boolean | undefined;
   /** Synchronous: the last `searchPublic` answer's channels, or its latest
    * `progress` rows while its read goes on, that still match `query` and are
    * still open previews. Keeps rows while the next search runs, even across

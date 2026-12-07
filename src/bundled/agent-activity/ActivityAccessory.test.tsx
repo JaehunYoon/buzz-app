@@ -30,6 +30,7 @@ import {
 import {
   ActivityIndicatorPresentation,
   TypingPresentation,
+  useLatestMessageName,
 } from "../../features/conversation/typing-presentation";
 import { TypingIndicator } from "../../features/messages/TypingIndicator";
 import {
@@ -2294,56 +2295,165 @@ it.each([true, false])(
   },
 );
 
-it("keeps Stop for a routed sibling when the first request's bubble is mounted", async () => {
-  const local = createLocalAgentActivity();
-  const f = fixture(local);
-  const { accessory, tail, dispose } = threadParts(f);
-  const first = { ...f.props.message, id: next, threadRootId: root };
-  const siblingId = "3".repeat(64);
-  const stops = [vi.fn(async () => {}), vi.fn(async () => {})];
-  for (const [messageId, file, stop] of [
-    [first.id, "first.txt", stops[0]],
-    [siblingId, "sibling.txt", stops[1]],
-  ] as const) {
-    const work = local.begin({
-      scope: "test",
-      agent: A,
-      channelId: "c",
-      messageId,
-      threadRootId: root,
-      thread: true,
-    });
-    work.routed({ root, parent: messageId });
-    work.step("Read", file);
-    if (stop) work.interruptible(stop);
-  }
-  const view = render(
-    <ActivityIndicatorPresentation>
-      <TypingPresentation active>
-        {accessory(first)}
-        {tail}
-      </TypingPresentation>
-    </ActivityIndicatorPresentation>,
-  );
-  try {
-    expect(
-      screen.getByRole("button", {
-        name: "View agent activity: Blossom, Reading first.txt",
-      }),
-    ).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Reading sibling.txt" }),
+it.each([undefined, next])(
+  "keeps Stop for a routed sibling when the first request's bubble is mounted (latest=%s)",
+  async (latestMessageId) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const { session, accessory, dispose } = threadParts(f);
+    const first = { ...f.props.message, id: next, threadRootId: root };
+    const siblingId = "3".repeat(64);
+    const stops = [vi.fn(async () => {}), vi.fn(async () => {})];
+    for (const [messageId, file, stop] of [
+      [first.id, "first.txt", stops[0]],
+      [siblingId, "sibling.txt", stops[1]],
+    ] as const) {
+      const work = local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: root,
+        thread: true,
+      });
+      work.routed({ root, parent: messageId });
+      work.step("Read", file);
+      if (stop) work.interruptible(stop);
+    }
+    const view = render(
+      <ActivityIndicatorPresentation>
+        <TypingPresentation active>
+          {accessory(first)}
+          <TypingIndicator
+            session={session}
+            channelId="c"
+            threadRootId={root}
+            latestMessageId={latestMessageId}
+            inFlow
+          />
+        </TypingPresentation>
+      </ActivityIndicatorPresentation>,
     );
-    const chooser = within(screen.getByLabelText("Agents working now"));
-    fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
-    await settle();
-    expect(stops[0]).not.toHaveBeenCalled();
-    expect(stops[1]).toHaveBeenCalledOnce();
-  } finally {
-    view.unmount();
-    dispose();
-  }
-});
+    try {
+      expect(
+        screen.getByRole("button", {
+          name: "View agent activity: Blossom, Reading first.txt",
+        }),
+      ).toBeVisible();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reading sibling.txt" }),
+      );
+      const chooser = within(screen.getByLabelText("Agents working now"));
+      fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
+      await settle();
+      expect(stops[0]).not.toHaveBeenCalled();
+      expect(stops[1]).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  },
+);
+
+it.each(["remote", "local"] as const)(
+  "keeps the end cue, step and composer status steady as a %s request's bubble mounts above newer messages",
+  (source) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const typing: never[] = [];
+    const session = {
+      ...f.props.session,
+      typing: { snapshot: () => typing, subscribe: () => () => {} },
+      // The channel's indicator names threads from the loaded window, if any.
+      channels: {},
+    } as unknown as RelaySession;
+    const props = { ...f.props, session, threadRootId: undefined };
+    function Timeline({
+      latestMessageId,
+      mounted,
+    }: {
+      latestMessageId?: string | undefined;
+      mounted: boolean;
+    }) {
+      useLatestMessageName(session, "c", undefined, latestMessageId);
+      return (
+        <>
+          {mounted && <ActivityAccessory {...props} messageLayout="timeline" />}
+          <TypingIndicator
+            session={session}
+            channelId="c"
+            latestMessageId={latestMessageId}
+            audience="agents"
+            inFlow
+          />
+        </>
+      );
+    }
+    const ui = (latestMessageId?: string, mounted = true) => (
+      <ActivityIndicatorPresentation>
+        <Timeline latestMessageId={latestMessageId} mounted={mounted} />
+        <TypingIndicator session={session} channelId="c" audience="humans" />
+      </ActivityIndicatorPresentation>
+    );
+    const view = render(ui(root));
+    try {
+      if (source === "local") {
+        const work = local.begin({
+          scope: "test",
+          agent: A,
+          channelId: "c",
+          messageId: root,
+          threadRootId: root,
+        });
+        act(() => work.step("Read", "file.ts"));
+      } else {
+        f.send(A, "here", 1, "turn_started", { triggeringEventIds: [root] });
+        f.send(A, "here", 2, "acp_read", {
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "read",
+              title: "buzz-dev-mcp__read_file",
+              status: "in_progress",
+              rawInput: { path: "/project/file.ts" },
+            },
+          },
+        });
+      }
+      const bubble = () =>
+        screen.queryByRole("button", { name: /^View agent activity: Blossom/ });
+      const indicator = () =>
+        screen.queryByRole("button", {
+          name: /^(Activity: Blossom working|Reading file\.ts)$/,
+        });
+      const status = () =>
+        screen.getByRole("status", { name: "Conversation activity" });
+      // The latest message's bubble is the one indicator.
+      expect(bubble()).toBeVisible();
+      expect(indicator()).toBeNull();
+      expect(status()).toBeEmptyDOMElement();
+      // A newer message leaves the cue and its step visible, regardless of
+      // whether the virtualizer keeps the request's bubble mounted.
+      for (const mounted of [true, false, true]) {
+        view.rerender(ui(next, mounted));
+        expect(!!bubble()).toBe(mounted);
+        expect(indicator()).toHaveAccessibleName("Reading file.ts");
+        expect(status()).toHaveTextContent("Blossom is working");
+      }
+      view.rerender(ui(root));
+      expect(indicator()).toBeNull();
+      expect(status()).toBeEmptyDOMElement();
+      // Hosts without a latest message (such as threads) retain suppression.
+      view.rerender(ui());
+      expect(indicator()).toBeNull();
+      expect(status()).toBeEmptyDOMElement();
+    } finally {
+      view.unmount();
+      f.dispose();
+    }
+  },
+);
 
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {

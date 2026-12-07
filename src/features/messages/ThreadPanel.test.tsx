@@ -708,6 +708,10 @@ it.each([
   "a focus request reaches the reply box once its root loads, unless the user %s",
   (_, action, delivered) => {
     const h = messagesHarness();
+    // A connection that can send, so a reply box is coming.
+    Object.assign(h.session, {
+      outbox: { supports: () => true, observeSend: () => () => {} },
+    });
     h.snapshot.status = "loading";
     h.snapshot.root = undefined;
     Object.assign(h.props, { focusRequest: 1 });
@@ -2599,6 +2603,12 @@ it.each([
     }
     expect(screen.queryByRole("region", { name: "Composer" })).toBeNull();
     expect(!!screen.queryByRole("button", { name: "Join" })).toBe(joinable);
+    // With no reply box to take it, a focus request moves into the history.
+    Object.assign(h.props, { focusRequest: 1 });
+    h.rerenderProps();
+    expect(
+      screen.getByRole("region", { name: "Thread messages" }),
+    ).toHaveFocus();
   },
 );
 

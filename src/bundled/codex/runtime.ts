@@ -19,7 +19,8 @@ import type {
 } from "../../features/agents/execution";
 import { CodexExecution } from "./execution";
 import { callbackHookArgs, openHookBridge } from "./hook-bridge";
-import type { Host } from "../../features/host/service";
+import type { Host, ProcessProtection } from "../../features/host/service";
+import type { CodexHome } from "./launcher";
 import { nativeHookState } from "./hooks";
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
 import type { WorkOutcome } from "../../features/agents/local-activity";
@@ -100,7 +101,9 @@ import type {
   SessionPlace,
   SessionControlAction,
   SessionState,
+  SessionUsage,
 } from "../../features/agents/service";
+import { withLauncherSessionIds } from "../../features/agents/session-usage";
 import type { Context } from "../../buzz-mcp/client";
 import {
   type AddedTool,
@@ -150,6 +153,7 @@ import { findConversation } from "./transcript";
 import {
   bindSession,
   inferenceBundle,
+  parseBinding,
   type Checked,
   type GatewayBinding,
   type TurnContext,
@@ -272,6 +276,10 @@ type Active = {
   ready: Promise<void>;
   released: Promise<void>;
   nativeCompleted?: Promise<string>;
+  /** A native spoken turn keeps the room as its default tool destination. */
+  adoptedVoice?: true;
+  steeredVoice?: true;
+  restoringVoicePolicy?: Promise<void>;
   voiceRetirement?: Promise<void>;
   rejectedSpeech?: Promise<void>;
   steering: Promise<void>;
@@ -669,6 +677,8 @@ export class CodexRuntime {
     /** The gateway's routes while Codex's gateway mode is on; without
      * them no turn or compaction consults the gateway. */
     private readonly routes?: CodexRoutes,
+    /** Buzz's Codex home and files there, which only the desktop app has. */
+    private readonly launcher?: CodexHome,
   ) {
     // Saved bindings and execution pointers are what `sessions` lists. An
     // `add` can keep another program's value once it settles.
@@ -852,6 +862,7 @@ export class CodexRuntime {
         this.announce(runtime.detailOnly);
       };
       runtime.entry(agent, scope, saved);
+      runtime.listingIsCurrent = this.listingIsCurrent;
       runtime.subscribe(update);
       this.remote.set(key, { agent, runtime, execution });
       this.listing++;
@@ -1240,36 +1251,55 @@ export class CodexRuntime {
         "Choose an absolute workspace path or ~/.buzz in Codex settings first.",
       );
     const workspace = await this.workspace(saved);
+    return this.readAt(workspace, path, signal);
+  }
+  /** A file under `cwd`; a protected agent's through its protected read. */
+  private async readAt(
+    cwd: string,
+    path: string,
+    signal: AbortSignal,
+    protection?: ProcessProtection,
+  ) {
+    if (protection) return readFile(this.spawn, cwd, path, signal, protection);
     signal.throwIfAborted();
-    return readFile(this.spawn, workspace, path, signal);
+    const bytes = await this.home.readFile(path, cwd);
+    signal.throwIfAborted();
+    return bytes;
+  }
+  private get home(): CodexHome {
+    if (!this.launcher)
+      throw new Error("Codex agents run only in the desktop app");
+    return this.launcher;
   }
   private async workspace(path: string) {
     if (this.target) return this.target.resolveDirectory(this.target.workspace);
     if (absoluteWorkspace(path)) return path;
-    let directory = "";
-    const process = await this.spawn("workspace", {
-      cwd: path,
-      onStdout: (data) => {
-        directory += data;
-      },
-    });
-    const code = await process.exited;
-    const workspace = directory.trim();
-    if (code !== 0 || !absoluteWorkspace(workspace))
+    const workspace = await this.home.resolveWorkspace(path).catch(() => "");
+    if (!absoluteWorkspace(workspace))
       throw new Error(`Could not resolve the Codex workspace ${path}.`);
     return workspace;
   }
   /** Copies `threadId` from the user's Codex home, if it is there. */
   private async adopt(threadId: string) {
-    if (this.target) return;
-    const process = await this.spawn("adopt", { args: [threadId] });
-    await process.exited;
+    if (this.target || !this.launcher) return;
+    await this.launcher.adopt(threadId).catch(() => undefined);
   }
   private status(agent: AgentKey, key: string, status: string, detail = "") {
     // A stopped agent's draining turns don't bring its sessions back.
     if (!this.entries.has(agent)) return;
     const views = this.sessions(agent);
     const view = { key, status, detail: detail.slice(0, 4000) };
+    const last = views.at(-1);
+    // An identical view can still expose a saved binding or new source.
+    if (
+      views.length <= 32 &&
+      this.listingIsCurrent() &&
+      last?.key === key &&
+      last.status === view.status &&
+      last.detail === view.detail &&
+      !this.viewsWithNewSources.has(last)
+    )
+      return;
     const others = views.filter((other) => other.key !== key);
     this.views.set(agent, [...others.slice(-31), view]);
     // The session list uses the order of saved conversations. An existing
@@ -1284,7 +1314,11 @@ export class CodexRuntime {
   /** What `sessions` lists may have changed since this count, on a write to
    * saved bindings or a change of held runtimes or inventory reads. */
   private listing = 0;
+  private announcedListing = 0;
+  private listingIsCurrent = () => this.announcedListing === this.listing;
+  private readonly viewsWithNewSources = new WeakSet<SessionView>();
   private announce(detailOnly = false) {
+    this.announcedListing = this.listing;
     const prior = this.detailOnly;
     this.detailOnly = detailOnly;
     try {
@@ -1311,6 +1345,10 @@ export class CodexRuntime {
     if (request.conversation.channelId === COMMUNITY_SESSION) return;
     const id = `${agent}\n${key}`;
     const sources = this.sources.get(id) ?? new Set<string>();
+    if (!sources.has(request.conversation.channelId)) {
+      const view = this.sessions(agent).find((view) => view.key === key);
+      if (view) this.viewsWithNewSources.add(view);
+    }
     sources.add(request.conversation.channelId);
     this.sources.set(id, sources);
   }
@@ -1593,7 +1631,7 @@ export class CodexRuntime {
         try {
           // Buzz's home, as the launcher sets it, so the engine's state and
           // sign-in are not the user's `~/.codex`; no home, no engine.
-          const home = await buzzHome(this.spawn);
+          const home = await buzzHome(this.home);
           return await rpc.open(
             (_id, options) =>
               protection.spawn({
@@ -2073,6 +2111,16 @@ export class CodexRuntime {
   prompts(agent: AgentKey) {
     return sessionPrompts(this.storage, "codex", agent);
   }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const saved of Object.values(this.localBindings(agent))) {
+      const binding = parseBinding(saved.gateway);
+      if (binding) ids.set(saved.threadId, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
+  }
   private storageKey(
     scope: string,
     agent: AgentKey,
@@ -2360,7 +2408,7 @@ export class CodexRuntime {
                 .join("\n\n")
             : "";
         const voiceInstructions = (updates?: string | null) =>
-          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. This is the room's existing conversation. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
+          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor each spoken request, start with the room's source policy below. A typed steer's source policy applies only to work on that request in the current native turn. The next spoken request starts with the room's policy again.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. This is the room's existing conversation. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When a typed request steers a spoken turn, decide what to say in the room and what to send to that request’s chat. Address any chat reply to the typed request explicitly. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
         loaded = await this.loadThread(
           request,
           entry,
@@ -2406,6 +2454,7 @@ export class CodexRuntime {
           },
           restore: async () => {
             if (settings.scope !== "community") return;
+            entry.project.resolve(channelId, NO_PROJECT);
             try {
               await rpc.request("thread/inject_items", {
                 threadId,
@@ -2423,7 +2472,6 @@ export class CodexRuntime {
                 ],
               });
               signal.throwIfAborted();
-              entry.project.resolve(channelId, NO_PROJECT);
             } catch (error) {
               if (!signal.aborted) {
                 void close();
@@ -2448,13 +2496,25 @@ export class CodexRuntime {
             thinking();
           }
           const active = lane.active;
+          // Codex can send completion and the next start in one stdout read.
+          // Submit the reset before handling the next start, even if the
+          // previous steer has yet to settle on the JavaScript side.
+          if (
+            method === "turn/completed" &&
+            active?.steeredVoice &&
+            active.turnId === p.turn?.id &&
+            lane.voice
+          )
+            active.restoringVoicePolicy ??= lane.voice
+              .restore()
+              .catch(() => {});
           if (
             method === "turn/started" &&
             p.turn &&
             settings.scope === "community" &&
             active &&
             (active.finished || !active.threadId) &&
-            !Object.hasOwn(active.reply, "adopted")
+            !active.adoptedVoice
           ) {
             const drained = this.drainRejectedSpeech(rpc, threadId, p.turn.id);
             active.rejectedSpeech = drained;
@@ -2860,7 +2920,7 @@ export class CodexRuntime {
       (!communityTarget ||
         (!nextCommunityTurn &&
           (activeCommunityTurn?.finished || activeCommunityTurn?.stopped)) ||
-        communityLane.voice ||
+        communityLane.voice?.signal.aborted ||
         communityLane.voiceOpening ||
         communityTarget.unaddressed ||
         // Reserve incompatible deliveries immediately so later admissions
@@ -2969,6 +3029,8 @@ export class CodexRuntime {
               // Queue acknowledgement cannot identify which input produced
               // subsequent items. Resume action evidence at the next turn.
               active.actionAmbiguous = true;
+              if (active.adoptedVoice && communityLane)
+                active.steeredVoice = true;
               const steered = active.rpc.request("turn/steer", {
                 threadId: active.threadId,
                 expectedTurnId: active.turnId,
@@ -2985,7 +3047,7 @@ export class CodexRuntime {
                 ...shown,
                 ...(request.wake ? [] : [request.event.id]),
               ]);
-              if (communityLane)
+              if (communityLane && !(active.adoptedVoice && active.finished))
                 entry.project.resolve(
                   request.conversation.channelId,
                   request.solo ? request.canvas : NO_PROJECT,
@@ -2993,11 +3055,12 @@ export class CodexRuntime {
               // A wake steering in from elsewhere leaves unaddressed sends
               // answering the turn's destination; a message moves them.
               if (
-                communityLane ||
-                !request.wake ||
-                (request.conversation.channelId ===
-                  active.reply.conversation.channelId &&
-                  request.replyRoot === active.reply.replyRoot)
+                !active.adoptedVoice &&
+                (communityLane ||
+                  !request.wake ||
+                  (request.conversation.channelId ===
+                    active.reply.conversation.channelId &&
+                    request.replyRoot === active.reply.replyRoot))
               )
                 active.reply = request;
               active.requests.push(request);
@@ -3855,8 +3918,7 @@ export class CodexRuntime {
         read: (path) =>
           this.target
             ? this.target.readFile(path, { cwd: turn.workspace })
-            : readFile(
-                this.spawn,
+            : this.readAt(
                 turn.workspace,
                 path,
                 signal,
@@ -4520,12 +4582,13 @@ export class CodexRuntime {
     let notReady!: (error: unknown) => void;
     let release!: () => void;
     const turnAbort = new AbortController();
+    const voiceSignal = adopted !== undefined ? lane.voice?.signal : undefined;
     // No deadline of our own: a turn runs until Codex ends it.
     const signal = AbortSignal.any([
       entry.abort.signal,
       turnAbort.signal,
       ...(request.unaddressed ? [request.unaddressed.signal] : []),
-      ...(adopted && lane.voice ? [lane.voice.signal] : []),
+      ...(voiceSignal ? [voiceSignal] : []),
     ]);
     const routing = this.routed(request.agent, signal);
     if (routing) await routing;
@@ -4542,8 +4605,12 @@ export class CodexRuntime {
     const server = this.open(request.agent);
     const active: Active = {
       rpc: server.rpc,
-      ...(adopted && lane.voice
-        ? { threadId: lane.voice.loaded.threadId, turnId: adopted }
+      ...(adopted !== undefined && lane.voice
+        ? {
+            threadId: lane.voice.loaded.threadId,
+            turnId: adopted,
+            adoptedVoice: true as const,
+          }
         : {}),
       ready: new Promise((resolve, reject) => {
         ready = resolve;
@@ -4935,12 +5002,12 @@ export class CodexRuntime {
       turnFailed = true;
       // Refused before any turn began, it took nothing in.
       if (error instanceof Refused && !active.turnId) restoreNotes(request);
-      for (const taken of active.requests) taken.failActivity(message(error));
       const ended = active.finished;
       const drainingWake = waitForNative && signal.aborted;
       if (!drainingWake) active.finished = true;
       notReady(error);
       await active.steering;
+      for (const taken of active.requests) taken.failActivity(message(error));
       // Other agents share the server, so even a stopped agent interrupts
       // its turn rather than ending the process.
       if (
@@ -4972,6 +5039,26 @@ export class CodexRuntime {
       }
       active.finished = true;
       const why = explain?.();
+      if (
+        voiceSignal?.aborted &&
+        !entry.abort.signal.aborted &&
+        !active.stopped
+      ) {
+        const unanswered = new Map<string, Request>();
+        for (const taken of active.requests)
+          if (taken.event && taken.finalDelivery !== true)
+            unanswered.set(taken.activityScope, taken);
+        await Promise.all(
+          [...unanswered.values()].map((taken) =>
+            this.publish(
+              taken,
+              "The Huddle ended before Codex could answer this request. Send another mention to continue.",
+            ),
+          ),
+        ).catch((failure) =>
+          console.error("Codex could not publish its failure", failure),
+        );
+      }
       if (!signal.aborted) {
         const reset =
           error instanceof TurnFailed &&
@@ -5014,9 +5101,11 @@ export class CodexRuntime {
       // A turn Codex took in has ended, however it ended.
       if (active.turnId && !entry.abort.signal.aborted)
         this.touch(request, entry, key);
-      if (
-        adopted === undefined &&
+      if (active.restoringVoicePolicy) await active.restoringVoicePolicy;
+      else if (
+        (adopted === undefined || active.steeredVoice) &&
         settings.scope === "community" &&
+        lane.active === active &&
         lane.voice &&
         !lane.voice.signal.aborted
       )

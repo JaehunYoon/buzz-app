@@ -465,12 +465,10 @@ function renderAgentActivity(
           conversation,
           initialTranscript,
           openConversation,
-          settingsContent,
         }: {
           conversation?: { channelId: string; rootId?: string };
           initialTranscript?: TranscriptRequest;
           openConversation?: (channelId: string, threadRootId?: string) => void;
-          settingsContent?: ReactNode;
         }) {
           // Like a type's Activity tab: it acts on the request as it shows.
           const [first] = useState(!!initialTranscript);
@@ -488,7 +486,6 @@ function renderAgentActivity(
           return (
             <>
               <p>Echo {title.toLowerCase()}</p>
-              {history && settingsContent}
               {role === "settings" && (
                 <button type="button" onClick={() => setDirty(true)}>
                   Make a change

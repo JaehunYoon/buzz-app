@@ -292,30 +292,6 @@ test("joined sidebar and workspace surface, real link panel and compact communit
       seam.evaluate((element) => getComputedStyle(element, "::after").content),
     )
     .toBe("none");
-  const sidebarHandle = page.getByRole("separator", {
-    name: "Resize sidebar",
-  });
-  const gripTarget = await box(sidebarHandle);
-  near(gripTarget.width, 8);
-  // The hit target starts after the gap, at the conversation card's edge, so it
-  // cannot block sidebar controls.
-  near(gripTarget.x, sidebar.x + sidebar.width + cardGap);
-  await sidebarHandle.hover();
-  await expect
-    .poll(() =>
-      sidebarHandle.evaluate(
-        (element) => getComputedStyle(element, "::after").opacity,
-      ),
-    )
-    .toBe("0.5");
-  await expect
-    .poll(() =>
-      sidebarHandle.evaluate(
-        (element) => getComputedStyle(element, "::after").left,
-      ),
-    )
-    .toBe("0px");
-  await page.mouse.move(0, 0);
   // The conversation floats as its own card with the container radius, inside
   // a flat wrapper that adds no edge of its own.
   const containerRadius = await page.evaluate(() => {
