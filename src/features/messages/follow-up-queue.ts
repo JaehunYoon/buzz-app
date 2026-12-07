@@ -9,6 +9,8 @@ import {
 } from "./follow-up-storage";
 
 type Activity = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
+/** False keeps the row; an undo is called if the row cannot be removed. */
+type RecoveryTake = false | (() => void | Promise<void>);
 type Wait = { agent: string; message?: string; turn?: string; resumed?: true };
 type Entry = {
   id: string;
@@ -1120,12 +1122,12 @@ function createQueue(session: RelaySession) {
       };
     },
     /** Hands an interrupted send's saved message to `take`, then removes the
-     * row. Nothing is sent. `take` returns false to keep the row, or an undo
-     * for when the row cannot be removed. A row with an Outbox receipt stays
+     * row. Nothing is sent. `take` returns (or resolves to) false to keep the
+     * row, or an undo for when the row cannot be removed. A row with an Outbox receipt stays
      * with the Outbox, which owns its delivery and Retry. */
     recover(
       id: string,
-      take: (message: FollowUpMessage) => false | (() => void),
+      take: (message: FollowUpMessage) => RecoveryTake | Promise<RecoveryTake>,
     ): Promise<boolean> {
       // A repeated Restore joins the one already in progress.
       const current = recovering.get(id);
@@ -1177,12 +1179,16 @@ function createQueue(session: RelaySession) {
             emit();
             throw unavailable();
           }
-          const undo = take(saved);
+          const undo = await take(saved);
           if (!undo) return;
+          if (!entries.includes(entry)) {
+            await undo();
+            throw unavailable();
+          }
           try {
             storage.remove(id);
           } catch (error) {
-            undo();
+            await undo();
             throw error;
           }
           taken = true;

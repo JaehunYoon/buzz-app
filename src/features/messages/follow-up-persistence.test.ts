@@ -642,6 +642,27 @@ it("undoes a restore when its row cannot be removed", async () => {
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
+it("waits for an asynchronous restore and its undo before reporting", async () => {
+  const { restarted, id } = await interruptedRow();
+  const order: string[] = [];
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+    order.push("remove");
+    throw new Error("Cleanup failed");
+  });
+  const recovered = restarted.queue.recover(id, async () => {
+    await Promise.resolve();
+    order.push("taken");
+    return async () => {
+      await new Promise((settled) => setTimeout(settled));
+      order.push("undone");
+    };
+  });
+  await expect(recovered).rejects.toThrow("Cleanup failed");
+  expect(order).toEqual(["taken", "remove", "undone"]);
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
 it("refuses to restore while another window holds the row", async () => {
   const { restarted, id } = await interruptedRow();
   let release = () => {};

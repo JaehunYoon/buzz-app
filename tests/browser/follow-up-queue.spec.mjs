@@ -724,8 +724,10 @@ async function interruptedRow(page, context, app) {
         String(value).includes(
           part === "files" ? "probe.pdf" : "Interrupted row",
         )
-      )
+      ) {
+        window.refusedRestoredDraft = part;
         throw new DOMException("Storage is full", "QuotaExceededError");
+      }
       return setItem.call(this, key, value);
     };
     const put = IDBObjectStore.prototype.put;
@@ -862,16 +864,20 @@ test("an interrupted Outbox write restores its text and upload to the composer",
     }, part);
     await row.hover();
     await restore.click();
+    await expect
+      .poll(() => reopened.evaluate(() => window.refusedRestoredDraft))
+      .toBe(part);
     await expect(
       reopened.getByText(
         "Couldn’t save the restored message on this device. It is still queued. Try Restore again.",
       ),
     ).toBeVisible();
+    // Restore takes back what it saved once a crossing save had time to land.
+    await expect.poll(draftViews).toEqual([]);
     await expect(row).toBeVisible();
     await expect(composer).toHaveText("");
     await expect(restoredForm).not.toContainText("probe.pdf");
     expect(await saved(reopened)).toHaveLength(1);
-    expect(await draftViews()).toEqual([]);
     await reopened.screenshot({
       path: testInfo.outputPath(`restore-${part}-failed.png`),
     });
@@ -931,6 +937,27 @@ const savedViews = (target) =>
       .filter(({ key }) => key.startsWith("draft:")),
   );
 
+// Opens the Solo chat in another page of the same profile; returns its form.
+async function openChat(target, app) {
+  await target.goto(app.origin);
+  await openPage(target, "Messages");
+  const notice = target.getByRole("dialog", {
+    name: "Resume interrupted agent?",
+  });
+  if (await notice.isVisible())
+    await notice.getByRole("button", { name: "Don’t resume" }).click();
+  await target
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .locator(`[data-solo-destination-id="${chat}"]`)
+    .click();
+  const composer = target.getByRole("textbox", {
+    name: "Message your agents",
+    exact: true,
+  });
+  await expect(composer).toBeVisible();
+  return composer.locator("xpath=ancestor::form");
+}
+
 // Two pages in one profile share the chat's saved draft. Restore in a page
 // that shows an empty composer must not replace another page's saved upload.
 test("Restore keeps a draft another window saved for the same chat", async ({
@@ -957,25 +984,7 @@ test("Restore keeps a draft another window saved for the same chat", async ({
       }),
     }),
   );
-  const openSolo = async (target) => {
-    await target.goto(app.origin);
-    await openPage(target, "Messages");
-    const notice = target.getByRole("dialog", {
-      name: "Resume interrupted agent?",
-    });
-    if (await notice.isVisible())
-      await notice.getByRole("button", { name: "Don’t resume" }).click();
-    await target
-      .getByRole("navigation", { name: "Subscribed channels" })
-      .locator(`[data-solo-destination-id="${chat}"]`)
-      .click();
-    const composer = target.getByRole("textbox", {
-      name: "Message your agents",
-      exact: true,
-    });
-    await expect(composer).toBeVisible();
-    return composer.locator("xpath=ancestor::form");
-  };
+  const openSolo = (target) => openChat(target, app);
   let peerForm = await openSolo(peer);
   await peerForm.getByLabel("Choose attachments").setInputFiles({
     name: "other-draft.pdf",
@@ -1004,6 +1013,148 @@ test("Restore keeps a draft another window saved for the same chat", async ({
   await expect(peerForm).not.toContainText("probe.pdf");
   expect(sent()).toHaveLength(0);
 });
+
+// Saved drafts have no cross-window transaction. Another page's save can land
+// while Restore is between its own read and write, or while the queued row is
+// being removed, and is overwritten without this page seeing it first. The
+// gate holds Restore at that point until the peer's save is in storage.
+for (const { name, part, removal } of [
+  { name: "an upload", part: "files" },
+  { name: "text", part: "text" },
+  { name: "an upload when row removal fails", part: "files", removal: true },
+])
+  test(`a peer saving ${name} during Restore keeps the peer's draft`, async ({
+    page,
+    context,
+    app,
+  }) => {
+    const { reopened, composer, row, restore, sent, saved } =
+      await interruptedRow(page, context, app);
+    const peer = await context.newPage();
+    const peerPdf = Buffer.from("%PDF-1.4\n% saved while Restore ran\n%%EOF\n");
+    const peerHash = createHash("sha256").update(peerPdf).digest("hex");
+    const peerText = "Keep the peer's words";
+    let upload;
+    await peer.route(/\/api\/relay\/.*\/?upload(\?.*)?$/, (route) => {
+      upload = route;
+    });
+    let peerForm = await openChat(peer, app);
+    const peerField = peerForm.getByRole("textbox", {
+      name: "Message your agents",
+      exact: true,
+    });
+    if (part === "files") {
+      await peerForm.getByLabel("Choose attachments").setInputFiles({
+        name: "peer-edit.pdf",
+        mimeType: "application/pdf",
+        buffer: peerPdf,
+      });
+      await expect.poll(() => !!upload).toBe(true);
+    }
+    const peerSaved = async (target) =>
+      (await savedViews(target)).some(({ key, value }) =>
+        part === "files"
+          ? key.endsWith(":files") && value.includes(peerHash)
+          : key === `draft:${chat}` && value.includes(peerText),
+      );
+    const gate = app.gate("restore-crossing");
+    const [{ id }] = await saved(reopened);
+    await reopened.evaluate(
+      ({ chat, id, part, removal, url }) => {
+        const hold = () => {
+          const request = new XMLHttpRequest();
+          request.open("GET", url, false);
+          request.send();
+        };
+        const view = (key) =>
+          key.startsWith("buzz-view.v1:")
+            ? JSON.parse(key.slice("buzz-view.v1:".length))[1]
+            : undefined;
+        if (removal) {
+          // Hold, then refuse once, the queued row's removal.
+          const remove = Storage.prototype.removeItem;
+          let refuse = true;
+          Storage.prototype.removeItem = function (key) {
+            if (
+              this === localStorage &&
+              refuse &&
+              view(key) === `follow-up:${id}`
+            ) {
+              refuse = false;
+              hold();
+              throw new Error("Fixture refused row removal");
+            }
+            return remove.call(this, key);
+          };
+          return;
+        }
+        // Hold Restore's second read of the key, just before its write.
+        const target =
+          part === "files" ? `draft:${chat}:files` : `draft:${chat}`;
+        const get = Storage.prototype.getItem;
+        let reads = 0;
+        Storage.prototype.getItem = function (key) {
+          if (this === localStorage && view(key) === target && ++reads === 2)
+            hold();
+          return get.call(this, key);
+        };
+      },
+      { chat, id, part, removal, url: gate.url },
+    );
+    await row.hover();
+    const clicked = restore.click();
+    try {
+      await expect.poll(gate.entered).toBe(true);
+      if (part === "files")
+        await upload.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify({
+            url: `/media/${peerHash}.pdf`,
+            type: "application/pdf",
+            size: peerPdf.length,
+            sha256: peerHash,
+          }),
+        });
+      else {
+        await peerField.press("End");
+        await peer.keyboard.insertText(peerText);
+      }
+      await expect.poll(() => peerSaved(peer)).toBe(true);
+    } finally {
+      gate.release();
+      await clicked;
+    }
+    await expect(
+      reopened.getByText(
+        removal
+          ? "Fixture refused row removal"
+          : "This chat has a saved draft, maybe from another window. Send or clear it first, then restore the queued message.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(row).toBeVisible();
+    expect(await saved(reopened)).toHaveLength(1);
+    await expect(composer).not.toContainText("Interrupted row");
+    await expect.poll(() => peerSaved(reopened)).toBe(true);
+    expect(
+      (await savedViews(reopened)).some(
+        ({ value }) =>
+          value.includes("probe.pdf") || value.includes("Interrupted row"),
+      ),
+    ).toBe(false);
+    peerForm = await openChat(peer, app);
+    if (part === "files") {
+      await expect(peerForm).toContainText("peer-edit.pdf");
+      await expect(peerForm).not.toContainText("probe.pdf");
+    } else
+      await expect(
+        peerForm.getByRole("textbox", {
+          name: "Message your agents",
+          exact: true,
+        }),
+      ).toHaveText(peerText);
+    expect(sent()).toHaveLength(0);
+  });
 
 // A failed removal of the queued row puts the earlier empty draft back,
 // including a forward the restore had added, so Restore can be tried again.
