@@ -14676,12 +14676,13 @@ it.each(["cancelled", "failed"] as const)(
     const place = { channelId: "channel" };
     const controller = new AbortController();
     const requestedMedia = deferred<void>();
-    const media = deferred<never>();
-    vi.mocked(openVoice).mockImplementationOnce(() => {
-      requestedMedia.resolve();
-      return media.promise;
-    });
+    const media = deferred<void>();
     const reason = new Error(outcome);
+    vi.mocked(openVoice).mockImplementationOnce(async () => {
+      requestedMedia.resolve();
+      await media.promise;
+      throw reason;
+    });
     try {
       await f.runtime.run({ ...delivery, config });
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
@@ -14698,7 +14699,7 @@ it.each(["cancelled", "failed"] as const)(
       void opening.catch(() => {});
       await requestedMedia.promise;
       if (outcome === "cancelled") controller.abort(reason);
-      media.reject(reason);
+      media.resolve();
       await expect(opening).rejects.toBe(reason);
       await vi.waitFor(() =>
         expect(f.runtime.sessionState(agent, place)).toBe("idle"),
@@ -14724,6 +14725,7 @@ it.each(["cancelled", "failed"] as const)(
       await compacting;
     } finally {
       controller.abort();
+      media.resolve();
       await f.runtime.dispose();
     }
   },
