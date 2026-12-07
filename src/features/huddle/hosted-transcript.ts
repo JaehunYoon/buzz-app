@@ -1,10 +1,15 @@
 import { streamVoiceTranscript } from "../agents/voice-transcript";
-import type { ChannelSummary } from "../relay/contracts";
+import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import type { Listening, Speech } from "../speech/service";
 
 const sampleRate = 48_000;
 const idleClearMs = 1000;
+const pendingTranscriptLimit = 8;
+const transcriptSource = "huddle-transcript";
+const transcriptBacklog = new Error(
+  "Microphone transcripts are waiting to send. Transcription will resume when those writes clear.",
+);
 // Give the next connection time to negotiate while the current one still hears.
 const renewalLeadMs = 22_000;
 const renewalRetryMs = 1_000;
@@ -39,6 +44,23 @@ export function startHostedHuddleTranscript(
     report("The microphone audio track is unavailable for transcription.");
     return;
   }
+  let reportedBacklog = false;
+  const hasWriteCapacity = (replacing?: string) => {
+    const pending = outbox
+      .snapshot()
+      .filter(
+        ({ event }) =>
+          event.id !== replacing &&
+          event.tags.some(
+            ([tag, value]) =>
+              tag === MESSAGE_SOURCE_TAG && value === transcriptSource,
+          ),
+      );
+    const available = pending.length < pendingTranscriptLimit;
+    if (!available && !reportedBacklog) report(transcriptBacklog);
+    reportedBacklog = !available;
+    return available;
+  };
   let current: SpeechFeed | undefined;
   let standby: SpeechFeed | undefined;
   const feeds = new Set<SpeechFeed>();
@@ -135,6 +157,7 @@ export function startHostedHuddleTranscript(
             return;
           let line = utterances.get(id);
           if (!line) {
+            if (!hasWriteCapacity()) return;
             if ("delta" in update && utterances.size >= 16) return;
             let absentOriginal: string | undefined;
             line = streamVoiceTranscript(
@@ -145,10 +168,11 @@ export function startHostedHuddleTranscript(
                 signal.throwIfAborted();
                 if (!active())
                   throw new Error("Huddle transcript destination unavailable");
-                const input = {
-                  ...event,
-                  tags: event.tags?.map((tag) => [...tag]) ?? [],
-                };
+                if (!hasWriteCapacity(absentOriginal)) throw transcriptBacklog;
+                const tags = event.tags?.map((tag) => [...tag]) ?? [];
+                if (event.kind !== 9)
+                  tags.push([MESSAGE_SOURCE_TAG, transcriptSource]);
+                const input = { ...event, tags };
                 let eventId: string;
                 if (absentOriginal) {
                   if (!outbox.replace)
@@ -235,7 +259,12 @@ export function startHostedHuddleTranscript(
           if ("delta" in update) line.append(update.delta);
           else {
             utterances.delete(id);
-            const write = line.finish(update.final).then(() => {}, report);
+            const write = line.finish(update.final).then(
+              () => {},
+              (error: unknown) => {
+                if (error !== transcriptBacklog) report(error);
+              },
+            );
             writes.add(write);
             void write.finally(() => writes.delete(write));
           }
