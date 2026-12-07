@@ -1257,21 +1257,13 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     ended(error?: Error): void;
     /** Presentation only; never authorizes work. */
     thinking?(active: boolean): void;
-    /** Shows local conversation activity until the provider ends the work. */
-    beginWork?(turnId: string): (() => void) | undefined;
   } & Pick<Delivery<Config>, "config" | "revisions" | "synced" | "team">
 >;
 
 /** Host pipe before the agents service resolves launch settings and transcript policy. */
 export type AgentVoicePipe = Omit<
   AgentVoiceSeat,
-  | "config"
-  | "revisions"
-  | "synced"
-  | "team"
-  | "transcript"
-  | "transcriptDelta"
-  | "beginWork"
+  "config" | "revisions" | "synced" | "team" | "transcript" | "transcriptDelta"
 > & {
   /** Publish only this agent's speech to the host-selected conversation. */
   transcriptDestination?: Readonly<{

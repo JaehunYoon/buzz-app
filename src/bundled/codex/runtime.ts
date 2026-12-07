@@ -2722,26 +2722,16 @@ export class CodexRuntime {
                   text: "Continue the preceding spoken request in the existing Codex session.",
                 }
               : undefined;
-            const endWork = wake && seat.beginWork?.(wake.id);
             let delegated = this.execute(
               {
                 ...request,
                 ...(wake && { wake, event: wakeAnchor(wake) }),
-                ...(endWork && {
-                  answered: endWork,
-                  failActivity: (reason) => {
-                    endWork();
-                    request.failActivity(reason);
-                  },
-                }),
                 adopted: p.turn.id,
               },
               key,
               lane,
               entry,
             );
-            // Routing or opening can fail before execute settles the request.
-            if (endWork) void delegated.catch(() => endWork());
             const waitingText = preparingText ?? lane.pausedText;
             if (waitingText) {
               delegated = delegated.finally(() => {
