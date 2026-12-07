@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
 import { XIcon } from "../../shared/design-system/icons";
+import { ContentCard } from "../../shared/design-system/ui/ContentCard";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { type Loader, type Page, THUMBNAIL_REM } from "./loader";
@@ -91,9 +92,7 @@ export function LinkPreview({
       data-dismissible={dismiss ? "" : undefined}
       data-thumbnail={thumbnail ? "" : undefined}
     >
-      <a
-        className={styles.card}
-        style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
+      <ContentCard
         href={url}
         target="_blank"
         rel="noopener noreferrer"
@@ -115,31 +114,36 @@ export function LinkPreview({
             event.preventDefault();
         }}
       >
-        <span className={styles.body}>
-          <span className={styles.site}>
-            {siteName && (
-              <span className={styles.siteName}>
-                <bdi>{siteName}</bdi>
-                <span>{"\u00a0·\u00a0"}</span>
+        <span
+          className={styles.layout}
+          style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
+        >
+          <span className={styles.body}>
+            <span className={styles.site}>
+              {siteName && (
+                <span className={styles.siteName}>
+                  <bdi>{siteName}</bdi>
+                  <span>{"\u00a0·\u00a0"}</span>
+                </span>
+              )}
+              <Domain domain={domain} />
+            </span>
+            {page ? (
+              <span className={styles.title}>{page.title}</span>
+            ) : (
+              <span className={`${styles.title} ${styles.fallback}`}>
+                {bareUrl(url)}
               </span>
             )}
-            <Domain domain={domain} />
+            {page?.description && (
+              <span className={styles.description}>{page.description}</span>
+            )}
           </span>
-          {page ? (
-            <span className={styles.title}>{page.title}</span>
-          ) : (
-            <span className={`${styles.title} ${styles.fallback}`}>
-              {bareUrl(url)}
-            </span>
-          )}
-          {page?.description && (
-            <span className={styles.description}>{page.description}</span>
+          {page?.image && (
+            <Media loader={loader} image={page.image} onShown={setThumbnail} />
           )}
         </span>
-        {page?.image && (
-          <Media loader={loader} image={page.image} onShown={setThumbnail} />
-        )}
-      </a>
+      </ContentCard>
       {dismiss && (
         <span className={styles.dismiss}>
           <IconButton

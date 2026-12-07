@@ -729,6 +729,21 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "content-card",
+    name: "ContentCard",
+    purpose:
+      "A raised card inside content, such as a link preview under a message, that opens one destination.",
+    behavior:
+      "A native link; the card owns surface, edge, lift, hover and focus, and the caller owns its content. Nested corners take --content-card-inner-radius.",
+    variants: ["default"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Messages",
+    source: "shared/design-system/ui/ContentCard.tsx",
+    baseUi: [],
+    composes: [],
+  },
+  {
     slug: "preview-card",
     name: "PreviewCard",
     purpose:

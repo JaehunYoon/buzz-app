@@ -933,6 +933,36 @@
     color: inherit;
   }
 
+  /* A raised card in content that opens one destination: the panel surface
+     with a hairline edge and the smallest lift, so it reads as an object on
+     the conversation rather than part of the message. */
+  .buzz-content-card {
+    --content-card-inner-radius: calc(var(--radius-container) - var(--space-2));
+    display: block;
+    box-sizing: border-box;
+    width: 28rem;
+    max-width: 100%;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-standard);
+    border-radius: var(--radius-container);
+    background: var(--surface-panel);
+    box-shadow: var(--shadow-xs);
+    color: var(--text-standard);
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .buzz-content-card:hover {
+      background: var(--affordance-subtle-hover);
+    }
+  }
+
+  html[data-keyboard-navigation] .buzz-content-card:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
   .buzz-preview-card {
     display: grid;
     width: max-content;

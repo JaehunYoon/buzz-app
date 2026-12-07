@@ -1,30 +1,12 @@
-.card {
+/* The shared card owns surface, edge, hover and focus; this lays out its
+ * content. Site, one title line and two description lines. `--preview-media`
+ * comes from `THUMBNAIL_REM`, which images are resampled to. */
+.layout {
   display: flex;
   align-items: stretch;
   gap: var(--space-3);
-  box-sizing: border-box;
-  width: 28rem;
-  max-width: 100%;
+  height: var(--preview-media);
   overflow: hidden;
-  /* Site, one title line and two description lines. `--preview-media` comes
-   * from `THUMBNAIL_REM`, which images are resampled to. */
-  height: calc(var(--preview-media) + 2 * var(--space-2) + 2px);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-standard);
-  border-radius: var(--radius-icon-button);
-  background: var(--surface-inset);
-  color: var(--text-standard);
-  text-decoration: none;
-  cursor: pointer;
-}
-@media (hover: hover) and (pointer: fine) {
-  .card:hover {
-    background: var(--surface-hover);
-  }
-}
-html[data-keyboard-navigation] .card:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
 }
 .body {
   display: grid;
@@ -107,15 +89,26 @@ html[data-keyboard-navigation] .card:focus-visible {
 }
 .title.fallback {
   color: var(--text-subtle);
-  font-weight: normal;
+  font-weight: var(--type-weight-normal);
 }
 .media {
   flex-shrink: 0;
   overflow: hidden;
   width: var(--preview-media);
   height: var(--preview-media);
-  border-radius: var(--radius-control);
-  background: var(--surface-hover);
+  /* Concentric with the card: its corner less the padding between them. */
+  border-radius: var(--content-card-inner-radius);
+  background: var(--affordance-subtle-hover);
+}
+/* On a narrow card the thumbnail would take a third of the width, so the
+ * text keeps the room. The card's height doesn't change. */
+@container link-preview (max-width: 20rem) {
+  .media {
+    display: none;
+  }
+  .frame[data-dismissible] .site {
+    padding-right: var(--space-4);
+  }
 }
 .media img {
   display: block;
@@ -126,6 +119,7 @@ html[data-keyboard-navigation] .card:focus-visible {
 /* Holds the card and its remove control, which can't sit inside the link. */
 .frame {
   position: relative;
+  container: link-preview / inline-size;
   display: block;
   width: 28rem;
   max-width: 100%;
