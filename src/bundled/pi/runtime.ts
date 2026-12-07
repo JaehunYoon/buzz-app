@@ -276,6 +276,7 @@ type Entry = {
   /** Requests waited for here without a receipt: standalone turns handed to
    * Pi and not settled, and plugin wakes a left run continues. */
   standalone: Set<string>;
+  recoveredWakes: Map<string, number>;
   /** The request each conversation's activity shows, by its scope. */
   active: Map<number, Map<string, Receipt>>;
   /** The latest taking-on of the runs Pi's storage holds that nothing here
@@ -1373,9 +1374,12 @@ export class PiRuntime {
     const receipts = [
       ...(entry?.active.get(call.conversation)?.values() ?? []),
     ];
-    const turnHandle = receipts.every((receipt) => receipt.handle?.workspaces)
-      ? receipts[0]?.handle
-      : undefined;
+    const turnHandle =
+      ![...(entry?.recoveredWakes.values() ?? [])].includes(
+        call.conversation,
+      ) && receipts.every((receipt) => receipt.handle?.workspaces)
+        ? receipts[0]?.handle
+        : undefined;
     const client = () => {
       // Workspace filing observes the create on the handle that prepared it.
       // Ordinary replies keep the latest delivery’s request attribution.
@@ -1595,6 +1599,12 @@ export class PiRuntime {
         reply?: Where;
       }[];
     }>("unfinished", { agent });
+    const unfinishedRequests = new Set(
+      unfinished.map(({ request }) => request),
+    );
+    for (const request of entry.recoveredWakes.keys())
+      if (!entry.standalone.has(request) && !unfinishedRequests.has(request))
+        entry.recoveredWakes.delete(request);
     const taken: Receipt[] = [];
     const waits: (() => Promise<void>)[] = [];
     const dropped: { submission: number; conversation: number }[] = [];
@@ -1634,17 +1644,23 @@ export class PiRuntime {
         if (!continued.has(conversation)) {
           dropped.push({ submission, conversation });
           aborted.add(conversation);
-        } else
+        } else {
+          // An owner prompt can share this native run after restart. A wake
+          // carries no grant, even when it has no receipt for reply attribution.
+          entry.recoveredWakes.set(request, conversation);
           waits.push(async () => {
             entry.standalone.add(request);
             try {
               await this.settle(entry, agent, submission);
+              entry.recoveredWakes.delete(request);
             } catch {
-              // Given up, as `settle` says: the next turn takes it on again.
+              // Keep workspace access fenced until this submission is taken
+              // on again and confirmed settled.
             } finally {
               entry.standalone.delete(request);
             }
           });
+        }
         continue;
       }
       // A watch's or timer's run ends with the app, as other harnesses' do:
@@ -2118,6 +2134,7 @@ export class PiRuntime {
       located: new Map(),
       receipts: new Map(),
       standalone: new Set(),
+      recoveredWakes: new Map(),
       active: new Map(),
       closed: false,
     };

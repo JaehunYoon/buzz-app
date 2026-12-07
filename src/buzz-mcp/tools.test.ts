@@ -2927,6 +2927,35 @@ it("reports uncertainty after a gated durable placement loses its app lifetime",
   expect(answer).not.toContain("not filed");
 });
 
+it.each([
+  ["workspace_list", {}],
+  ["workspace_conversations", { workspace: "work" }],
+  ["conversation_workspace", {}],
+  ["channel_move", { workspace: "work" }],
+  ["channel_create", { name: "Triage", visibility: "open", workspace: "work" }],
+] as const)(
+  "explains denied workspace access through %s",
+  async (tool, args) => {
+    const { client } = relay();
+    await expect(
+      callTool(
+        { ...client, workspaceOwnerRequired: true },
+        { channel: "chat" },
+        tool,
+        args,
+      ),
+    ).rejects.toThrow("direct request");
+    await expect(
+      callTool(
+        { ...client, workspaceUnavailableReason: "Background work is active" },
+        { channel: "chat" },
+        tool,
+        args,
+      ),
+    ).rejects.toThrow("Background work is active");
+  },
+);
+
 it("starts a team channel with its members and the workspace's defaults", async () => {
   const { client, published } = relay();
   const prepare = vi.fn(async () => async () => ({ status: "filed" as const }));

@@ -1186,9 +1186,14 @@ it("shows a conversation only the messages it was not shown, nor its own replies
   expect(text).not.toContain("Earlier from Pi");
 });
 
-it.each([true, false])(
-  "queues a workspace authority change in Pi (owner first: %s)",
-  async (ownerFirst) => {
+it.each([
+  [true, "thread"],
+  [false, "thread"],
+  [true, "community"],
+  [false, "community"],
+] as const)(
+  "queues a workspace authority change in Pi (owner first: %s, %s)",
+  async (ownerFirst, scope) => {
     const finished = deferred<unknown>();
     const f = setup({
       wait: () =>
@@ -1208,7 +1213,10 @@ it.each([true, false])(
         : { ...f.agent, workspaceOwnerRequired: true };
       const turn = f.deliver(
         { type: "mention", event },
-        { agent: agent as unknown as Delivery["agent"] },
+        {
+          agent: agent as unknown as Delivery["agent"],
+          config: { ...DEFAULT_CONFIG, scope },
+        },
       );
       return { event, turn };
     };
@@ -1241,6 +1249,7 @@ it.each([true, false])(
       place(first.event);
       const second = deliver("3", !ownerFirst);
       await second.turn.run;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       await access(ownerFirst);
       expect(f.host.requests("deliver")).toHaveLength(1);
       finished.resolve({ status: "done", answer: 1, text: "" });
@@ -4739,6 +4748,77 @@ it("preserves an addressed recovery sharing a destinationless community wake", a
     f.runtime.dispose();
   }
 });
+
+it.each(["wake:retained", "timer/retained"])(
+  "withholds workspace access while Pi recovers %s beside an owner request",
+  async (wake) => {
+    const drained = deferred<unknown>();
+    const pending = deferred<unknown>();
+    const event = reply("2", "Find my workspace");
+    const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+    const f = setup({
+      unfinished: () => ({
+        submissions: [
+          {
+            submission: 41,
+            conversation: CONVERSATION,
+            request: wake,
+            key: "@community",
+            context: {},
+          },
+          {
+            submission: 42,
+            conversation: CONVERSATION,
+            request: event.id,
+            key: "@community",
+            context: { channel },
+          },
+        ],
+      }),
+      wait: (params) =>
+        params.submission === 41 ? drained.promise : pending.promise,
+    });
+    try {
+      const agent = {
+        ...f.agent,
+        workspaces: {
+          list: async () => [{ id: "work", name: "Recovery Project" }],
+        },
+      } as unknown as Delivery["agent"];
+      await f.deliver(
+        { type: "mention", event, resumed: true },
+        { config, agent },
+      ).run;
+      await vi.waitFor(() =>
+        expect(f.host.requests("deliver")).toHaveLength(1),
+      );
+      f.runtime.event({
+        agent: self,
+        conversation: CONVERSATION,
+        type: "placed",
+        request: event.id,
+        entry: 1,
+      });
+      const list = () =>
+        f.runtime.tool({
+          agent: self,
+          conversation: CONVERSATION,
+          context: { channel },
+          name: "workspace_list",
+          arguments: {},
+        });
+      expect((await list()).isError).toBe(true);
+      drained.resolve({ status: "done", answer: 1, text: "" });
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await list())).toContain("Recovery Project"),
+      );
+    } finally {
+      drained.resolve({ status: "done" });
+      pending.resolve({ status: "done" });
+      f.runtime.dispose();
+    }
+  },
+);
 
 it("clears source instructions using a queued Pi request's admitted scope", async () => {
   const finished = deferred<unknown>();

@@ -9318,6 +9318,10 @@ it("starts a due timer in a free Interest while another timer's progress saves",
   const slugs = run.mock.calls.map(([{ trigger }]) =>
     trigger.type === "timer" ? trigger.slug : trigger.type,
   );
+  for (const [{ agent }] of run.mock.calls) {
+    expect(agent.workspaces).toBeUndefined();
+    expect(agent.workspaceOwnerRequired).toBe(true);
+  }
   expect(slugs.sort()).toEqual(["watch/a", "watch/b"]);
 });
 
@@ -20767,16 +20771,23 @@ it("binds run-only placement to the owner, community and just-created confirmed 
       { signal: expect.any(AbortSignal) },
     );
     await expect(file("new-chat")).rejects.toThrow("already attempted");
-    const theirs = eventDto(
-      message(author, channel, "Echo, look up my workspace", nowSeconds() + 1, [
-        ["p", bot],
-      ]),
-    );
-    f.emit({ events: [theirs], channelId: channel });
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
     expect(handle.workspaceOwnerRequired).toBeUndefined();
-    expect(f.run.mock.calls[1]?.[0].agent.workspaces).toBeUndefined();
-    expect(f.run.mock.calls[1]?.[0].agent.workspaceOwnerRequired).toBe(true);
+    await f.service.save(bot, { attentionEnabled: true, attention: chat });
+    f.emit({
+      channelId: channel,
+      events: [
+        ownerMessage(channel, "Owner watch", nowSeconds() + 2),
+        eventDto(
+          message(author, channel, "Someone else’s watch", nowSeconds() + 3),
+        ),
+      ],
+    });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
+    for (const [{ agent, trigger }] of f.run.mock.calls.slice(1)) {
+      expect(trigger.type).toBe("watch");
+      expect(agent.workspaceOwnerRequired).toBe(true);
+      expect(agent.workspaces).toBeUndefined();
+    }
     const stale = await workspace.prepare("work", withOwner, "new-chat");
     f.connect(false);
     await expect(stale("new-chat")).rejects.toThrow();

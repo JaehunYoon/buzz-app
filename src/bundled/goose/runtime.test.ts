@@ -5857,7 +5857,15 @@ describe("goose turns through the agent gateway", () => {
       added: [tool],
     });
     try {
-      await f.deliver(root, dispatched());
+      await f.deliver(root, {
+        ...dispatched(),
+        agent: {
+          ...f.agent,
+          workspaces: {
+            list: async () => [{ id: "work", name: "Forwarded Project" }],
+          },
+        } as unknown as Delivery["agent"],
+      });
       await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
       const goose = f.fake.geese[0];
       const sessionId = goose?.turns[0]?.sessionId;
@@ -5865,6 +5873,11 @@ describe("goose turns through the agent gateway", () => {
       const call = () =>
         goose.mcp(sessionId, "tools/call", { name: tool.name, arguments: {} });
       expect(await call()).not.toMatchObject({ result: { isError: true } });
+      const workspaces = await goose.mcp(sessionId, "tools/call", {
+        name: "workspace_list",
+        arguments: {},
+      });
+      expect(JSON.stringify(workspaces.result)).toContain("Forwarded Project");
       expect(write).toHaveBeenCalledTimes(1);
       goose.turns[0]?.finish();
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));

@@ -11885,6 +11885,39 @@ it("steers community follow-ups received while Codex starts the first turn", asy
   }
 });
 
+it("keeps the community queue in order when workspace authority changes", async () => {
+  const f = fixture();
+  const first = f.delivery("First owner request");
+  const { config } = scoped(first);
+  const owner = {
+    ...first.agent,
+    workspaces: { list: async () => [] },
+  } as unknown as Delivery["agent"];
+  const steers = () => f.sent.filter((wire) => wire.method === "turn/steer");
+  const otherRoot = "e".repeat(64);
+  await f.runtime.run({ ...first, config, agent: owner });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const second = f.runtime.run({
+    ...f.delivery("Queued request", otherRoot),
+    config,
+  });
+  const third = f.runtime.run({
+    ...f.delivery("Next owner request", otherRoot),
+    config,
+    agent: owner,
+  });
+  await second;
+  await f.complete(0);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(inputText(f.starts()[1])).toContain("Queued request");
+  expect(steers()).toHaveLength(0);
+  await f.complete(1);
+  await third;
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+  expect(inputText(f.starts()[2])).toContain("Next owner request");
+  await f.complete(2);
+});
+
 it("steers community follow-ups into an earlier queued human turn", async () => {
   const f = fixture();
   const first = f.delivery("First task");

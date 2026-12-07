@@ -319,9 +319,14 @@ async function reported(
 describe("AcpRuntime", () => {
   it("runs an owner's mention in the confirmed harness, with Buzz tools over HTTP MCP", async () => {
     const config = await confirmed();
-    const { fake, deliver, sync } = setup();
+    const { fake, deliver, sync, agent } = setup({ hold: true });
     sync(config);
-    await deliver(message("1", "@Opal hello"), config).run;
+    await deliver(message("1", "@Opal hello"), config, undefined, {
+      agent: {
+        ...agent,
+        workspaces: { list: async () => [{ id: "work", name: "ACP Project" }] },
+      } as unknown as Delivery["agent"],
+    }).run;
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
     const [harness] = fake.harnesses;
     expect(harness?.options.args).toEqual(["opencode", "acp"]);
@@ -336,6 +341,11 @@ describe("AcpRuntime", () => {
     const listed = await harness?.mcp(sessionId, "tools/list");
     const result = listed?.result as { tools?: { name: string }[] } | undefined;
     expect(result?.tools?.map((tool) => tool.name)).toContain("send");
+    const workspaces = await harness?.mcp(sessionId, "tools/call", {
+      name: "workspace_list",
+      arguments: {},
+    });
+    expect(JSON.stringify(workspaces)).toContain("ACP Project");
     // Buzz tools act with the relay session's authorities, as Goose's do.
     expect(appClient).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -344,6 +354,7 @@ describe("AcpRuntime", () => {
         signingAuthority: "workflow-authority",
       }),
     );
+    harness?.turns[0]?.finish();
   });
 
   it("keeps each community membership's handle for its own sessions' tools", async () => {
