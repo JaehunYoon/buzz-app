@@ -1579,13 +1579,15 @@ it.each([
           ),
         );
       } else {
-        if (mode !== "unavailable")
-          expect(speechProvider.listen).not.toHaveBeenCalled();
-        else
+        expect(speechProvider.listen).not.toHaveBeenCalled();
+        if (mode === "unavailable") {
           expect(h.service.snapshot()).toMatchObject({
             phase: "connected",
-            transcriptError: "Choose a speech provider in Settings.",
+            transcriptionAvailable: false,
+            transcriptionEnabled: false,
           });
+          expect(h.service.snapshot().transcriptError).toBeUndefined();
+        }
         expect(h.publish).not.toHaveBeenCalled();
       }
     } finally {

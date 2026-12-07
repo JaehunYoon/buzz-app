@@ -104,6 +104,14 @@ export function createHuddles(
   ) => string | readonly string[] | undefined,
   speech?: Speech,
 ) {
+  const canTranscribe = () => {
+    const status = speech?.status();
+    return (
+      status !== undefined &&
+      status !== "unavailable" &&
+      status !== "needs-setup"
+    );
+  };
   const routing: HuddleRouting = {
     liveTranscript: true,
   };
@@ -132,6 +140,13 @@ export function createHuddles(
     for (const listener of listeners) listener();
     requests?.refresh();
   };
+  const stopSpeech = speech?.subscribe(() => {
+    const available = canTranscribe();
+    if (current?.setTranscription) {
+      if (!available) current.setTranscription(false);
+      update({ ...snapshot, transcriptionAvailable: available });
+    } else update(snapshot);
+  });
   const activitySnapshot = () => {
     const levels = Object.fromEntries(
       [...speakers]
@@ -511,6 +526,7 @@ export function createHuddles(
     });
     const wantsTranscript =
       parentAdmission &&
+      canTranscribe() &&
       (room
         ? !!consent
         : destination.transcription !== undefined &&
@@ -613,7 +629,11 @@ export function createHuddles(
           );
         };
         attempt.setTranscription = (enabled) => {
-          if (snapshot.transcriptionEnabled === enabled || !valid(attempt))
+          if (
+            snapshot.transcriptionEnabled === enabled ||
+            !valid(attempt) ||
+            (enabled && !canTranscribe())
+          )
             return;
           if (enabled) attempt.transcriptAbort = new AbortController();
           else {
@@ -626,7 +646,7 @@ export function createHuddles(
         };
         update({
           ...snapshot,
-          transcriptionAvailable: true,
+          transcriptionAvailable: canTranscribe(),
           transcriptionEnabled: false,
         });
         if (approved) attempt.setTranscription(true);
@@ -811,6 +831,7 @@ export function createHuddles(
     };
   return {
     snapshot: () => snapshot,
+    canTranscribe,
     setRouting(option: HuddleRoutingOption, enabled: boolean) {
       if (routing[option] === enabled) return;
       routing[option] = enabled;
@@ -866,6 +887,7 @@ export function createHuddles(
       room: string,
       signal: AbortSignal,
     ) {
+      if (!canTranscribe()) return;
       const connection = relay.snapshot();
       const { session } = connection;
       if (
@@ -879,7 +901,11 @@ export function createHuddles(
       });
       signal.throwIfAborted();
       const latest = relay.snapshot();
-      if (latest.session !== session || latest.scope !== destination.scope)
+      if (
+        latest.session !== session ||
+        latest.scope !== destination.scope ||
+        !canTranscribe()
+      )
         return;
       const parent = session.channels
         .list()
@@ -933,6 +959,7 @@ export function createHuddles(
       disposed = true;
       requests?.dispose();
       unsubscribe();
+      stopSpeech?.();
       await leave();
       listeners.clear();
     },

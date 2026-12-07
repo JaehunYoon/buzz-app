@@ -41,7 +41,11 @@ import {
   type HuddleWindowAction,
 } from "../../src/features/huddle/window";
 import { createHuddles } from "../../src/features/huddle/service";
-import { openHuddleAudio } from "../../src/features/huddle/audio";
+import {
+  openHuddleAudio,
+  type OpenHuddleAudio,
+} from "../../src/features/huddle/audio";
+import type { Speech } from "../../src/features/speech/service";
 import type {
   HuddleBridge,
   HuddleUpdate,
@@ -435,7 +439,7 @@ const bridge: HuddleBridge = {
   },
 };
 const realAudio = new URLSearchParams(location.search).has("audio");
-const huddles = createHuddles(relay, bridge, async (...args) => {
+const openFixtureAudio: OpenHuddleAudio = async (...args) => {
   stats.audioOpened++;
   let deviceState: AudioSettingsState = {
     inputs: [
@@ -488,7 +492,25 @@ const huddles = createHuddles(relay, bridge, async (...args) => {
       audio.close();
     },
   };
-});
+};
+const hasSpeechProvider = !new URLSearchParams(location.search).has(
+  "noProvider",
+);
+const speech: Speech = {
+  backend: () => (hasSpeechProvider ? "fixture/speech" : undefined),
+  status: () => (hasSpeechProvider ? "ready" : "unavailable"),
+  subscribe: () => () => {},
+  registerProvider: () => () => {},
+  retireProvider() {},
+  listen: () => ({ stop() {}, cancel() {} }),
+};
+const huddles = createHuddles(
+  relay,
+  bridge,
+  openFixtureAudio,
+  undefined,
+  speech,
+);
 const stopRing = createHuddleRing(huddles, () => {
   const audio = new Audio(HUDDLE_RING);
   // Count clip starts, not `playing` events. `playing` also fires whenever one

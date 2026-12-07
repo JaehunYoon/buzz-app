@@ -60,11 +60,10 @@ export function HuddleAudioSettings({
       <PopoverPopup align="start" size="compact">
         <div className="flex flex-col gap-3">
           <PopoverTitle>Audio settings</PopoverTitle>
-          {setTranscription && (
+          {setTranscription && transcriptionAvailable && (
             <Switch
               label="Transcription"
               checked={transcriptionEnabled === true}
-              disabled={!transcriptionAvailable}
               onCheckedChange={setTranscription}
             />
           )}

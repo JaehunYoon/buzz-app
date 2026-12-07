@@ -210,6 +210,10 @@ export function HuddleLauncher(props: Props) {
   if (confirming && confirming !== target) setConfirming(undefined);
   const proceed = useRef<HTMLButtonElement>(null);
   const [transcribe, setTranscribe] = useState(true);
+  const canTranscribe = useSyncExternalStore(
+    huddles.subscribe,
+    huddles.canTranscribe,
+  );
   const active = ["connecting", "connected", "leaving"].includes(call.phase);
   const sameDestination =
     call.destination?.scope === context.scope &&
@@ -290,7 +294,7 @@ export function HuddleLauncher(props: Props) {
   const confirmation = confirming === target && (
     <AlertDialog
       title="Start a huddle?"
-      description={`${microphoneNotice} Chat and any transcripts go to ${postTo}.`}
+      description={`${microphoneNotice} ${canTranscribe ? "Chat and any transcripts go" : "Chat goes"} to ${postTo}.`}
       initialFocus={proceed}
       onClose={close}
       actions={
@@ -304,7 +308,8 @@ export function HuddleLauncher(props: Props) {
               if (!available() || active) return;
               const destination = {
                 ...context,
-                transcription: transcribe ? "origin" : "off",
+                transcription:
+                  huddles.canTranscribe() && transcribe ? "origin" : "off",
               } as const;
               if (soloInvitees) void huddles.start(destination, soloInvitees);
               else void huddles.start(destination);
@@ -315,11 +320,13 @@ export function HuddleLauncher(props: Props) {
         </>
       }
     >
-      <Switch
-        label="Transcription by default"
-        checked={transcribe}
-        onCheckedChange={setTranscribe}
-      />
+      {canTranscribe && (
+        <Switch
+          label="Transcription by default"
+          checked={transcribe}
+          onCheckedChange={setTranscribe}
+        />
+      )}
     </AlertDialog>
   );
   if (props.menu) {

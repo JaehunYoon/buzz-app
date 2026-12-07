@@ -161,16 +161,16 @@ function HuddleWindowContent({ view, act, error }: WindowProps) {
               {error || view.error}
             </p>
           )}
-          <Switch
-            label="Transcription"
-            checked={view.transcriptionEnabled === true}
-            disabled={
-              view.phase !== "connected" || !view.transcriptionAvailable
-            }
-            onCheckedChange={(enabled) =>
-              act("transcription", enabled ? "on" : "off")
-            }
-          />
+          {view.transcriptionAvailable && (
+            <Switch
+              label="Transcription"
+              checked={view.transcriptionEnabled === true}
+              disabled={view.phase !== "connected"}
+              onCheckedChange={(enabled) =>
+                act("transcription", enabled ? "on" : "off")
+              }
+            />
+          )}
           <div className={styles.windowControlBar}>
             <HuddleAudioSettings
               quiet

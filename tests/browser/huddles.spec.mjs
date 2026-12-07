@@ -1794,6 +1794,40 @@ test("accepting preserves both request avatars until connected, then moves them 
   ).toBe(true);
 });
 
+test("without a speech provider, joining skips transcription and keeps audio device controls", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?transcription=on&noProvider`,
+  );
+  await page
+    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
+    .click();
+  const call = page.getByRole("complementary", {
+    name: "Huddle window preview",
+  });
+  await expect(call).toBeVisible();
+  await expect(
+    page.getByRole("alertdialog", { name: "Join Huddle?" }),
+  ).toHaveCount(0);
+  await expect(call.getByRole("switch", { name: "Transcription" })).toHaveCount(
+    0,
+  );
+  const capsule = page.getByRole("group", {
+    name: "Active Huddle",
+    exact: true,
+  });
+  await capsule.getByRole("button", { name: "Audio settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Audio settings" });
+  await expect(
+    settings.getByRole("combobox", { name: "Microphone" }),
+  ).toBeVisible();
+  await expect(
+    settings.getByRole("combobox", { name: "Speakers" }),
+  ).toBeVisible();
+  await expect(settings.getByRole("switch")).toHaveCount(0);
+});
+
 test("transcription stays in sync between the call and main window controls", async ({
   page,
 }) => {

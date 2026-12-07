@@ -71,6 +71,7 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
       throw new Error("No audio expected");
     },
   );
+  vi.spyOn(huddles, "canTranscribe").mockReturnValue(true);
   const start = vi.spyOn(huddles, "start").mockResolvedValue();
   const context = {
     scope: snapshot.scope,
@@ -389,6 +390,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     available: () => true,
     showWindow: async () => {},
   };
+  vi.spyOn(huddles, "canTranscribe").mockReturnValue(true);
   const start = vi.spyOn(huddles, "start").mockResolvedValue();
   try {
     const view = render(<HuddleLauncher {...props} />);
