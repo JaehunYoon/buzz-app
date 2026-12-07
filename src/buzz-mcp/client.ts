@@ -1,3 +1,4 @@
+import type { ReadMemoryScope } from "../features/agents/memory";
 import type { ArtifactSummaryReader } from "../features/relay/artifact-summaries";
 import type { ProtectionAction } from "../features/agent-protection/service";
 // What the Buzz tools need from whoever holds the agent's key: the app's native
@@ -214,6 +215,7 @@ export interface BuzzClient {
   /** The agent's memory entries, decrypted; only entry `slug` when given.
    * `strong` reads from the writer, for a check before or after a write. */
   memories(slug?: string, strong?: boolean): Promise<Memories>;
+  readMemoryScope?: ReadMemoryScope;
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;

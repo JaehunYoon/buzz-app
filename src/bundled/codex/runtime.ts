@@ -80,7 +80,12 @@ import { CREDENTIAL_ENV } from "../../features/host/service";
 import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import {
+  appClient,
+  memoryScopeOption,
+  readFile,
+  relayKeyOf,
+} from "../../buzz-mcp/app-client";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
   project,
@@ -3908,6 +3913,10 @@ export class CodexRuntime {
         check,
         signal,
         callSignal: signal,
+        ...memoryScopeOption(() => {
+          const current = this.reads(agent.key);
+          return current?.scope === owner.scope ? current : undefined;
+        }),
         memories: async (slug, strong) => {
           const listing = await this.memories(owner, signal, slug, strong);
           check();

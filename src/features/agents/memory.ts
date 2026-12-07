@@ -9,6 +9,9 @@ export const MEMORY_TEXT_BYTES = 1024 * 1024;
  * single query, up to the same caps. */
 const LISTING_ENTRIES = 4096;
 const LISTING_TEXT_BYTES = 8 * 1024 * 1024;
+const SCOPED_MEMORY_PAGES = 64;
+const SCOPED_MEMORY_TEXT_BYTES = 32 * 1024 * 1024;
+const SCOPED_MEMORY_TIMEOUT_MS = 30_000;
 export interface MemoryEntry {
   slug: string;
   body: string;
@@ -21,6 +24,103 @@ export interface MemoryListing {
   deleted?: readonly Readonly<{ slug: string; createdAt: number }>[];
   partial: boolean;
 }
+export type MemoryCursor = readonly [createdAt: number, eventId: string];
+export type ScopedMemoryPage =
+  | Readonly<{ status: "incomplete" }>
+  | Readonly<{ status: "more"; cursor: MemoryCursor; listing: MemoryListing }>
+  | Readonly<{ status: "exhausted"; listing: MemoryListing }>;
+export type MemoryPageReader = (
+  agent: string,
+  prefix: string,
+  cursor: MemoryCursor | undefined,
+  signal: AbortSignal,
+  strong: boolean,
+) => Promise<ScopedMemoryPage>;
+
+export function scopedMemoryPage(
+  input: unknown,
+  prefix: string,
+): ScopedMemoryPage {
+  const page = input as
+    | Partial<{ status: string; listing: unknown; cursor: unknown }>
+    | undefined;
+  if (page?.status === "incomplete") return { status: "incomplete" };
+  const listing = memoryListing(page?.listing);
+  if (
+    listing.partial ||
+    [...listing.entries, ...(listing.deleted ?? [])].some(
+      (entry) => !entry.slug.startsWith(prefix),
+    )
+  )
+    throw new Error("Invalid scoped memory page");
+  if (page?.status === "exhausted") return { status: "exhausted", listing };
+  const cursor = page?.cursor;
+  if (
+    page?.status !== "more" ||
+    !Array.isArray(cursor) ||
+    cursor.length !== 2 ||
+    !Number.isSafeInteger(cursor[0]) ||
+    cursor[0] < 0 ||
+    typeof cursor[1] !== "string" ||
+    !/^[a-f0-9]{64}$/.test(cursor[1])
+  )
+    throw new Error("Invalid scoped memory cursor");
+  return { status: "more", cursor: [cursor[0], cursor[1]], listing };
+}
+
+export type ReadMemoryScope = (
+  prefix: string,
+  signal: AbortSignal,
+  strong: boolean,
+) => Promise<MemoryListing>;
+
+async function collectScope(
+  read: (
+    cursor: MemoryCursor | undefined,
+    signal: AbortSignal,
+  ) => Promise<ScopedMemoryPage>,
+  signal: AbortSignal,
+): Promise<MemoryListing> {
+  const entries: MemoryEntry[] = [];
+  const seen = new Set<string>();
+  let cursor: MemoryCursor | undefined;
+  let bytes = 0;
+  const result = (partial: boolean) =>
+    Object.freeze({ entries: freezeArray(entries), partial });
+  const bounded = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(SCOPED_MEMORY_TIMEOUT_MS),
+  ]);
+  for (let pageIndex = 0; pageIndex < SCOPED_MEMORY_PAGES; pageIndex++) {
+    let page: ScopedMemoryPage;
+    try {
+      page = await read(cursor, bounded);
+    } catch (reason) {
+      if (bounded.aborted && !signal.aborted) return result(true);
+      throw reason;
+    }
+    signal.throwIfAborted();
+    if (bounded.aborted || page.status === "incomplete") return result(true);
+    for (const entry of page.listing.entries) {
+      if (seen.has(entry.slug)) continue;
+      bytes += entryBytes(entry);
+      if (bytes > SCOPED_MEMORY_TEXT_BYTES) return result(true);
+      seen.add(entry.slug);
+      entries.push(entry);
+    }
+    for (const item of page.listing.deleted ?? []) seen.add(item.slug);
+    if (page.status === "exhausted") return result(false);
+    const next = page.cursor;
+    if (
+      cursor &&
+      (next[0] > cursor[0] || (next[0] === cursor[0] && next[1] <= cursor[1]))
+    )
+      return result(true);
+    cursor = next;
+  }
+  return result(true);
+}
+
 /** Reads every entry, or only entry `slug` when given. With `onPage`, a
  * reader may report the entries each page adds or changes as it lands.
  * `strong` reads from the writer, for a check before or after a write. */
@@ -229,6 +329,7 @@ export function createAgentMemories(
   viewer: string,
   available: () => boolean,
   notify = (listener: () => void) => listener(),
+  pageSource?: MemoryPageReader,
 ) {
   const views = new Set<ReturnType<typeof open>>();
   const reads = new Set<AbortController>();
@@ -251,10 +352,11 @@ export function createAgentMemories(
     kept.clear();
   };
   owners.add(forget);
-  function open(agent: string) {
+  function open(agent: string, prefix?: string) {
     if (closed || views.size >= 4) throw new Error("Memory views unavailable");
     const eligible = memoryAgent(agent, viewer);
-    const cached = kept.get(agent);
+    const cacheKey = prefix ? `${agent}:${prefix}` : agent;
+    const cached = kept.get(cacheKey);
     if (cached) {
       clearTimeout(cached.release);
       cached.release = undefined;
@@ -296,7 +398,7 @@ export function createAgentMemories(
         const admitted = keeping;
         // What the view shows, a failed read's included, fills in until
         // fresh entries arrive.
-        const cached = snapshot.listing ?? kept.get(agent)?.listing;
+        const cached = snapshot.listing ?? kept.get(cacheKey)?.listing;
         publish(
           cached
             ? { status: "loading", listing: cached }
@@ -305,18 +407,22 @@ export function createAgentMemories(
         try {
           owned.signal.throwIfAborted();
           const signal = owned.signal;
-          const listing = memoryListing(
-            await retryRead((signal) => {
-              // Each attempt starts its own listing.
-              const merge = mergePage(cached);
-              return source(agent, signal, undefined, (page) => {
-                if (signal.aborted || !available()) return;
-                publish({ status: "loading", listing: merge(page) });
-              });
-            }, signal),
-          );
+          const listing =
+            prefix && readScope
+              ? await readScope(agent, prefix, signal, false)
+              : memoryListing(
+                  await retryRead((signal) => {
+                    // Each attempt starts its own listing.
+                    const merge = mergePage(cached);
+                    return source(agent, signal, undefined, (page) => {
+                      if (signal.aborted || !available()) return;
+                      publish({ status: "loading", listing: merge(page) });
+                    });
+                  }, signal),
+                );
           signal.throwIfAborted();
-          if (admitted === keeping && available()) kept.set(agent, { listing });
+          if (admitted === keeping && available())
+            kept.set(cacheKey, { listing });
           if (!owned.signal.aborted)
             publish(
               available()
@@ -331,8 +437,11 @@ export function createAgentMemories(
             error instanceof Error && error.name === "MemoryDenied";
           if (denied) {
             keeping++;
-            clearTimeout(kept.get(agent)?.release);
-            kept.delete(agent);
+            for (const [key, cached] of kept) {
+              if (key !== agent && !key.startsWith(`${agent}:`)) continue;
+              clearTimeout(cached.release);
+              kept.delete(key);
+            }
           }
           if (!owned.signal.aborted)
             publish(
@@ -352,10 +461,10 @@ export function createAgentMemories(
         clear();
         listeners.clear();
         views.delete(view);
-        const entry = kept.get(agent);
+        const entry = kept.get(cacheKey);
         if (entry && !entry.release)
           entry.release = setTimeout(() => {
-            if (kept.get(agent) === entry) kept.delete(agent);
+            if (kept.get(cacheKey) === entry) kept.delete(cacheKey);
           }, MEMORY_CACHE_MS);
       },
     };
@@ -364,11 +473,10 @@ export function createAgentMemories(
   }
   /** Runtime reads do not consume mounted-view capacity. They are serialized so
    * bursts across agents still impose one bounded owner-view read per session. */
-  function read(
+  function runRead<T>(
     agent: string,
     signal: AbortSignal,
-    slug?: string,
-    strong?: boolean,
+    run: (bounded: AbortSignal) => Promise<T>,
   ) {
     const admitted = generation;
     const task = queued.then(async () => {
@@ -376,9 +484,7 @@ export function createAgentMemories(
       if (
         admitted !== generation ||
         closed ||
-        !source ||
         !memoryAgent(agent, viewer) ||
-        (slug !== undefined && !memorySlug(slug)) ||
         !available()
       )
         throw new Error("Memory read unavailable");
@@ -390,21 +496,11 @@ export function createAgentMemories(
           controller.signal,
           AbortSignal.timeout(10000),
         ]);
-        const listing = memoryListing(
-          await source(agent, combined, slug, undefined, strong),
-        );
+        const result = await run(combined);
         combined.throwIfAborted();
         if (admitted !== generation || !available())
           throw new Error("Memory read unavailable");
-        // A source may answer a one-entry read with more.
-        return slug === undefined
-          ? listing
-          : Object.freeze({
-              ...listing,
-              entries: freezeArray(
-                listing.entries.filter((entry) => entry.slug === slug),
-              ),
-            });
+        return result;
       } finally {
         reads.delete(controller);
       }
@@ -415,8 +511,69 @@ export function createAgentMemories(
     );
     return task;
   }
+  function read(
+    agent: string,
+    signal: AbortSignal,
+    slug?: string,
+    strong?: boolean,
+  ) {
+    return runRead(agent, signal, async (bounded) => {
+      if (!source || (slug !== undefined && !memorySlug(slug)))
+        throw new Error("Memory read unavailable");
+      const listing = memoryListing(
+        await source(agent, bounded, slug, undefined, strong),
+      );
+      return slug === undefined
+        ? listing
+        : Object.freeze({
+            ...listing,
+            entries: freezeArray(
+              listing.entries.filter((entry) => entry.slug === slug),
+            ),
+          });
+    });
+  }
+  const readPage: MemoryPageReader | undefined = pageSource
+    ? (agent, prefix, cursor, signal, strong) =>
+        runRead(agent, signal, (bounded) => {
+          if (
+            !prefix.startsWith("mem/") ||
+            !prefix.endsWith("/") ||
+            !memorySlug(prefix.slice(0, -1))
+          )
+            throw new Error("Invalid scoped memory prefix");
+          return pageSource(agent, prefix, cursor, bounded, strong);
+        })
+    : undefined;
+  const readScope = readPage
+    ? async (
+        agent: string,
+        prefix: string,
+        signal: AbortSignal,
+        strong: boolean,
+      ) => {
+        const admitted = generation;
+        const listing = await collectScope((cursor, bounded) => {
+          if (admitted !== generation)
+            throw new Error("Memory read unavailable");
+          return readPage(agent, prefix, cursor, bounded, strong);
+        }, signal);
+        if (admitted !== generation || !available())
+          throw new Error("Memory read unavailable");
+        return listing;
+      }
+    : undefined;
   return {
-    capability: Object.freeze({ open, read }),
+    capability: Object.freeze({
+      open: (agent: string) => open(agent),
+      read,
+      ...(readScope
+        ? {
+            readScope,
+            openScoped: (agent: string, prefix: string) => open(agent, prefix),
+          }
+        : {}),
+    }),
     clear() {
       generation++;
       forget();

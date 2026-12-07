@@ -169,6 +169,7 @@ fn main() {
             "relay_archive",
             "seen_merge",
             "relay_agent_memories_read",
+            "relay_agent_memories_page",
             "relay_agent_library",
             "relay_upload_begin",
             "relay_upload_chunk",

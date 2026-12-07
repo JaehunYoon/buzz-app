@@ -88,7 +88,12 @@ import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
 import { type ClaudeNative, until } from "./native";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import {
+  appClient,
+  memoryScopeOption,
+  readFile,
+  relayKeyOf,
+} from "../../buzz-mcp/app-client";
 import {
   MemoryReads,
   READ_TIMEOUT_MS,
@@ -2389,6 +2394,7 @@ export class ClaudeRuntime {
                       handle.protection.processProtection,
                     )
                   : this.native.readFile(path, cwd),
+            ...memoryScopeOption(() => this.reads(agent)),
             memories: (slug, strong) =>
               this.memories(agent, slug, undefined, strong),
             remembered: () => this.forget(agent),

@@ -13,7 +13,7 @@ import {
   READ_TIMEOUT_MS,
 } from "../../features/agent-harness/core-memory";
 import { respond } from "../../buzz-mcp/rpc";
-import { appClient } from "../../buzz-mcp/app-client";
+import { appClient, memoryScopeOption } from "../../buzz-mcp/app-client";
 import {
   type AddedTool,
   addedKey,
@@ -938,6 +938,9 @@ export class AcpRuntime {
             signingAuthority:
               this.relay(agent)?.snapshot().session.workflowAuthority,
             read: (path) => this.readFile(path, workspace),
+            ...memoryScopeOption(() =>
+              ownerReads(this.relay(agent), pubkeyOf(agent)),
+            ),
             memories: (slug) => this.memories(agent, slug),
             remembered: () => this.forgetMemories(agent),
           }),

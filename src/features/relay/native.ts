@@ -78,6 +78,7 @@ import {
 import {
   memoryAgent,
   memoryListing,
+  scopedMemoryPage,
   type MemoryListing,
 } from "../agents/memory";
 import type { AgentLibrary } from "../agents/library";
@@ -861,6 +862,35 @@ export async function connectNativeTransport(
       });
       signal.throwIfAborted();
       return result;
+    },
+    async readAgentMemoryPage(agent, prefix, cursor, signal, strong) {
+      if (!memoryAgent(agent, transport.viewer))
+        throw new Error("Invalid memory target");
+      signal.throwIfAborted();
+      const id = crypto.randomUUID();
+      const cancel = () => {
+        void invoke("relay_http_cancel", { id }).catch(() => {});
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        const result = await invoke<unknown>("relay_agent_memories_page", {
+          community: origin,
+          agent,
+          request: { prefix, cursor: cursor ?? null, strong, id },
+        });
+        signal.throwIfAborted();
+        return scopedMemoryPage(result, prefix);
+      } catch (reason) {
+        signal.throwIfAborted();
+        if (reason === "MemoryDenied") {
+          const denied = new Error("Memory read failed");
+          denied.name = "MemoryDenied";
+          throw denied;
+        }
+        throw reason;
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
     },
     async readAgentMemories(
       agent: string,

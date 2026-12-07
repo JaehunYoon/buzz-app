@@ -13,6 +13,7 @@ import type { ReminderHost } from "./reminders";
 import {
   memoryResponseText,
   type MemoryReader,
+  type MemoryPageReader,
   type MemoryListing,
 } from "../agents/memory";
 import { publicationRefusal } from "../developer/traffic";
@@ -134,6 +135,7 @@ export interface ReadTransport {
   readonly artifactSummaries?: ArtifactSummaryReader;
   readonly projectGit?: RepoGit;
   readonly readAgentMemories?: MemoryReader;
+  readonly readAgentMemoryPage?: MemoryPageReader;
   /** Session-scoped owner proof, not an arbitrary signing capability. */
   readonly authorizeAgentLog?: (
     target: { id: string; pubkey: string; relayUrl: string },

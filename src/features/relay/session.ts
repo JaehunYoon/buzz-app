@@ -1233,6 +1233,7 @@ export function createRelaySession(
     transport?.viewer ?? "",
     () => !closed && !revoking && !cacheClearing && memoryConnected,
     notify,
+    transport?.readAgentMemoryPage,
   );
   const agentLibrary = createAgentLibrary(
     transport

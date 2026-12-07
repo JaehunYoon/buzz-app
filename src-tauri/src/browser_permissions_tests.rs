@@ -142,6 +142,7 @@ fn native_command_permissions_isolate_webviews() {
         "relay_agent_observer",
         "relay_archive",
         "relay_agent_memories_read",
+        "relay_agent_memories_page",
         "relay_agent_library",
         "install_ffmpeg",
         "relay_upload_begin",

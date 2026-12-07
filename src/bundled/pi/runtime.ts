@@ -22,7 +22,12 @@ import {
 // Buzz tools, signed by the agent's native-held key. The runtime reports a
 // turn that fails; what Pi writes without `send` stays in local activity.
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import {
+  appClient,
+  memoryScopeOption,
+  readFile,
+  relayKeyOf,
+} from "../../buzz-mcp/app-client";
 import { contextSize } from "../../features/agent-harness/context-meter";
 import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import { content, errorText } from "../../buzz-mcp/rpc";
@@ -1355,6 +1360,7 @@ export class PiRuntime {
               )
             : this.readFile(path, { cwd });
         },
+        ...memoryScopeOption(() => this.reads(call.agent)),
         memories: (slug, strong) => this.memories(call.agent, slug, strong),
         remembered: () => this.forgetMemory(call.agent),
         ...(signal ? { signal } : {}),

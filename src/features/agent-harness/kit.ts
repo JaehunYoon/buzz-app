@@ -5,7 +5,7 @@ import { readSubthread } from "../relay/subthread";
 // handler, and its replies. The harness owns its process, its sessions and
 // what it saves; the kit grants nothing a plugin's `agents` and `host` do not
 // already give it.
-import { appClient } from "../../buzz-mcp/app-client";
+import { appClient, memoryScopeOption } from "../../buzz-mcp/app-client";
 import type { Context } from "../../buzz-mcp/client";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { respond } from "../../buzz-mcp/rpc";
@@ -516,6 +516,7 @@ export function harnessKit(sources: Sources): HarnessKit {
               options.read
                 ? options.read(path)
                 : Promise.reject(new Error(`This agent cannot read ${path}`)),
+            ...memoryScopeOption(reads),
             memories: (slug, strong) => {
               const found = reads();
               if (!found)

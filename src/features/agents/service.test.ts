@@ -16735,6 +16735,43 @@ it("adds plugins' tools to every session, each name once", async () => {
   ]);
 });
 
+it("binds a plugin tool's scoped memory read to its registered namespace", async () => {
+  const { service, ctx } = await setup();
+  const plugin = ctx.extend({
+    pluginOwner: Object.freeze({ id: "example.tables", revision: "bundled" }),
+  });
+  const signal = new AbortController().signal;
+  const readMemoryScope = vi.fn(async () => ({ entries: [], partial: false }));
+  plugin.agents.addTool({
+    name: "memory_scope_test",
+    description: "Fixture scoped read.",
+    inputSchema: { type: "object" },
+    call: async (client, _, args) => {
+      const read = client.readMemoryScope;
+      expect(read).toBeDefined();
+      const listing = await read?.(String(args.prefix), signal, true);
+      return JSON.stringify(listing);
+    },
+  });
+  const tool = service
+    .tools()
+    .find((entry) => entry.name === "memory_scope_test");
+  if (!tool) throw new Error("Scoped memory tool is unavailable");
+  const client = { readMemoryScope } as unknown as BuzzClient;
+  await expect(
+    tool.call(client, {}, { prefix: "mem/example_tables_other/" }),
+  ).rejects.toThrow("outside this plugin");
+  expect(readMemoryScope).not.toHaveBeenCalled();
+  expect(
+    await tool.call(client, {}, { prefix: "mem/example_tables/tasks/" }),
+  ).toBe(JSON.stringify({ entries: [], partial: false }));
+  expect(readMemoryScope).toHaveBeenCalledExactlyOnceWith(
+    "mem/example_tables/tasks/",
+    signal,
+    true,
+  );
+});
+
 it("reserves a tool name while its plugin is still starting", async () => {
   const ctx = new Context();
   ctx.provide("pluginStatus", {

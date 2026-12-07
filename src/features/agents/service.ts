@@ -31,7 +31,11 @@ import {
 import type { JsonValue } from "../navigation/targets";
 import { removeSessionPrompts } from "./session-prompts";
 import { removeStandaloneSessions } from "./standalone-sessions";
-import { appClient, readFile } from "../../buzz-mcp/app-client";
+import {
+  appClient,
+  memoryScopeOption,
+  readFile,
+} from "../../buzz-mcp/app-client";
 import { respond } from "../../buzz-mcp/rpc";
 import { respondExternal } from "../../buzz-mcp/external";
 import type { ExternalScope } from "./external-connection";
@@ -4821,7 +4825,38 @@ export class AgentsService extends Service implements Agents {
     // are not active yet, and the second to take a name must fail.
     if (this.toolNames.has(tool.name))
       throw new Error(`Another plugin adds agent tool ${tool.name}`);
-    this.addedTools.register(this.ctx, { ...tool, id: tool.name });
+    const pluginId = this.ctx.pluginOwner?.id;
+    const namespace = pluginId
+      ? `mem/${pluginId.replaceAll(".", "_")}/`
+      : undefined;
+    this.addedTools.register(this.ctx, {
+      ...tool,
+      id: tool.name,
+      call(client, context, args, proof) {
+        if (!client.readMemoryScope)
+          return tool.call(client, context, args, proof);
+        const { readMemoryScope, ...rest } = client;
+        return tool.call(
+          {
+            ...rest,
+            ...(namespace
+              ? {
+                  readMemoryScope(prefix, signal, strong) {
+                    if (!prefix.startsWith(namespace))
+                      throw new Error(
+                        "Memory prefix is outside this plugin's namespace",
+                      );
+                    return readMemoryScope(prefix, signal, strong);
+                  },
+                }
+              : {}),
+          },
+          context,
+          args,
+          proof,
+        );
+      },
+    });
     this.ctx.effect(() => {
       this.toolNames.add(tool.name);
       return () => this.toolNames.delete(tool.name);
@@ -5019,6 +5054,7 @@ export class AgentsService extends Service implements Agents {
             },
             memories: (slug, strong) =>
               reads().memoryListing(signal, slug, strong),
+            ...memoryScopeOption(reads),
           });
           return (message) =>
             respond(
@@ -5592,6 +5628,7 @@ export class AgentsService extends Service implements Agents {
             },
             memories: (slug, strong) =>
               source.memoryListing(signal, slug, strong),
+            ...memoryScopeOption(() => source),
           });
           return (message) => {
             check();

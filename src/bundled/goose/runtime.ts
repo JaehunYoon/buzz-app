@@ -32,7 +32,12 @@ import {
 } from "../../features/agent-harness/core-memory";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { respond } from "../../buzz-mcp/rpc";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import {
+  appClient,
+  memoryScopeOption,
+  readFile,
+  relayKeyOf,
+} from "../../buzz-mcp/app-client";
 import {
   type AddedTool,
   addedKey,
@@ -2057,6 +2062,7 @@ export class GooseRuntime {
                 )
               : this.desktop.readFile(path, { cwd });
           },
+          ...memoryScopeOption(() => this.reads(agent)),
           memories: (slug, strong) => this.memories(agent, slug, strong),
           remembered: () => this.forget(agent),
         });

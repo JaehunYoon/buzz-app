@@ -3,6 +3,7 @@
 // memory is read back through the owner's own session, to whom it is
 // encrypted.
 import type { BuzzClient, Memories } from "./client";
+import type { AgentReads } from "../features/agents/reads";
 import { nativeToolClient } from "../features/agents/tool-operation";
 import { prepareAttachment } from "../features/messages/prepare-attachment";
 import { imageType } from "../features/relay/attachment-limits";
@@ -31,6 +32,28 @@ export function relayKeyOf(
   return source && (source.workflowAuthority() ?? null);
 }
 
+export function memoryScopeOption(reads: () => AgentReads | undefined) {
+  const source = reads();
+  const read = source?.readMemoryScope;
+  if (!source || !read) return {};
+  const check = () => {
+    const current = reads();
+    if (
+      current?.connection !== source.connection ||
+      current.scope !== source.scope
+    )
+      throw new Error("The agent's community connection changed");
+  };
+  return {
+    readMemoryScope: async (...args: Parameters<typeof read>) => {
+      check();
+      const listing = await read(...args);
+      check();
+      return listing;
+    },
+  };
+}
+
 export function appClient(
   agent: AgentHandle,
   options: Readonly<{
@@ -43,6 +66,7 @@ export function appClient(
     /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
     searchFrom?: boolean | undefined;
     memories(slug?: string, strong?: boolean): Promise<Memories>;
+    readMemoryScope?: NonNullable<BuzzClient["readMemoryScope"]>;
     /** Forget a read that may have started before a successful memory write. */
     remembered?(): void;
     /** Reject operations after the owning turn or community has ended. */
@@ -89,6 +113,7 @@ export function appClient(
   const plugins = agent.plugins;
   const { settings, workspaces } = agent;
   const signal = options.callSignal ?? options.signal;
+  const { readMemoryScope } = options;
   const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
@@ -344,6 +369,20 @@ export function appClient(
       check();
       return result;
     },
+    ...(readMemoryScope
+      ? {
+          readMemoryScope: async (prefix, readSignal, strong) => {
+            check();
+            const result = await readMemoryScope(
+              prefix,
+              signal ? AbortSignal.any([signal, readSignal]) : readSignal,
+              strong,
+            );
+            check();
+            return result;
+          },
+        }
+      : {}),
     remember: async (slug, body, after) => {
       check();
       await agent.remember(slug, body, after);

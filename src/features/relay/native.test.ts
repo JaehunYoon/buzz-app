@@ -1487,6 +1487,47 @@ it("sorts host memory projections with the same locale collation as the broker",
   ).toEqual(["mem/b", "mem/b_c", "mem/b-c", "mem/b/c", "mem/bc"]);
 });
 
+it("passes the same-second memory cursor to native and rejects out-of-scope plaintext", async () => {
+  const transport = await connectNativeTransport(community);
+  const { readAgentMemoryPage } = transport;
+  assert.exists(readAgentMemoryPage);
+  const agent = keypair().pubkey;
+  const prefix = "mem/fixture/";
+  const cursor = [42, "a".repeat(64)] as const;
+  const signal = new AbortController().signal;
+  const invokeNative = vi.mocked(invoke);
+  invokeNative.mockResolvedValueOnce({
+    status: "more",
+    cursor,
+    listing: { entries: [], partial: false },
+  });
+  expect(
+    await readAgentMemoryPage(agent, prefix, undefined, signal, true),
+  ).toMatchObject({ status: "more", cursor, listing: { entries: [] } });
+  invokeNative.mockResolvedValueOnce({
+    status: "exhausted",
+    listing: {
+      entries: [
+        {
+          slug: "mem/fixture-other/private",
+          body: "synthetic",
+          createdAt: 41,
+          eventId: "b".repeat(64),
+        },
+      ],
+      partial: false,
+    },
+  });
+  await expect(
+    readAgentMemoryPage(agent, prefix, cursor, signal, true),
+  ).rejects.toThrow("Invalid scoped memory page");
+  expect(invokeNative).toHaveBeenLastCalledWith("relay_agent_memories_page", {
+    community,
+    agent,
+    request: { prefix, cursor, strong: true, id: expect.any(String) },
+  });
+});
+
 it("streams memory pages as they land and cancels native paging on abort", async () => {
   const transport = await connectNativeTransport(community);
   const agent = keypair();

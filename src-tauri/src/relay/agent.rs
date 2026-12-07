@@ -438,6 +438,161 @@ pub(crate) async fn relay_agent_memories_read<R: tauri::Runtime>(
     result
 }
 
+const SCOPED_MEMORY_PAGE: usize = 64;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MemoryPageRequest {
+    prefix: String,
+    cursor: Option<(u64, String)>,
+    strong: bool,
+    id: String,
+}
+
+#[tauri::command]
+pub(crate) async fn relay_agent_memories_page(
+    host: tauri::State<'_, IdentityHost>,
+    fi: tauri::State<'_, FederatedIdentity>,
+    community: String,
+    agent: String,
+    request: MemoryPageRequest,
+) -> Result<Value> {
+    let id = super::upload_id(Some(&request.id))
+        .map_err(|_| "Invalid memory read")?
+        .to_owned();
+    let Some(cancelled) = super::read_cancels()
+        .start(&id)
+        .map_err(|_| "Relay reads are busy")?
+    else {
+        return Err("Memory read cancelled".into());
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancelled => Err("Memory read cancelled".into()),
+        result = scoped_memory_page(&host, &fi, &community, &agent, request) => result,
+    };
+    super::read_cancels().finish(&id);
+    result
+}
+
+async fn scoped_memory_page(
+    host: &IdentityHost,
+    fi: &FederatedIdentity,
+    community: &str,
+    agent: &str,
+    request: MemoryPageRequest,
+) -> Result<Value> {
+    let prefix = &request.prefix;
+    if !key(agent)
+        || !prefix.starts_with("mem/")
+        || !prefix.strip_suffix('/').is_some_and(slug)
+        || request.cursor.as_ref().is_some_and(|(_, id)| !key(id))
+    {
+        return Err("Invalid scoped memory read".into());
+    }
+    let url = origin(community)?
+        .join("/query")
+        .map_err(|_| "Invalid community")?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(9);
+    let Ok(viewer) =
+        tokio::time::timeout_at(deadline, host.with_key(|_, viewer| Ok(viewer.to_owned()))).await
+    else {
+        return Ok(json!({"status":"incomplete"}));
+    };
+    let viewer = viewer?;
+    if viewer == agent {
+        return Err("Invalid memory target".into());
+    }
+    let mut filter =
+        json!({"kinds":[30174], "authors":[agent], "#p":[viewer], "limit":SCOPED_MEMORY_PAGE});
+    if request.strong {
+        filter["consistency"] = json!("strong");
+    }
+    if let Some((until, before_id)) = &request.cursor {
+        filter["until"] = json!(until);
+        filter["before_id"] = json!(before_id);
+    }
+    let Ok(page) = tokio::time::timeout_at(deadline, memory_page(host, fi, url, filter)).await
+    else {
+        return Ok(json!({"status":"incomplete"}));
+    };
+    let MemoryPage::Records(records, _) = page? else {
+        return Ok(json!({"status":"incomplete"}));
+    };
+    let ended = ReadEnd::default();
+    let stop = ended.flag();
+    let agent = agent.to_owned();
+    match tokio::time::timeout_at(
+        deadline,
+        host.with_key(move |secret, current| {
+            decode_scoped_page(secret, current, &viewer, &agent, &records, request, || {
+                stop.load(std::sync::atomic::Ordering::Relaxed)
+                    || std::time::Instant::now() >= deadline.into_std()
+            })
+        }),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Ok(json!({"status":"incomplete"})),
+    }
+}
+
+fn decode_scoped_page(
+    secret: &[u8; 32],
+    viewer: &str,
+    captured_viewer: &str,
+    agent: &str,
+    records: &[Option<Value>],
+    request: MemoryPageRequest,
+    expired: impl Fn() -> bool,
+) -> Result<Value> {
+    let mut cursor = request.cursor;
+    if records.len() > SCOPED_MEMORY_PAGE {
+        return Ok(json!({"status":"incomplete"}));
+    }
+    for record in records {
+        let next = record.as_ref().and_then(|event| {
+            Some((
+                event.get("created_at")?.as_u64()?,
+                event.get("id")?.as_str()?.to_owned(),
+            ))
+        });
+        let Some(next) = next.filter(|(time, id)| {
+            key(id)
+                && cursor.as_ref().is_none_or(|(previous_time, previous_id)| {
+                    time < previous_time || (time == previous_time && id > previous_id)
+                })
+        }) else {
+            return Ok(json!({"status":"incomplete"}));
+        };
+        cursor = Some(next);
+    }
+    let decoder = std::sync::Mutex::new(MemoryDecoder {
+        prefix: Some(request.prefix),
+        ..MemoryDecoder::default()
+    });
+    decode_memory_events(
+        &decoder,
+        secret,
+        viewer,
+        captured_viewer,
+        agent,
+        records,
+        &expired,
+    )?;
+    let decoder = decoder.into_inner().unwrap_or_else(|e| e.into_inner());
+    if decoder.partial || expired() {
+        return Ok(json!({"status":"incomplete"}));
+    }
+    let listing = decoder.listing();
+    if records.len() < SCOPED_MEMORY_PAGE {
+        Ok(json!({"status":"exhausted", "listing":listing}))
+    } else {
+        Ok(json!({"status":"more", "cursor":cursor, "listing":listing}))
+    }
+}
+
 /// Reads the listing; with `on_page`, each decoded page's new or changed
 /// heads go there as they land. No overall deadline cuts a streamed read
 /// short: at worst its 64 requests each wait out a page, about ten minutes,
@@ -769,6 +924,7 @@ fn memory_wire_records(body: &str) -> Result<Vec<Option<Value>>> {
 /// they arrive, so whatever stops the read keeps what was already decoded.
 #[derive(Default)]
 struct MemoryDecoder {
+    prefix: Option<String>,
     heads: BTreeMap<String, (u64, String, Value)>,
     decoded_bytes: usize,
     partial: bool,
@@ -855,6 +1011,7 @@ fn decode_memory_events(
     let conversation =
         ConversationKey::derive(&secret_key, &public_key).map_err(|_| "Invalid memory target")?;
     let lock = || decoder.lock().unwrap_or_else(|e| e.into_inner());
+    let prefix = lock().prefix.clone();
     for raw in events {
         if lock().full {
             break;
@@ -863,7 +1020,7 @@ fn decode_memory_events(
             lock().partial = true;
             break;
         }
-        let candidate = (|| -> Result<(String, u64, String, Value)> {
+        let candidate = (|| -> Result<Option<(String, u64, String, Value)>> {
             let event = AgentEvent::deserialize(raw.as_ref().ok_or("Invalid memory envelope")?)
                 .map_err(|_| "Invalid memory envelope")?;
             verified(&event)?;
@@ -924,12 +1081,18 @@ fn decode_memory_events(
                 value.get("value").filter(|v| v.is_string() || v.is_null())
             }
             .ok_or("Invalid memory body")?;
-            Ok((
+            if prefix
+                .as_ref()
+                .is_some_and(|prefix| !name.starts_with(prefix))
+            {
+                return Ok(None);
+            }
+            Ok(Some((
                 name.to_owned(),
                 event.created_at,
                 event.id.clone(),
                 json!({"slug": name, "body": body, "eventId": event.id, "createdAt": event.created_at}),
-            ))
+            )))
         })();
         if expired() {
             lock().partial = true;
@@ -942,9 +1105,10 @@ fn decode_memory_events(
             partial,
             full,
             changed,
+            ..
         } = &mut *decoder;
         match candidate {
-            Ok((name, timestamp, id, entry)) => {
+            Ok(Some((name, timestamp, id, entry))) => {
                 let previous = heads.get(&name);
                 if previous.is_none_or(|(time, previous_id, _)| {
                     timestamp > *time || (timestamp == *time && id < *previous_id)
@@ -966,6 +1130,7 @@ fn decode_memory_events(
                     heads.insert(name, (timestamp, id, entry));
                 }
             }
+            Ok(None) => {}
             Err(_) => *partial = true,
         }
     }
@@ -1614,6 +1779,20 @@ mod tests {
     /// `count` signed memory events with `body`-byte values, the last one
     /// `core`, newest first at two to a second, and the keys to read them.
     fn memory_events(count: u64, body: usize) -> ([u8; 32], String, String, Vec<Value>) {
+        memory_events_named(count, body, |index| {
+            if index == count - 1 {
+                "core".to_owned()
+            } else {
+                format!("mem/note-{index}")
+            }
+        })
+    }
+
+    fn memory_events_named(
+        count: u64,
+        body: usize,
+        name: impl Fn(u64) -> String,
+    ) -> ([u8; 32], String, String, Vec<Value>) {
         let (viewer_secret, viewer) = fixture();
         let agent_secret = [2; 32];
         let agent = signed_event(&agent_secret, 1, vec![], String::new()).pubkey;
@@ -1624,11 +1803,7 @@ mod tests {
         .unwrap();
         let events = (0..count)
             .map(|index| {
-                let name = if index == count - 1 {
-                    "core".to_owned()
-                } else {
-                    format!("mem/note-{index}")
-                };
+                let name = name(index);
                 let field = if name == "core" { "profile" } else { "value" };
                 let content = json!({"slug": name, field: "x".repeat(body)}).to_string();
                 let mut event = signed_event(
@@ -1653,6 +1828,148 @@ mod tests {
             })
             .collect();
         (viewer_secret, viewer, agent, events)
+    }
+
+    #[test]
+    fn scoped_memory_discovers_older_entries_after_large_unrelated_pages() {
+        let prefix = "mem/tables/tasks/";
+        let (secret, viewer, agent, mut events) = memory_events_named(146, 60 * 1024, |index| {
+            if index < 143 {
+                format!("mem/other/entry-{index}")
+            } else {
+                format!("{prefix}revision-{index}")
+            }
+        });
+        events.sort_by(|a, b| {
+            b["created_at"]
+                .as_u64()
+                .cmp(&a["created_at"].as_u64())
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+        assert_eq!(events[63]["created_at"], events[64]["created_at"]);
+        let records = events.into_iter().map(Some).collect::<Vec<_>>();
+        assert_eq!(
+            decode_memories_with_key(&secret, &viewer, &viewer, &agent, &records, || false)
+                .unwrap()["partial"],
+            true
+        );
+
+        let request = |cursor| MemoryPageRequest {
+            prefix: prefix.into(),
+            cursor,
+            strong: true,
+            id: String::new(),
+        };
+        let read = |records: &[Option<Value>], cursor| {
+            decode_scoped_page(
+                &secret,
+                &viewer,
+                &viewer,
+                &agent,
+                records,
+                request(cursor),
+                || false,
+            )
+            .unwrap()
+        };
+        let first = read(&records[..64], None);
+        assert_eq!(first["status"], "more");
+        assert_eq!(first["listing"]["entries"], json!([]));
+        let first_cursor = serde_json::from_value(first["cursor"].clone()).unwrap();
+        let first_record = read(&records[..64], Some(first_cursor));
+        assert_eq!(first_record["status"], "incomplete");
+        let first_cursor = serde_json::from_value(first["cursor"].clone()).unwrap();
+        let second = read(&records[64..128], Some(first_cursor));
+        assert_eq!(second["status"], "more");
+        assert_eq!(second["listing"]["entries"], json!([]));
+        let second_cursor = serde_json::from_value(second["cursor"].clone()).unwrap();
+        let last = read(&records[128..], Some(second_cursor));
+        assert_eq!(last["status"], "exhausted");
+        let entries = last["listing"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries
+            .iter()
+            .all(|entry| entry["slug"].as_str().unwrap().starts_with(prefix)));
+    }
+
+    #[tokio::test]
+    async fn scoped_memory_rejects_a_short_response_from_a_relay_that_ignores_the_cursor() {
+        use crate::federated_identity::testing::{community, reply};
+        let relay = community(false).await;
+        let (_, _, agent, mut events) = memory_events_named(SCOPED_MEMORY_PAGE as u64, 20, |i| {
+            format!("mem/other/row-{i}")
+        });
+        events.sort_by(|a, b| {
+            b["created_at"]
+                .as_u64()
+                .cmp(&a["created_at"].as_u64())
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+        let server = relay.serve(vec![
+            reply("200 OK", &json!(events).to_string()),
+            reply("200 OK", &json!([events[0]]).to_string()),
+        ]);
+        let request = |cursor| MemoryPageRequest {
+            prefix: "mem/tables/".into(),
+            cursor,
+            strong: true,
+            id: String::new(),
+        };
+        let first = scoped_memory_page(
+            &relay.host,
+            &relay.fi,
+            relay.origin.as_str(),
+            &agent,
+            request(None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first["status"], "more");
+        assert_eq!(first["listing"]["entries"], json!([]));
+        let cursor = serde_json::from_value(first["cursor"].clone()).unwrap();
+        let last = scoped_memory_page(
+            &relay.host,
+            &relay.fi,
+            relay.origin.as_str(),
+            &agent,
+            request(Some(cursor)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(last["status"], "incomplete");
+        assert_eq!(server.heads().await.len(), 2);
+    }
+
+    #[test]
+    fn scoped_memory_cannot_exhaust_with_an_unverifiable_record_or_timeout() {
+        let (secret, viewer, agent, mut records) =
+            memory_events_named(1, 20, |_| "mem/unrelated/entry".into());
+        let request = || MemoryPageRequest {
+            prefix: "mem/tables/".into(),
+            cursor: None,
+            strong: false,
+            id: String::new(),
+        };
+        let decode = |event, expired| {
+            decode_scoped_page(
+                &secret,
+                &viewer,
+                &viewer,
+                &agent,
+                &[Some(event)],
+                request(),
+                || expired,
+            )
+            .unwrap()
+        };
+        let mut invalid = records.pop().unwrap();
+        assert_eq!(decode(invalid.clone(), false)["status"], "exhausted");
+        assert_eq!(decode(invalid.clone(), true)["status"], "incomplete");
+        invalid["content"] = json!("bad-envelope");
+        let mut signed: AgentEvent = AgentEvent::deserialize(invalid.clone()).unwrap();
+        resign(&mut signed, &[2; 32]);
+        assert_eq!(decode(invalid, false)["status"], "incomplete");
+        assert_eq!(decode(json!(signed), false)["status"], "incomplete");
     }
 
     #[test]

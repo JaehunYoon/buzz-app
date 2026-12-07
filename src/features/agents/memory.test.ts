@@ -1,6 +1,6 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import {
   createAgentMemories,
   forgetMemoryListingsOnSelection,
@@ -349,4 +349,98 @@ it("drops the kept listing on denial, and a read still in flight can't keep it a
   void reopened.refresh();
   expect(reopened.snapshot()).toEqual({ status: "loading" });
   reopened.dispose();
+});
+
+it("reads older scoped records across empty pages and requires explicit exhaustion", async () => {
+  const prefix = "mem/fixture/";
+  const cursor = [8, "a".repeat(64)] as const;
+  const second = [8, "b".repeat(64)] as const;
+  const oldest: MemoryListing = {
+    entries: [
+      {
+        slug: `${prefix}old`,
+        body: "old",
+        eventId: "c".repeat(64),
+        createdAt: 7,
+      },
+    ],
+    partial: false,
+  };
+  const empty = { entries: [], partial: false };
+  const page = vi
+    .fn<import("./memory").MemoryPageReader>()
+    .mockResolvedValueOnce({ status: "more", cursor, listing: empty })
+    .mockResolvedValueOnce({ status: "more", cursor: second, listing: empty })
+    .mockResolvedValueOnce({ status: "exhausted", listing: oldest })
+    .mockResolvedValueOnce({ status: "more", cursor, listing: empty })
+    .mockResolvedValueOnce({ status: "more", cursor, listing: empty })
+    .mockResolvedValueOnce({ status: "incomplete" });
+  const owner = createAgentMemories(
+    async () => empty,
+    viewer,
+    () => true,
+    undefined,
+    page,
+  );
+  const signal = new AbortController().signal;
+  const { readScope } = owner.capability;
+  assert.exists(readScope);
+  try {
+    expect(await readScope(agent, prefix, signal, true)).toEqual(oldest);
+    expect(
+      page.mock.calls
+        .slice(0, 3)
+        .map(([, p, cursor, , strong]) => [p, cursor, strong]),
+    ).toEqual([
+      [prefix, undefined, true],
+      [prefix, cursor, true],
+      [prefix, second, true],
+    ]);
+    expect(await readScope(agent, prefix, signal, true)).toEqual({
+      entries: [],
+      partial: true,
+    });
+    expect(page).toHaveBeenCalledTimes(5);
+    expect(await readScope(agent, prefix, signal, true)).toEqual({
+      entries: [],
+      partial: true,
+    });
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("scoped owner views clear their reads on revocation without leaking the unscoped cache", async () => {
+  const prefix = "mem/fixture/";
+  const empty = { entries: [], partial: false };
+  let answer!: (page: import("./memory").ScopedMemoryPage) => void;
+  const page = vi.fn<import("./memory").MemoryPageReader>(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const owner = createAgentMemories(
+    async () => listing("other"),
+    viewer,
+    () => true,
+    undefined,
+    page,
+  );
+  const other = owner.capability.open(agent);
+  await other.refresh();
+  other.dispose();
+  const { openScoped } = owner.capability;
+  assert.exists(openScoped);
+  const view = openScoped(agent, prefix);
+  const pending = view.refresh();
+  expect(view.snapshot().listing).toBeUndefined();
+  await vi.waitFor(() => expect(page).toHaveBeenCalledOnce());
+  owner.clear();
+  expect(page.mock.calls[0]?.[3].aborted).toBe(true);
+  answer({ status: "exhausted", listing: empty });
+  await pending;
+  expect(view.snapshot()).toEqual({ status: "idle" });
+  view.dispose();
+  owner.dispose();
 });

@@ -4,6 +4,7 @@
 // connection and agent-authenticated reads for conversations the owner cannot
 // read; a standalone host reads as the agent. Both give a type the same
 // answers, so the type runs the same code in either.
+import type { ReadMemoryScope } from "./memory";
 import type { Memories } from "../../buzz-mcp/client";
 import { isStableArray } from "../../shared/freeze-array";
 import type { Profile } from "../relay/contracts";
@@ -76,6 +77,7 @@ export type AgentReads = Readonly<{
     slug?: string,
     strong?: boolean,
   ): Promise<MemoryListing>;
+  readMemoryScope?: ReadMemoryScope;
   /** The channel's current Canvas text when `owner`, or an agent they
    * attest, wrote it; undefined when it has none, someone else wrote it, or
    * the reader cannot read Canvas. */
@@ -124,6 +126,7 @@ export function ownerReads(
   const snapshot = relay?.snapshot();
   if (snapshot?.status !== "ready") return undefined;
   const { session } = snapshot;
+  const readScope = session.agentMemories?.readScope;
   return Object.freeze({
     connection: session,
     scope: snapshot.scope ?? "",
@@ -182,6 +185,12 @@ export function ownerReads(
       ),
     memoryListing: (signal: AbortSignal, slug?: string, strong?: boolean) =>
       session.agentMemories.read(pubkey, signal, slug, strong),
+    ...(readScope
+      ? {
+          readMemoryScope: (...args: Parameters<ReadMemoryScope>) =>
+            readScope(pubkey, ...args),
+        }
+      : {}),
   });
 }
 
