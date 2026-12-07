@@ -152,10 +152,10 @@ mod platform {
         let Ok(mut holder) = HOLDER.lock() else {
             return;
         };
-        let Some(held) = holder.as_mut().filter(|held| held.token == token) else {
-            return;
-        };
-        if held.microphone != microphone {
+        if let Some(held) = holder
+            .as_mut()
+            .filter(|held| held.token == token && held.microphone != microphone)
+        {
             held.microphone = microphone;
             drop(holder);
             recapture(token);
@@ -167,11 +167,8 @@ mod platform {
         let Ok(mut holder) = HOLDER.lock() else {
             return;
         };
-        if holder
-            .as_ref()
-            .is_some_and(|held| token.is_none_or(|token| held.token == token))
-        {
-            release(holder.take().expect("checked"), &app);
+        if let Some(held) = holder.take_if(|held| token.is_none_or(|token| held.token == token)) {
+            release(held, &app);
         }
     }
 
@@ -273,10 +270,8 @@ mod platform {
         let attempt = exception::catch(|| unsafe {
             let engine = AVAudioEngine::new();
             let input = engine.inputNode();
+            // With no input device this format is invalid and the tap throws.
             let format = input.outputFormatForBus(0);
-            if format.sampleRate() <= 0.0 || format.channelCount() == 0 {
-                return Err("no input device".to_string());
-            }
             let tap = RcBlock::new(|_: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {});
             input.installTapOnBus_bufferSize_format_block(
                 0,
