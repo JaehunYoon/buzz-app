@@ -176,6 +176,7 @@ function HuddleWindowContent({ view, act, error }: WindowProps) {
               quiet
               state={view.audioSettings}
               routing={view.routing}
+              transcriptionEnabled={view.transcriptionEnabled}
               setRouting={(option, enabled) =>
                 act(option, enabled ? "on" : "off")
               }

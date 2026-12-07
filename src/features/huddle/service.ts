@@ -48,6 +48,7 @@ type TranscriptDestination = NonNullable<ChannelSummary["huddleTranscript"]>;
 export type HuddleJoinTranscription = Readonly<{
   mode: Exclude<HuddleTranscription, "off">;
   destination: TranscriptDestination;
+  defaultOn?: boolean;
 }>;
 
 function joinTranscription(
@@ -59,13 +60,16 @@ function joinTranscription(
     !channel?.huddle ||
     channel.cached ||
     channel.parentChannelId !== parent ||
-    !channel.huddleTranscript ||
-    channel.huddleTranscription === "off"
+    !channel.huddleTranscript
   )
     return;
   return channel.huddleTranscription === "room"
-    ? { mode: "room", destination: { channelId: room } }
-    : { mode: "origin", destination: channel.huddleTranscript };
+    ? { mode: "room", destination: { channelId: room }, defaultOn: true }
+    : {
+        mode: "origin",
+        destination: channel.huddleTranscript,
+        defaultOn: channel.huddleTranscription !== "off",
+      };
 }
 type Attempt = {
   id: string;

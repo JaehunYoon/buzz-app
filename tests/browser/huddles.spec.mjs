@@ -926,7 +926,7 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
   // A DM call opens the room picker, leaving DM membership unchanged.
   await page.getByRole("button", { name: "Switch conversation" }).click();
   await page.getByRole("button", { name: "Start or join a huddle" }).click();
-  await page.getByRole("switch", { name: "Transcription" }).click();
+  await page.getByRole("switch", { name: "Transcription by default" }).click();
   await page.getByRole("button", { name: "Start huddle" }).click();
   await page.getByRole("button", { name: "Close Huddle window" }).click();
   await active.getByRole("button", { name: "Huddle options" }).click();
@@ -1797,7 +1797,7 @@ test("accepting preserves both request avatars until connected, then moves them 
 test("transcription stays in sync between the call and main window controls", async ({
   page,
 }) => {
-  await page.goto(`${origin}/tests/fixtures/huddles.html?transcription`);
+  await page.goto(`${origin}/tests/fixtures/huddles.html?transcription=off`);
   await page
     .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
     .click();
@@ -1816,20 +1816,53 @@ test("transcription stays in sync between the call and main window controls", as
     exact: true,
   });
   await expect(callToggle).toBeEnabled();
-  await capsule.getByRole("button", { name: "Audio settings" }).click();
-  const quickToggle = page
-    .getByRole("dialog", { name: "Audio settings", exact: true })
-    .getByRole("switch", { name: "Transcription", exact: true });
-  const initial = (await callToggle.getAttribute("aria-checked")) ?? "false";
-  const changed = initial === "true" ? "false" : "true";
-  await expect(quickToggle).toHaveAttribute("aria-checked", initial);
+  const settings = page.getByRole("dialog", {
+    name: "Audio settings",
+    exact: true,
+  });
+  const quickToggle = settings.getByRole("switch", {
+    name: "Transcription",
+    exact: true,
+  });
+  const partialToggle = settings.getByRole("switch", {
+    name: "Show partial transcripts",
+  });
+  const capsuleSettings = capsule.getByRole("button", {
+    name: "Audio settings",
+  });
+  const callSettings = companion.getByRole("button", {
+    name: "Audio settings",
+  });
+
+  await capsuleSettings.click();
+  await expect(quickToggle).not.toBeChecked();
+  await expect(partialToggle).toBeHidden();
   await quickToggle.click();
-  await expect(callToggle).toHaveAttribute("aria-checked", changed);
+  await expect(callToggle).toBeChecked();
+  await expect(partialToggle).toBeVisible();
+  await expect(partialToggle).toBeChecked();
+  await partialToggle.click();
   await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+
+  await callSettings.click();
+  await expect(partialToggle).toBeVisible();
+  await expect(partialToggle).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
   await callToggle.click();
-  await expect(callToggle).toHaveAttribute("aria-checked", initial);
-  await capsule.getByRole("button", { name: "Audio settings" }).click();
-  await expect(quickToggle).toHaveAttribute("aria-checked", initial);
+  await expect(callToggle).not.toBeChecked();
+  await callSettings.click();
+  await expect(partialToggle).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+
+  await capsuleSettings.click();
+  await expect(quickToggle).not.toBeChecked();
+  await expect(partialToggle).toBeHidden();
+  await quickToggle.click();
+  await expect(partialToggle).toBeVisible();
+  await expect(partialToggle).not.toBeChecked();
 });
 
 // Browser proof: the shared popover/Select portals work in each surface and

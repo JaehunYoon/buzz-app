@@ -277,9 +277,11 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     expect(start).toHaveBeenCalledWith({ ...context, transcription: "origin" });
     await userEvent.click(headphones);
     await userEvent.click(
-      screen.getByRole("switch", { name: "Transcription" }),
+      screen.getByRole("switch", { name: "Transcription by default" }),
     );
-    expect(screen.getByText(/Chat goes to a thread in #Chat\./)).toBeVisible();
+    expect(
+      screen.getByText(/Chat and any transcripts go to a thread in #Chat\./),
+    ).toBeVisible();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenLastCalledWith({
@@ -397,7 +399,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     );
     expect(
       screen.getByText(
-        "Your microphone will turn on and Codex will join automatically and hear your audio. Chat and transcripts go to Codex.",
+        "Your microphone will turn on and Codex will join automatically and hear your audio. Chat and any transcripts go to Codex.",
       ),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
@@ -421,7 +423,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     );
     expect(
       screen.getByText(
-        "Your microphone will turn on. Codex will join automatically and hear your audio. Chat and transcripts go to Codex.",
+        "Your microphone will turn on. Codex will join automatically and hear your audio. Chat and any transcripts go to Codex.",
       ),
     ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));

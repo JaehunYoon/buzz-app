@@ -1507,6 +1507,7 @@ it("starts and stops only local transcription while the Huddle stays connected",
 it.each([
   "room",
   "off",
+  "off with consent",
   "unavailable",
   "no consent",
   "changed destination",
@@ -1530,9 +1531,10 @@ it.each([
           parentChannelId: destination.channelId,
           huddleTranscript: origin,
           ...((mode === "off" ||
+            mode === "off with consent" ||
             mode === "room" ||
             mode === "changed destination") && {
-            huddleTranscription: mode === "off" ? "off" : "room",
+            huddleTranscription: mode.startsWith("off") ? "off" : "room",
           }),
           members: [destination.viewer],
         },
@@ -1561,7 +1563,7 @@ it.each([
       );
       for (let i = 0; i < 10; i++) h.send(new Array<number>(960).fill(0.05));
       for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
-      if (mode === "room") {
+      if (mode === "room" || mode === "off with consent") {
         speechProvider.finish();
         await vi.waitFor(() =>
           expect(h.publish).toHaveBeenCalledExactlyOnceWith(
@@ -1569,7 +1571,7 @@ it.each([
               kind: 9,
               content: "spoken words",
               tags: expect.arrayContaining([
-                ["h", room],
+                ["h", mode === "room" ? room : origin.channelId],
                 ["buzz:message-source", "huddle-transcript"],
               ]),
             }),

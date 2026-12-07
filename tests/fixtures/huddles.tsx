@@ -147,7 +147,9 @@ const room = {
   },
   ...(new URLSearchParams(location.search).has("transcription") && {
     huddleTranscript: { channelId: destination.channelId },
-    huddleTranscription: "origin" as const,
+    ...(new URLSearchParams(location.search).get("transcription") === "off" && {
+      huddleTranscription: "off" as const,
+    }),
   }),
   members: invitePicker ? [viewer] : [viewer, peer],
 };

@@ -26,16 +26,25 @@ export function HuddleJoinDialog({
   return (
     <AlertDialog
       title="Join Huddle?"
-      description={`With transcription on, Buzz sends your microphone audio to your speech-to-text provider and posts your transcript to ${destination}.`}
+      description={`The host suggests joining ${policy.defaultOn ? "with" : "without"} transcription. If you opt in, Buzz sends your microphone audio to your speech-to-text provider and posts your transcript to ${destination}.`}
       initialFocus={without}
       onClose={close}
       actions={
         <>
           <Button onClick={close}>Cancel</Button>
-          <Button ref={without} variant="primary" onClick={() => join()}>
+          <Button
+            ref={without}
+            variant={policy.defaultOn ? "subtle" : "primary"}
+            onClick={() => join()}
+          >
             Join without transcription
           </Button>
-          <Button onClick={() => join(policy)}>Join with transcription</Button>
+          <Button
+            variant={policy.defaultOn ? "primary" : "subtle"}
+            onClick={() => join(policy)}
+          >
+            Join with transcription
+          </Button>
         </>
       }
     />

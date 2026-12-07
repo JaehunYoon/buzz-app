@@ -290,7 +290,7 @@ export function HuddleLauncher(props: Props) {
   const confirmation = confirming === target && (
     <AlertDialog
       title="Start a huddle?"
-      description={`${microphoneNotice} ${transcribe ? "Chat and transcripts go to" : "Chat goes to"} ${postTo}.`}
+      description={`${microphoneNotice} Chat and any transcripts go to ${postTo}.`}
       initialFocus={proceed}
       onClose={close}
       actions={
@@ -316,7 +316,7 @@ export function HuddleLauncher(props: Props) {
       }
     >
       <Switch
-        label="Transcription"
+        label="Transcription by default"
         checked={transcribe}
         onCheckedChange={setTranscribe}
       />
