@@ -3792,6 +3792,9 @@ function Composer({
       const discovery = host.agentChoices.snapshot();
       if (discovery.complete === false && discovery.error)
         void host.agentChoices.refresh().catch(() => {});
+      // A DM composer never asks for discovery itself: start it, and the
+      // archive read that decides who is available, or this never ends.
+      if (discovery.pending) host.agentChoices.ensure(true, true);
       setError("Checking the recipient. Try sending again shortly.");
       return;
     }

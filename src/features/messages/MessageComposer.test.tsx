@@ -17914,6 +17914,8 @@ it("waits for agent discovery before sending into a DM that may be your agent's"
   const real = h.session.agentChoices;
   const choice = { ...first, managed: true };
   let discovered = false;
+  // A DM composer never asks for agent discovery on its own.
+  const ensure = vi.fn();
   // Until discovery ends the agent is not yet known to be the viewer's.
   const loading = {
     ...real.snapshot(),
@@ -17950,7 +17952,11 @@ it("waits for agent discovery before sending into a DM that may be your agent's"
     viewer: "viewer",
     channels: { ...h.session.channels, list: () => list },
     channelWrites: { refreshMembership: async () => list.channels[0] },
-    agentChoices: { ...real, snapshot: () => (discovered ? loaded : loading) },
+    agentChoices: {
+      ...real,
+      ensure,
+      snapshot: () => (discovered ? loaded : loading),
+    },
     agentActivity: {
       activate: () => () => {},
       subscribe: () => () => {},
@@ -17964,7 +17970,9 @@ it("waits for agent discovery before sending into a DM that may be your agent's"
       "Checking the recipient. Try sending again shortly.",
     ),
   ).toBeInTheDocument();
-  // It neither jumped the queue nor left the draft.
+  // It neither jumped the queue nor left the draft, and it asked for the
+  // discovery it waits on, with the archives that decide who is available.
+  expect(ensure).toHaveBeenCalledWith(true, true);
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(followUpQueue(h.session).snapshot()).toEqual([]);
   expect(h.input()).toHaveValue("Use the other repo");
