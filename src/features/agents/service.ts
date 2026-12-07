@@ -1265,7 +1265,10 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     /** Presentation only; never authorizes work. */
     thinking?(active: boolean): void;
     /** Shows local conversation activity until the provider ends the work. */
-    beginWork?(turnId: string): (() => void) | undefined;
+    beginWork?(
+      turnId: string,
+      stop: () => Promise<void>,
+    ): (() => void) | undefined;
   } & Pick<Delivery<Config>, "config" | "revisions" | "synced" | "team">
 >;
 

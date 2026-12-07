@@ -5685,7 +5685,8 @@ describe("voice launch and transcripts", () => {
       const seat = voice.mock.calls[0]?.[0];
       if (!seat) throw new Error("Missing opened seat");
       expect(f.activity.reader.work()).toEqual([]);
-      const finishWork = seat.beginWork?.("speech-test");
+      const stopSpokenWork = vi.fn(async () => {});
+      const finishWork = seat.beginWork?.("speech-test", stopSpokenWork);
       expect(f.activity.reader.work()).toEqual([
         expect.objectContaining({
           agent: bot,
@@ -5707,7 +5708,7 @@ describe("voice launch and transcripts", () => {
       expect(f.activity.reader.work()).toHaveLength(1);
       finishWork?.();
       expect(f.activity.reader.work()).toEqual([]);
-      expect(seat.beginWork?.("late")).toBeUndefined();
+      expect(seat.beginWork?.("late", stopSpokenWork)).toBeUndefined();
       await seat.transcript("owner", "late");
       expect(await published(f.native, 9)).toHaveLength(1);
       f.emit({ events: lines, channelId: channel });

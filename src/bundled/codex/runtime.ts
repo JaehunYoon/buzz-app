@@ -254,6 +254,7 @@ type VoiceContinuation = {
   threadId: string;
   requests: TextRequest[];
   leaving?: true;
+  room?: string;
   typedOnly?: true;
   cancelTerminals?: () => Promise<void>;
 };
@@ -933,17 +934,32 @@ export class CodexRuntime {
     for (const [key, { active, voice }] of entry.lanes) {
       if (
         voice?.room === place.channelId &&
-        !voice.signal.aborted &&
         active?.adopted &&
-        !active.finished
+        ((!voice.signal.aborted && !active.finished) ||
+          active.resumeSpeechInText)
       )
         return { key, active };
     }
   }
 
+  private roomHandoffs(entry: Entry, place: SessionPlace) {
+    const handoffs = new Set<VoiceContinuation>();
+    if (place.root || place.isolated) return handoffs;
+    for (const request of entry.waiting) {
+      const handoff = request.voiceContinuation;
+      if (handoff?.room === place.channelId) handoffs.add(handoff);
+    }
+    return handoffs;
+  }
+
   sessionState(agent: Agent, place: SessionPlace): SessionState {
     const entry = this.entries.get(agent.key);
-    if (entry && this.voiceTurnInRoom(entry, place)) return "active";
+    if (
+      entry &&
+      (this.voiceTurnInRoom(entry, place) ||
+        this.roomHandoffs(entry, place).size)
+    )
+      return "active";
     const scope = this.reads(agent.key)?.scope;
     const remoteKey =
       scope &&
@@ -1063,6 +1079,13 @@ export class CodexRuntime {
       const speaking = this.voiceTurnInRoom(entry, place);
       if (speaking)
         return this.interrupt(entry, speaking.key, speaking.active.reply);
+      const roomHandoffs = this.roomHandoffs(entry, place);
+      if (roomHandoffs.size) {
+        await Promise.all(
+          [...roomHandoffs].map((handoff) => this.cancelVoiceWork(handoff)),
+        );
+        return;
+      }
       if (this.controls.interrupt(control)) return;
       const community = key === scopedKey("community", "");
       const handoffs = new Set<VoiceContinuation>();
@@ -2252,7 +2275,10 @@ export class CodexRuntime {
       throw new Error("Choose an absolute Codex workspace first");
     const { channelId, root } = seat.conversation;
     const key = scopedKey(settings.scope, channelId, root);
-    if (settings.scope === "community" && !finishPreemption) {
+    if (
+      !finishPreemption &&
+      (settings.scope === "community" || seat.resumeOnClose)
+    ) {
       let connection: AgentVoiceConnection | undefined;
       const continuations: VoiceContinuation[] = [];
       // Previously queued work can take the native lane before voice.
@@ -2262,8 +2288,16 @@ export class CodexRuntime {
       const interrupt = () => {
         if (seat.signal.aborted) return;
         const entry = this.entries.get(agent.key);
-        const active = entry?.lanes.get(key)?.active;
-        if (entry && active && !active.finished && active !== interrupting) {
+        const lane = entry?.lanes.get(key);
+        const active = lane?.active;
+        if (
+          entry &&
+          active &&
+          !active.finished &&
+          !active.adopted &&
+          active !== interrupting &&
+          (!lane?.voice || lane.voice.ending)
+        ) {
           interrupting = active;
           interrupted = this.interruptForVoice(
             entry,
@@ -2276,33 +2310,35 @@ export class CodexRuntime {
       };
       const off = this.subscribe(interrupt);
       interrupt();
-      const handoff = this.controls.deliver(
-        `${agent.key}/${key}`,
-        async (_deferred, signal) => {
-          await interrupted;
-          connection = await this.openVoice(
-            {
-              ...seat,
-              signal: AbortSignal.any([seat.signal, signal, failed.signal]),
-            },
-            agent,
-            () => {
-              off();
-              return interrupted;
-            },
-          );
-          this.resumeVoiceWork(key, continuations);
-        },
-        true,
-      );
-      try {
-        await abortable(
-          handoff.done,
-          AbortSignal.any([seat.signal, failed.signal]),
+      const open = async (signal: AbortSignal) => {
+        await interrupted;
+        connection = await this.openVoice(
+          {
+            ...seat,
+            signal: AbortSignal.any([seat.signal, signal, failed.signal]),
+          },
+          agent,
+          () => {
+            off();
+            return interrupted;
+          },
         );
+        this.resumeVoiceWork(key, continuations);
+      };
+      const handoff =
+        settings.scope === "community"
+          ? this.controls.deliver(
+              `${agent.key}/${key}`,
+              (_deferred, signal) => open(signal),
+              true,
+            )
+          : undefined;
+      const opening = handoff?.done ?? open(seat.signal);
+      try {
+        await abortable(opening, AbortSignal.any([seat.signal, failed.signal]));
       } catch (error) {
-        handoff.cancel();
-        void handoff.done.catch(() => {});
+        handoff?.cancel();
+        void opening.catch(() => {});
         throw error;
       } finally {
         off();
@@ -2422,15 +2458,23 @@ export class CodexRuntime {
       seat.thinking?.(delegatedThinking || realtimeThinking);
     let off = () => {};
     let closing: Promise<void> | undefined;
+    let detached: Promise<void> | undefined;
+    let opening: Promise<AgentVoiceConnection> | undefined;
     const close = (
       rejected?: { typed: Active; drained: Promise<void> },
       leaving = false,
     ) => {
-      if (closing) return closing;
+      if (closing) return detached ?? closing;
       signal.removeEventListener("abort", onAbort);
       const handoffs: VoiceContinuation[] = [];
       const active = lane.active;
       let interruption: Promise<void> | undefined;
+      const belongsToHuddle =
+        active &&
+        (active.adopted ||
+          (active.reply.conversation.channelId === channelId &&
+            (active.reply.replyRoot === root ||
+              (!root && active.reply.conversation.topLevel))));
       if (
         leaving &&
         active &&
@@ -2439,10 +2483,7 @@ export class CodexRuntime {
           (active.adopted && active.terminalStatus === "interrupted"))
       ) {
         if (active.adopted) active.resumeSpeechInText = handoffs;
-        else if (
-          active.reply.conversation.channelId === channelId &&
-          active.reply.replyRoot === root
-        )
+        else if (belongsToHuddle)
           interruption = this.interruptForVoice(
             entry,
             key,
@@ -2454,17 +2495,19 @@ export class CodexRuntime {
       }
       abort.abort();
       off();
-      // Stop media, await the surviving typed turn, then unsubscribe.
-      // New text waits on closing, installed as lane.tail below.
       const tail = lane.tail;
       const opened = media;
-      // Text already queued also waits for this close on rejected speech,
-      // so the close can wait only for the typed turn that preceded it.
+      const mediaClosed = opened?.close();
+      // The typed turn can still be using the loaded thread. Retire it once
+      // that turn releases it, without keeping the native seat reserved.
+      if (leaving && active && !belongsToHuddle) detached = mediaClosed;
       const drained = rejected
         ? Promise.all([rejected.typed.released, rejected.drained])
-        : tail.catch(() => {});
+        : leaving
+          ? Promise.all([active?.released, !opened && opening?.catch(() => {})])
+          : tail.catch(() => {});
       closing = (async () => {
-        await Promise.all([opened?.close(), drained, interruption]);
+        await Promise.all([mediaClosed, drained, interruption]);
         if (media !== opened) await media?.close();
         if (loaded) {
           await server.rpc.releaseThread(loaded.threadId).catch(() => {});
@@ -2474,28 +2517,32 @@ export class CodexRuntime {
         if (
           !lane.active &&
           !lane.queued.length &&
+          !lane.voiceOpening &&
+          !lane.behind &&
           entry.lanes.get(key) === lane
         )
           entry.lanes.delete(key);
         for (const continuation of handoffs) continuation.leaving = true;
         this.resumeVoiceWork(key, handoffs);
       })();
-      if (rejected && lane.voice) {
+      if (lane.voice && (rejected || leaving)) {
+        if (leaving) lane.voice.ending = closing;
         lane.voice.rejectedSpeechClosing = closing;
-        lane.tail = Promise.all([tail.catch(() => {}), closing]).then(() => {});
-        void lane.tail.catch((error) =>
-          console.error("Codex could not retire the Huddle seat", error),
-        );
-      } else {
-        lane.tail = closing;
       }
-      return closing;
+      lane.tail =
+        leaving || rejected
+          ? Promise.all([tail.catch(() => {}), closing]).then(() => {})
+          : closing;
+      void lane.tail.catch((error) =>
+        console.error("Codex could not retire the Huddle seat", error),
+      );
+      return detached ?? closing;
     };
     const onAbort = () => {
       void close(undefined, seat.resumeOnClose?.() === true);
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    const opening = lane.tail
+    opening = lane.tail
       .catch(() => {})
       .then(async () => {
         if (finishPreemption) await finishPreemption();
@@ -2701,7 +2748,16 @@ export class CodexRuntime {
                   text: "Continue the preceding spoken request in the existing Codex session.",
                 }
               : undefined;
-            const endWork = wake && seat.beginWork?.(wake.id);
+            const endWork =
+              wake &&
+              seat.beginWork?.(wake.id, async () => {
+                const active = entry.lanes.get(key)?.active;
+                const pending = [
+                  ...entry.waiting,
+                  ...(active?.requests ?? []),
+                ].find((request) => request.wake?.id === wake.id);
+                if (pending) await this.interrupt(entry, key, pending, true);
+              });
             const delegated = this.execute(
               {
                 ...request,
@@ -3993,14 +4049,19 @@ export class CodexRuntime {
         }
       })
       // Messages that joined a turn that never began queue on their own.
-      .finally(() => {
-        if (continuation)
+      .finally(async () => {
+        try {
+          if (!continuation) return;
+          if (!continuation.requests.length)
+            await continuation.cancelTerminals?.();
           for (const pending of continuation.requests) {
             if (pending.voiceContinuation !== continuation) continue;
             entry.waiting.delete(pending);
             delete pending.voiceContinuation;
           }
-        next.begin();
+        } finally {
+          next.begin();
+        }
       });
     lane.tail = job;
     this.status(request.agent.key, key, "Starting");
@@ -4186,8 +4247,10 @@ export class CodexRuntime {
     const community = active?.reply.settings.scope === "community";
     // Only a community turn or one spanning destinations picks a request by
     // its routing arguments; elsewhere a request ID only attributes the send.
+    const spoken = active?.adopted ? active.reply : undefined;
     const spanning =
       community ||
+      (!!spoken && answering.length > 1) ||
       new Set(answering.map((taken) => taken.activityScope)).size > 1;
     const target =
       active &&
@@ -4275,7 +4338,9 @@ export class CodexRuntime {
         ? target === null
           ? []
           : answering.filter(
-              (taken) => taken.activityScope === request?.activityScope,
+              (taken) =>
+                taken.activityScope === request?.activityScope &&
+                (!spoken || (taken === spoken) === (request === spoken)),
             )
         : answering;
     const reply = await callSessionTool(
@@ -5454,11 +5519,11 @@ export class CodexRuntime {
             threadId,
             requests: pending,
             cancelTerminals: () =>
-              (cleanup ??= this.cancelHandoffTerminals(
-                rpc,
-                threadId,
-                ownedTerminals,
-              )),
+              (cleanup ??= Promise.all([
+                continuation?.cancelTerminals?.(),
+                this.cancelHandoffTerminals(rpc, threadId, ownedTerminals),
+              ]).then(() => {})),
+            ...(continuation?.room && { room: continuation.room }),
             ...(continuation?.typedOnly && { typedOnly: true as const }),
           };
           handoffs.push(handoff);
@@ -5469,6 +5534,7 @@ export class CodexRuntime {
           continuing = true;
         } else {
           for (const taken of active.requests) taken.answered(true);
+          await continuation?.cancelTerminals?.();
           await this.terminals(
             rpc,
             threadId,
@@ -5589,6 +5655,7 @@ export class CodexRuntime {
             key,
             threadId: threadToResume,
             requests: pending,
+            ...(lane.voice?.room && { room: lane.voice.room }),
             ...(!resumed && { typedOnly: true as const }),
           };
           for (const taken of pending) {

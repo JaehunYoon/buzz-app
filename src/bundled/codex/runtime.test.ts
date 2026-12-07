@@ -15877,6 +15877,56 @@ it("stops late shells when Stop cancels a queued Huddle handoff and preserves ea
   }
 });
 
+it("stops shells inherited across a Join and Leave handoff", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const terminals: { processId: string }[] = [];
+  const f = fixture(terminals);
+  const d = f.delivery("typed work");
+  const { agent, config } = scoped(d, "channel");
+  f.soloChannels.add("channel");
+  const signal = new AbortController();
+  const preparing = deferred<void>();
+  const proceed = deferred<void>();
+  try {
+    await f.runtime.run({ ...d, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    terminals.push({ processId: "first-shell" });
+    const connection = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+      signal: signal.signal,
+      resumeOnClose: () => true,
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    terminals.push({ processId: "second-shell" });
+    f.core.mockImplementationOnce(async () => {
+      preparing.resolve();
+      await proceed.promise;
+      return null;
+    });
+    signal.abort();
+    await connection.close();
+    await preparing.promise;
+    await f.runtime.session(agent, { channelId: "channel" }, "interrupt");
+    expect(
+      f.sent
+        .filter(
+          (wire) => wire.method === "thread/backgroundTerminals/terminate",
+        )
+        .map((wire) => wire.params),
+    ).toEqual([
+      { threadId: "thread-1", processId: "first-shell" },
+      { threadId: "thread-1", processId: "second-shell" },
+    ]);
+    proceed.resolve();
+    expect(f.starts()).toHaveLength(2);
+  } finally {
+    proceed.resolve();
+    signal.abort();
+    await f.runtime.dispose();
+  }
+});
+
 it.each([
   { solo: true, interruptedFirst: false },
   { solo: true, interruptedFirst: true },
@@ -16034,19 +16084,21 @@ it.each(["before Leave", "during the drain"] as const)(
     const f = fixture();
     f.soloChannels.add("channel");
     const d = f.delivery("spoken work");
-    const { config, agent } = scoped(d, "channel");
+    const { config } = scoped(d, "channel");
     const signal = new AbortController();
     const endWork = vi.fn();
+    let stop: (() => Promise<void>) | undefined;
     const connection = await join(f, d, {
       config,
       conversation: { channelId: "channel" },
       signal: signal.signal,
       resumeOnClose: () => true,
-      beginWork: () => endWork,
+      beginWork: (_id, interrupt) => {
+        stop = interrupt;
+        return endWork;
+      },
     });
     f.delayedInterruptCompletions.add("speech-1");
-    const stop = () =>
-      f.runtime.session(agent, { channelId: "channel" }, "interrupt");
     try {
       f.emit({
         method: "turn/started",
@@ -16055,6 +16107,7 @@ it.each(["before Leave", "during the drain"] as const)(
       await vi.waitFor(() =>
         expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
       );
+      if (!stop) throw new Error("Spoken work did not register Stop");
       if (when === "before Leave") await stop();
       signal.abort();
       await vi.waitFor(() =>
@@ -16119,12 +16172,26 @@ it.each([true, false])(
       expect(
         inputText(f.sent.find((wire) => wire.method === "turn/steer")),
       ).toContain("typed follow-up");
+      if (solo && d.trigger.type === "mention") {
+        await f.tool(
+          "send",
+          {
+            request: d.trigger.event.id,
+            audience: "everyone",
+            text: "Typed task complete",
+            final: true,
+          },
+          0,
+          { threadId: "thread-1", turnId: "speech-1" },
+        );
+        await expect(followup).resolves.toEqual({ ok: true });
+      }
       signal.abort();
       await connection.close();
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
       expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
-      expect(inputText(f.starts()[0])).not.toContain(
-        "Continue only the typed work",
+      expect(inputText(f.starts()[0])).toContain(
+        "interrupted when the Huddle ended",
       );
       await f.complete(0, "Tasks complete");
       await expect(followup).resolves.toEqual({ ok: true });

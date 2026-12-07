@@ -1392,7 +1392,7 @@ export class AgentRunners {
       ...(team && { team }),
       ...(scope &&
         seat.resumeOnClose && {
-          beginWork: (turnId) => {
+          beginWork: (turnId, stop) => {
             if (seat.signal.aborted) return;
             const channel = this.host.channel(agent, {
               tags: [["h", channelId]],
@@ -1418,6 +1418,7 @@ export class AgentRunners {
               ...(soloChat && conversationName && { conversationName }),
             });
             work.step("Working on a spoken request");
+            work.interruptible(stop);
             return () => work.remove();
           },
         }),
