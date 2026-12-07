@@ -14666,6 +14666,69 @@ it("reports an interrupt failure without attaching voice or replacing the sessio
   await f.complete(1);
 });
 
+it.each(["cancelled", "failed"] as const)(
+  "allows Compact in an idle conversation after a %s Huddle startup",
+  async (outcome) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const delivery = f.delivery("Seed the existing conversation");
+    const { config, agent } = scoped(delivery, "channel");
+    const place = { channelId: "channel" };
+    const controller = new AbortController();
+    const requestedMedia = deferred<void>();
+    const media = deferred<never>();
+    vi.mocked(openVoice).mockImplementationOnce(() => {
+      requestedMedia.resolve();
+      return media.promise;
+    });
+    const reason = new Error(outcome);
+    try {
+      await f.runtime.run({ ...delivery, config });
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      await f.complete(0);
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const opening = join(f, delivery, {
+        config,
+        conversation: place,
+        signal: controller.signal,
+        resumeOnClose: () => false,
+      });
+      void opening.catch(() => {});
+      await requestedMedia.promise;
+      if (outcome === "cancelled") controller.abort(reason);
+      media.reject(reason);
+      await expect(opening).rejects.toBe(reason);
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const compacting = f.runtime.session(agent, place, "compact");
+      void compacting.catch(() => {});
+      await vi.waitFor(() =>
+        expect(
+          f.sent.some((wire) => wire.method === "thread/compact/start"),
+        ).toBe(true),
+      );
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "compact" } },
+      });
+      f.emit({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: "compact", status: "completed" },
+        },
+      });
+      await compacting;
+    } finally {
+      controller.abort();
+      await f.runtime.dispose();
+    }
+  },
+);
+
 it.each(["community", "channel"] as const)(
   "waits for %s compaction before opening voice",
   async (scope) => {
@@ -16394,6 +16457,49 @@ it.each(["before Leave", "during the drain"] as const)(
     }
   },
 );
+
+it("does not resume spoken work already answered by a default final send", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  f.soloChannels.add("channel");
+  const d = f.delivery("spoken work");
+  const { config } = scoped(d, "channel");
+  const controller = new AbortController();
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel" },
+    signal: controller.signal,
+    resumeOnClose: () => true,
+  });
+  try {
+    f.emit({
+      method: "turn/started",
+      params: { threadId: "thread-1", turn: { id: "speech-1" } },
+    });
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+    );
+    const answer = await f.tool(
+      "send",
+      { audience: "everyone", text: "The report is ready.", final: true },
+      -1,
+      { threadId: "thread-1", turnId: "speech-1" },
+    );
+    expect(answer?.result).toMatchObject({ success: true });
+    controller.abort();
+    await connection.close();
+
+    await f.runtime.run({ ...f.delivery("Next independent request"), config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(inputText(f.starts()[0])).toContain("Next independent request");
+    expect(inputText(f.starts()[0])).not.toContain("preceding spoken request");
+    expect(f.publish).toHaveBeenCalledOnce();
+    await f.complete(0);
+  } finally {
+    controller.abort();
+    await f.runtime.dispose();
+  }
+});
 
 it.each([true, false])(
   "settles a typed follow-up steered into speech after the Huddle ends (Solo: %s)",

@@ -413,7 +413,7 @@ function addressed(
       throw new Error(
         `Request ${id} is not part of this turn. Pass channel, and reply for a thread, to say where this goes.`,
       );
-    return spoken ? null : undefined;
+    return spoken && (id || place.thread) ? null : undefined;
   }
   const scope = place.thread ?? channel;
   return (
@@ -2520,11 +2520,23 @@ export class CodexRuntime {
       releaseOpening = resolve;
     });
     const continuations: VoiceContinuation[] = [];
+    const dropIdleLane = () => {
+      if (
+        !lane.active &&
+        !lane.queued.length &&
+        !lane.behind &&
+        !lane.voice &&
+        !lane.voiceOpening &&
+        entry.lanes.get(key) === lane
+      )
+        entry.lanes.delete(key);
+    };
     const finishOpening = () => {
       delete lane.voiceOpening;
       try {
         this.resumeVoiceWork(key, continuations);
       } finally {
+        dropIdleLane();
         releaseOpening();
       }
     };
@@ -2534,14 +2546,6 @@ export class CodexRuntime {
         await this.interruptForVoice(entry, key, active, continuations);
     } catch (error) {
       finishOpening();
-      if (
-        !lane.active &&
-        !lane.queued.length &&
-        !lane.behind &&
-        !lane.voice &&
-        entry.lanes.get(key) === lane
-      )
-        entry.lanes.delete(key);
       throw error;
     }
     const abort = new AbortController();
@@ -2651,14 +2655,7 @@ export class CodexRuntime {
           await loaded.bridge?.close();
         }
         delete lane.voice;
-        if (
-          !lane.active &&
-          !lane.queued.length &&
-          !lane.voiceOpening &&
-          !lane.behind &&
-          entry.lanes.get(key) === lane
-        )
-          entry.lanes.delete(key);
+        dropIdleLane();
         for (const continuation of handoffs) continuation.leaving = true;
         this.resumeVoiceWork(key, handoffs);
       })();
