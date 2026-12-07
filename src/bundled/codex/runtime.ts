@@ -346,6 +346,7 @@ type Lane = {
   voice?: {
     loaded: Loaded;
     signal: AbortSignal;
+    room?: string;
     restore(): Promise<void>;
     rejectedSpeechClosing?: Promise<void>;
     /** Set by `end` to the seat's close: typed work queued before it takes
@@ -917,7 +918,22 @@ export class CodexRuntime {
       place.root,
     );
   }
+  private voiceTurnInRoom(entry: Entry, place: SessionPlace) {
+    if (place.root || place.isolated) return;
+    for (const [key, { active, voice }] of entry.lanes) {
+      if (
+        voice?.room === place.channelId &&
+        !voice.signal.aborted &&
+        active?.adopted &&
+        !active.finished
+      )
+        return { key, active };
+    }
+  }
+
   sessionState(agent: Agent, place: SessionPlace): SessionState {
+    const entry = this.entries.get(agent.key);
+    if (entry && this.voiceTurnInRoom(entry, place)) return "active";
     const scope = this.reads(agent.key)?.scope;
     const remoteKey =
       scope &&
@@ -1034,6 +1050,9 @@ export class CodexRuntime {
     const control = `${agent.key}/${key}`;
     const entry = this.entry(agent.key, reads.scope);
     if (action === "interrupt") {
+      const speaking = this.voiceTurnInRoom(entry, place);
+      if (speaking)
+        return this.interrupt(entry, speaking.key, speaking.active.reply);
       if (this.controls.interrupt(control)) return;
       const community = key === scopedKey("community", "");
       const handoffs = new Set<VoiceContinuation>();
@@ -2505,6 +2524,8 @@ export class CodexRuntime {
         lane.voice = {
           loaded,
           signal,
+          ...(inOrigin &&
+            seat.transcriptChannel && { room: seat.transcriptChannel }),
           end(error) {
             this.ending = close();
             void this.ending.catch((failure) =>

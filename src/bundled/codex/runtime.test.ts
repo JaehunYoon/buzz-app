@@ -15617,6 +15617,41 @@ it.each(["channel", "community"] as const)(
   },
 );
 
+it("interrupts parent-bound speech from the Huddle room without stopping its typed turn", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("room-only work");
+  const { config, agent } = scoped(d, "channel");
+  const place = { channelId: "room" };
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel" },
+    transcriptChannel: place.channelId,
+    resumeOnClose: () => true,
+  });
+  try {
+    f.emit({
+      method: "turn/started",
+      params: { threadId: "thread-1", turn: { id: "speech-1" } },
+    });
+    await vi.waitFor(() =>
+      expect(f.runtime.sessionState(agent, place)).toBe("active"),
+    );
+    await f.runtime.run({ ...d, channelId: place.channelId, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await f.runtime.session(agent, place, "interrupt");
+    expect(
+      f.sent
+        .filter((wire) => wire.method === "turn/interrupt")
+        .map((wire) => wire.params),
+    ).toEqual([{ threadId: "thread-1", turnId: "speech-1" }]);
+    await f.complete(0);
+  } finally {
+    await f.runtime.dispose();
+    await connection.close();
+  }
+});
+
 it.each(["before Leave", "during the drain"] as const)(
   "does not resume a spoken turn after Stop %s",
   async (when) => {

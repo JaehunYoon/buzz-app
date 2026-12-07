@@ -1188,6 +1188,8 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
   {
     agent: Agent<Config>;
     conversation: Readonly<{ channelId: string; root?: string }>;
+    /** The Huddle room when the voice session runs in its parent. */
+    transcriptChannel?: string;
     resumeOnClose?(): boolean;
     signal: AbortSignal;
     /** Final lines only: h-tag-only agent posts; own events never trigger this agent. */
@@ -1206,7 +1208,7 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
 export type AgentVoicePipe = Omit<
   AgentVoiceSeat,
   "config" | "revisions" | "synced" | "team" | "transcript"
-> & { transcriptChannel?: string };
+>;
 type HostedAgentType = Omit<AgentType, "voice"> & {
   voice?(seat: AgentVoicePipe): Promise<AgentVoiceConnection>;
 };
