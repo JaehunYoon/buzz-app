@@ -201,8 +201,10 @@ are there.
   and paging the DM back reaches a message older than the suggestion without
   finding it raised there. It asks as its own question, quotes the exact edit,
   and says when the edit reaches every community. It makes the edit only on a
-  clear yes to that edit from your pubkey; an unclear answer or a check it
-  couldn't finish leaves the rule alone. These limits are its instructions':
+  clear yes to that edit from your pubkey in that same DM, after its ask
+  there, with `member_list` again showing only it and you. A yes anywhere
+  else, an unclear answer or a check it couldn't finish leaves the rule
+  alone. These limits are its instructions':
   the app doesn't enforce what a wake's tools may write. Off removes the
   Interest and the timer only, so what it learned stays. Its id is
   `review.daily`; builds of #3674 before it was released used
