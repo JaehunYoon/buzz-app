@@ -713,25 +713,29 @@ export async function writeRecord(
   const prior = timerRetryFences(previous, previous?.attention ?? {});
   const next = JSON.stringify(fences);
   const changed = next !== JSON.stringify(prior);
-  if (changed || (next !== "{}" && storage.get(fenceKey) === null)) {
-    let saved = await storage.read(fenceKey);
-    while (changed || saved === null) {
-      const merged = JSON.stringify(
-        mergeRetryFences(readRetryFences(saved) ?? prior, prior, fences),
-      );
-      if (merged === saved) break;
-      if (!storage.compareAndSwap) {
-        await storage.set(fenceKey, merged);
-        break;
-      }
-      saved = await storage.compareAndSwap(fenceKey, saved, merged);
-      if (saved === merged) break;
+  let saved =
+    changed || storage.shared
+      ? await storage.read(fenceKey)
+      : storage.get(fenceKey);
+  while (changed || (next !== "{}" && saved === null)) {
+    const merged = JSON.stringify(
+      mergeRetryFences(readRetryFences(saved) ?? prior, prior, fences),
+    );
+    if (merged === saved) break;
+    if (!storage.compareAndSwap) {
+      await storage.set(fenceKey, merged);
+      saved = merged;
+      break;
     }
+    saved = await storage.compareAndSwap(fenceKey, saved, merged);
+    if (saved === merged) break;
   }
-  const text = recordText(record);
+  const effective = withRetryFences(record, saved);
+  const text = recordText(effective);
   const key = recordKey(record.pubkey);
   if (storage.get(key) !== text || (await storage.read(key)) !== text)
     await storage.set(key, text);
+  return effective;
 }
 
 /** Replaces or deletes (`value: null`) one attention object, after validating it

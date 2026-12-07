@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentIdentity } from "./native";
 import type { AgentType, Delivery } from "./service";
 import { fileStore, type AgentStore } from "./state";
+import { readSavedRecord, setAttention, writeRecord } from "./store";
 import {
   WAKE_PREFIX,
   WakeLedger,
@@ -4333,6 +4334,75 @@ describe("saved timer occurrences", () => {
       await f.ctx.fiber.dispose();
     }
   });
+
+  it.each(["Interest", "config"] as const)(
+    "voids a live timer retry after merging another copy's saved cancellation during a %s edit",
+    async (edit) => {
+      const disk = sharedFiles();
+      const preparing = runnerGate();
+      const sent = vi.fn();
+      let attempts = 0;
+      const active = await armed(disk.open(), async (delivery) => {
+        const attempt = ++attempts;
+        if (attempt === 2) await preparing.promise;
+        if (!(await delivery.dispatching?.({ payload: "check in" }))) return;
+        if (attempt === 1) delivery.dropWake?.("refused");
+        else {
+          sent();
+          delivery.received?.();
+        }
+      });
+      try {
+        await active.service.save(bot, {
+          attention: { "watch/tick": timer({ channel, max_occurrences: 1 }) },
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const [notice] = active.service.interruptedWakes(bot);
+        if (!notice) throw new Error("Expected a refused timer");
+        await active.service.retryInterruptedWake(bot, notice.id);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(2);
+
+        const other = disk.open();
+        const saved = await readSavedRecord(other, bot);
+        const interest = saved?.attention["interest/default"]?.value;
+        if (!saved || interest?.type !== "interest")
+          throw new Error("Expected the timer's saved Interest");
+        const paused = setAttention(saved, "interest/default", {
+          ...interest,
+          paused: true,
+        });
+        await writeRecord(other, paused, saved);
+        await writeRecord(
+          other,
+          setAttention(paused, "interest/default", interest),
+          paused,
+        );
+        await active.service.save(
+          bot,
+          edit === "config"
+            ? { config: { reply: "updated" } }
+            : {
+                attention: {
+                  "interest/other": {
+                    type: "interest",
+                    instructions: "Other work",
+                  },
+                },
+              },
+        );
+        preparing.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent).not.toHaveBeenCalled();
+        expect(active.service.interruptedWakes(bot)).toMatchObject([
+          { id: notice.id },
+        ]);
+      } finally {
+        preparing.resolve();
+        await active.ctx.fiber.dispose();
+      }
+    },
+  );
 
   it.each([
     "Attention",

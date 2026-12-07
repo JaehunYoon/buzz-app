@@ -9800,7 +9800,7 @@ export class AgentsService extends Service implements Agents {
             }, WRITTEN_MS);
           }
         }
-        await this.commit(key, base, next);
+        next = await this.commit(key, base, next);
         saved?.(next);
         this.update();
         return next;
@@ -9867,11 +9867,11 @@ export class AgentsService extends Service implements Agents {
     base: AgentRecord | undefined,
     given: AgentRecord | null,
   ) {
-    if (given === base) return;
-    const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
+    if (given === base) return given;
+    let next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
     if (next) {
       try {
-        await writeRecord(this.storage, next, base);
+        next = await writeRecord(this.storage, next, base);
       } catch (error) {
         if (base)
           this.records = {
@@ -9891,6 +9891,7 @@ export class AgentsService extends Service implements Agents {
     }
     const { [key]: _, ...others } = this.records;
     this.records = next ? { ...others, [key]: next } : others;
+    return next;
   }
   /** Once a change is saved, settles the timer occurrences still waiting to
    * be handed over: one whose timer it disables, removes, pauses or rearms
