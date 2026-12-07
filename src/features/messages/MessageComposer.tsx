@@ -2524,6 +2524,10 @@ function Composer({
           attachments.store.snapshot().length
         )
           return false;
+        // A pending save must land first, so the revisions read below are
+        // this chat's real saved draft.
+        flushDraft();
+        completion.invalidate();
         // Save the text and its uploads durably before the queue removes
         // its copy; a failed write leaves both where they were.
         const filesKey = `${draftKey}:files`;
@@ -2535,9 +2539,28 @@ function Composer({
           );
         if (draftBefore === undefined || filesBefore === undefined)
           throw unsaved();
+        // Another window can have saved a draft here that this one does not
+        // show yet; restoring over it would lose it.
+        const savedDraft = parseDraftView(draftBefore);
+        const savedFiles = parseDraftView(filesBefore);
+        if (
+          (draftBefore !== null &&
+            (savedDraft === undefined ||
+              savedDraft === "oversized" ||
+              !untouchedDraft(mentionDraft(savedDraft.value)))) ||
+          (filesBefore !== null &&
+            (savedFiles === undefined ||
+              savedFiles === "oversized" ||
+              !Array.isArray(savedFiles.value) ||
+              savedFiles.value.length > 0))
+        )
+          throw new Error(
+            "This chat has a saved draft, maybe from another window. Send or clear it first, then restore the queued message.",
+          );
         const before = { draft: draftBefore, files: filesBefore };
-        // Recipients, picks and references are chosen again at send, as
-        // after Edit; the forward is part of the message itself.
+        // The draft holds the text, forward and uploads. Unlike Edit, which
+        // keeps the queued row's recipients, picks, references and chips,
+        // these are chosen again in the composer before Send.
         // As saveDraft stores it, so its own save matches this revision.
         const next = restoreChatLinks(
           message.forward
@@ -2580,16 +2603,14 @@ function Composer({
           rollback();
           throw unsaved();
         }
-        const empty = valueRef.current;
         const undo = () => {
           attachments.store.clear();
-          saveDraft(empty);
-          input.current?.reset(empty);
           rollback();
+          // Reload the exact earlier draft, so nothing restored (such as a
+          // forward) stays behind and a later Restore sees an empty draft.
+          loadSaved(viewRevision(scope, draftKey) ?? before.draft);
         };
         try {
-          flushDraft();
-          completion.invalidate();
           for (const attachment of message.attachments)
             attachments.store.addUploaded(attachment);
           saveDraft(next);

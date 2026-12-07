@@ -695,14 +695,9 @@ test("shared receipt inspection cannot delete another window's journal entry", a
   expect(ids).toEqual(["first", "second"]);
 });
 
-// Real IndexedDB and page teardown: the queue marks its saved row as sending,
-// then the window closes before the Outbox write commits. Nothing reached the
-// Outbox or relay, so the saved row is the only copy of the text and upload.
-test("an interrupted Outbox write restores its text and upload to the composer", async ({
-  page,
-  context,
-  app,
-}, testInfo) => {
+// Reaches the interrupted state: the queue marked its saved row as sending,
+// then the window closed before the real Outbox IndexedDB write committed.
+async function interruptedRow(page, context, app) {
   const pdf = Buffer.from("%PDF-1.4\n% interrupted follow-up\n%%EOF\n");
   const hash = createHash("sha256").update(pdf).digest("hex");
   await context.route(/\/api\/relay\/.*\/?upload(\?.*)?$/, (route) =>
@@ -816,6 +811,19 @@ test("an interrupted Outbox write restores its text and upload to the composer",
   await expect(
     row.getByRole("button", { name: "Edit queued message" }),
   ).toBeDisabled();
+  return { reopened, composer, queue, row, restore, sent, saved, hash, notice };
+}
+
+// Real IndexedDB and page teardown: the queue marks its saved row as sending,
+// then the window closes before the Outbox write commits. Nothing reached the
+// Outbox or relay, so the saved row is the only copy of the text and upload.
+test("an interrupted Outbox write restores its text and upload to the composer", async ({
+  page,
+  context,
+  app,
+}, testInfo) => {
+  const { reopened, composer, queue, row, restore, sent, saved, hash, notice } =
+    await interruptedRow(page, context, app);
   await reopened.screenshot({ path: testInfo.outputPath("interrupted.png") });
 
   // A current draft is never replaced.
@@ -910,4 +918,157 @@ test("an interrupted Outbox write restores its text and upload to the composer",
   expect(imeta[0]).toEqual(
     expect.arrayContaining([`x ${hash}`, "filename probe.pdf"]),
   );
+});
+
+const savedViews = (target) =>
+  target.evaluate(() =>
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith("buzz-view.v1:"))
+      .map((key) => ({
+        key: JSON.parse(key.slice("buzz-view.v1:".length))[1],
+        value: localStorage.getItem(key) ?? "",
+      }))
+      .filter(({ key }) => key.startsWith("draft:")),
+  );
+
+// Two pages in one profile share the chat's saved draft. Restore in a page
+// that shows an empty composer must not replace another page's saved upload.
+test("Restore keeps a draft another window saved for the same chat", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, row, restore, sent, saved } = await interruptedRow(
+    page,
+    context,
+    app,
+  );
+  const other = Buffer.from("%PDF-1.4\n% the other window's draft\n%%EOF\n");
+  const otherHash = createHash("sha256").update(other).digest("hex");
+  const peer = await context.newPage();
+  await peer.route(/\/api\/relay\/.*\/?upload(\?.*)?$/, (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        url: `/media/${otherHash}.pdf`,
+        type: "application/pdf",
+        size: other.length,
+        sha256: otherHash,
+      }),
+    }),
+  );
+  const openSolo = async (target) => {
+    await target.goto(app.origin);
+    await openPage(target, "Messages");
+    const notice = target.getByRole("dialog", {
+      name: "Resume interrupted agent?",
+    });
+    if (await notice.isVisible())
+      await notice.getByRole("button", { name: "Don’t resume" }).click();
+    await target
+      .getByRole("navigation", { name: "Subscribed channels" })
+      .locator(`[data-solo-destination-id="${chat}"]`)
+      .click();
+    const composer = target.getByRole("textbox", {
+      name: "Message your agents",
+      exact: true,
+    });
+    await expect(composer).toBeVisible();
+    return composer.locator("xpath=ancestor::form");
+  };
+  let peerForm = await openSolo(peer);
+  await peerForm.getByLabel("Choose attachments").setInputFiles({
+    name: "other-draft.pdf",
+    mimeType: "application/pdf",
+    buffer: other,
+  });
+  await expect(peerForm.locator("[data-uploading]")).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      (await savedViews(reopened)).some(({ value }) =>
+        value.includes(otherHash),
+      ),
+    )
+    .toBe(true);
+  await row.hover();
+  await restore.click();
+  await expect(
+    reopened.getByText(
+      "This chat has a saved draft, maybe from another window. Send or clear it first, then restore the queued message.",
+    ),
+  ).toBeVisible();
+  await expect(row).toBeVisible();
+  expect(await saved(reopened)).toHaveLength(1);
+  peerForm = await openSolo(peer);
+  await expect(peerForm).toContainText("other-draft.pdf");
+  await expect(peerForm).not.toContainText("probe.pdf");
+  expect(sent()).toHaveLength(0);
+});
+
+// A failed removal of the queued row puts the earlier empty draft back,
+// including a forward the restore had added, so Restore can be tried again.
+test("a failed row removal undoes a restored forward, and Restore then succeeds", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, composer, queue, row, restore, sent, saved } =
+    await interruptedRow(page, context, app);
+  const source = app.report.publications.find(
+    ({ event }) => event.kind === 9 && event.content === "First request",
+  )?.event;
+  expect(source?.id).toBeTruthy();
+  const forward = {
+    version: 1,
+    origin: "https://primary.example",
+    channelId: chat,
+    id: source.id,
+  };
+  const [{ id }] = await saved(reopened);
+  await reopened.evaluate(
+    ({ id, forward }) => {
+      const key = Object.keys(localStorage).find((name) =>
+        name.includes(`follow-up:${id}`),
+      );
+      const value = JSON.parse(localStorage.getItem(key) ?? "null");
+      localStorage.setItem(key, JSON.stringify({ ...value, forward }));
+      let refuse = true;
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (name) {
+        if (this === localStorage && name === key && refuse) {
+          refuse = false;
+          throw new Error("Fixture refused row removal");
+        }
+        return remove.call(this, name);
+      };
+    },
+    { id, forward },
+  );
+  await row.hover();
+  await restore.click();
+  await expect(
+    reopened.getByText("Fixture refused row removal", { exact: true }),
+  ).toBeVisible();
+  await expect(row).toBeVisible();
+  await expect(composer).toHaveText("");
+  const form = composer.locator("xpath=ancestor::form");
+  await expect(form).not.toContainText("probe.pdf");
+  expect((await saved(reopened))[0]?.forward).toEqual(forward);
+  expect(
+    (await savedViews(reopened)).some(
+      ({ value }) => value.includes(forward.id) || value.includes("probe.pdf"),
+    ),
+  ).toBe(false);
+
+  await row.hover();
+  await restore.click();
+  await expect(queue).toHaveCount(0);
+  await expect(composer).toHaveText("Interrupted row");
+  await expect(form).toContainText("probe.pdf");
+  expect(
+    (await savedViews(reopened)).some(({ value }) =>
+      value.includes(forward.id),
+    ),
+  ).toBe(true);
+  expect(sent()).toHaveLength(0);
 });
