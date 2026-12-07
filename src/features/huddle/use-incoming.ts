@@ -40,9 +40,8 @@ export function useIncomingHuddle(
         const matching = snapshot.events.filter((event) =>
           filter.kinds?.includes(event.kind),
         );
-        return matching.length >= filter.limit
-          ? matching.at(-1)?.id
-          : undefined;
+        // The retained tail can stay fixed across reconnects.
+        return matching[filter.limit - 1]?.id;
       });
       const cursor = tail.join(":");
       if (
@@ -54,7 +53,7 @@ export function useIncomingHuddle(
       ) {
         attempted = snapshot;
         loading = true;
-        void readHuddleDiscovery(session, parent, abort.signal, snapshot.events)
+        void readHuddleDiscovery(session, parent, abort.signal)
           .then(
             (events) => {
               if (abort.signal.aborted) return;

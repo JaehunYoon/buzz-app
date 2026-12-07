@@ -63,18 +63,16 @@ export const huddleDiscoveryFilters = (
   ];
 };
 
-/** Live discovery can supply the head it already observed. An end needs the
- * same coverage as its start or a closed room can appear to be active. */
+/** An end needs the same coverage as its start or a closed room can appear active. */
 export async function readHuddleDiscovery(
   session: RelaySession,
   parent: string,
   signal: AbortSignal,
-  observed?: readonly EventData[],
 ) {
   const filters = huddleDiscoveryFilters(parent);
   const read = (page: readonly ReadFilter[]) =>
     session.read(page, { signal, priority: "foreground", fresh: true });
-  const head = observed ?? (await read(filters));
+  const head = await read(filters);
   const pages = await Promise.all(
     filters.map((filter) =>
       readEventPages(
