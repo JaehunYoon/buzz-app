@@ -5,6 +5,7 @@ import { Button } from "../../../shared/design-system/ui/Button";
 import { InfoIcon } from "../../../shared/design-system/icons";
 import { brokerBuilderlab } from "../dev-session";
 import { nativeBuilderlab, type BuilderlabSession } from "../session";
+import { LINK_REFUSAL_GUIDANCE } from "../link-outcomes";
 
 const kept = () =>
   brokerBuilderlab()
@@ -160,7 +161,7 @@ export function Login({
         )}
         {available && (state.error || linkRefused) && (
           <p role="alert" className="m-0 text-body-sm text-danger">
-            {linkRefused ? linkRefusal?.message : state.error}
+            {linkRefused ? LINK_REFUSAL_GUIDANCE : state.error}
           </p>
         )}
       </div>
@@ -202,7 +203,7 @@ export function Login({
           )}
           {(state.error || linkRefused) && (
             <p role="alert" className="text-body-sm text-danger">
-              {linkRefused ? linkRefusal?.message : state.error}
+              {linkRefused ? LINK_REFUSAL_GUIDANCE : state.error}
             </p>
           )}
           {!actionBesideEmail && accountAction}

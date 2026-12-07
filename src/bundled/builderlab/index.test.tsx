@@ -34,7 +34,7 @@ import { PluginRuntime } from "../../plugins/runtime";
 import type { PluginInfo } from "../../plugins/types";
 import manifest from "./manifest.json";
 import { deferred } from "./test-helpers";
-import { PUBKEY_ALREADY_BOUND } from "./communities/api";
+import { LINK_REFUSAL_GUIDANCE } from "./link-outcomes";
 import { communityFixture } from "./agents/community-testing";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import { federatedFixture } from "../../features/federated-identity/testing";
@@ -2076,7 +2076,7 @@ it("explains a refused sign-in link in Settings until a later link succeeds", as
     );
     render(<Card active={() => true} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      PUBKEY_ALREADY_BOUND,
+      LINK_REFUSAL_GUIDANCE,
     );
     await userEvent.click(
       screen.getByRole("button", { name: "Open Communities" }),
@@ -2095,7 +2095,7 @@ it("explains a refused sign-in link in Settings until a later link succeeds", as
       await screen.findByRole("button", { name: "Connect Buzz identity" }),
     );
     await waitFor(() =>
-      expect(screen.queryByText(PUBKEY_ALREADY_BOUND)).not.toBeInTheDocument(),
+      expect(screen.queryByText(LINK_REFUSAL_GUIDANCE)).not.toBeInTheDocument(),
     );
     expect(
       screen.queryByRole("button", { name: "Sign out in Identity" }),
