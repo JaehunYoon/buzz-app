@@ -3006,22 +3006,7 @@ export class CodexRuntime {
     }
     const key = conversationKey;
     const entry = this.entry(agent.key, request.scope);
-    // Work arriving during startup waits until the interrupted turn has
-    // reclaimed its place. The opening itself can still use the same lane.
-    try {
-      for (
-        let opening = entry.lanes.get(key)?.voiceOpening;
-        opening;
-        opening = entry.lanes.get(key)?.voiceOpening
-      )
-        await abortable(
-          opening,
-          AbortSignal.any([delivery.signal, entry.abort.signal]),
-        );
-    } catch (error) {
-      failActivity(message(error));
-      throw error;
-    }
+    const startup = entry.lanes.get(key)?.voiceOpening;
     // Reserve the shared position before asynchronous admission can yield.
     const communityLane =
       settings.scope === "community" ? laneFor(entry, key, true) : undefined;
@@ -3050,6 +3035,7 @@ export class CodexRuntime {
       : activeCommunityTurn?.effort;
     const queueCommunity =
       communityLane &&
+      !startup &&
       (!communityTarget ||
         (!nextCommunityTurn &&
           (activeCommunityTurn?.finished || activeCommunityTurn?.stopped)) ||
@@ -3072,6 +3058,17 @@ export class CodexRuntime {
         deferred ||= admittedDeferred;
         if (deferred) entry.abort.signal.throwIfAborted();
         else delivery.signal.throwIfAborted();
+        const signal = deferred
+          ? entry.abort.signal
+          : AbortSignal.any([delivery.signal, entry.abort.signal]);
+        // Accept the delivery while media opens, then reserve its turn behind
+        // the interrupted work and any speech already started by the server.
+        for (
+          let opening = startup;
+          opening;
+          opening = entry.lanes.get(key)?.voiceOpening
+        )
+          await abortable(opening, signal);
         const admitted = await admission(deferred);
         if (reserved && request.current?.() === false) {
           entry.waiting.delete(request);
@@ -3092,6 +3089,10 @@ export class CodexRuntime {
         else delete request.canvas;
         if (queueCommunity) return;
         const lane = laneFor(entry, key, false);
+        if (startup) {
+          this.start(request, key, lane, entry);
+          return;
+        }
         if (lane.active || lane.queued.length || lane.behind) {
           const current = lane;
           let queued = false;
@@ -3284,7 +3285,7 @@ export class CodexRuntime {
       request.failActivity(message(error));
       throw error;
     });
-    if (!handoff.deferred && !admittedDeferred) return handed;
+    if (!handoff.deferred && !admittedDeferred && !startup) return handed;
     delivery.workingUntil(handed);
     void handed
       .catch(async (error) => {
