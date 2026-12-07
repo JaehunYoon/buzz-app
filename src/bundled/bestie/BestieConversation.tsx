@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { ChannelHeaderMenu } from "../channels/ChannelHeaderMenu";
 import { ChannelSettingsPanel } from "../channels/ChannelSettingsPanel";
@@ -86,6 +87,41 @@ import {
 import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
 import styles from "./PinnedBestie.module.css";
 
+/** Where a visit to the DM found focus when its page took the request: the
+ * main content the opening row focused, or nothing. The claim lasts through
+ * loading until the conversation uses it; a later click, focus move or
+ * window blur ends it, so a DM that loads late never takes the keyboard. */
+export type VisitFocus = { navigation: PageNavigation; at: HTMLElement };
+export function useVisitFocus(navigation: PageNavigation | undefined) {
+  const claim = useRef<VisitFocus | null>(null);
+  useLayoutEffect(() => {
+    claim.current = null;
+    const at = document.activeElement;
+    if (
+      !navigation ||
+      !(at instanceof HTMLElement) ||
+      (at !== document.body && at.id !== "main-content")
+    )
+      return;
+    const own = { navigation, at };
+    claim.current = own;
+    const end = () => {
+      if (claim.current === own) claim.current = null;
+    };
+    const moved = (event: FocusEvent) => {
+      if (event.target !== at) end();
+    };
+    document.addEventListener("focusin", moved, true);
+    window.addEventListener("blur", end);
+    return () => {
+      document.removeEventListener("focusin", moved, true);
+      window.removeEventListener("blur", end);
+      end();
+    };
+  }, [navigation]);
+  return claim;
+}
+
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
 export function BestieConversation({
   session,
@@ -94,6 +130,7 @@ export function BestieConversation({
   extensions,
   navigator,
   navigation,
+  visitFocus,
   channel,
   agent,
   community,
@@ -105,6 +142,8 @@ export function BestieConversation({
   extensions: ConversationExtensions;
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
+  /** Held by the page, which shows before this DM loads; see useVisitFocus. */
+  visitFocus: RefObject<VisitFocus | null>;
   channel: ChannelSummary;
   agent: { pubkey: string; name: string; picture?: string | undefined };
   community?: string | undefined;
@@ -364,37 +403,32 @@ export function BestieConversation({
     !navigation.traversal &&
     (navigation.focus ?? navigator.snapshot().attempt.focus) !== "preserve" &&
     !addressed;
-  // Opening it again while it shows, even over a thread or panel tab, returns
-  // to the conversation. Its tabs and drafts stay.
-  const seenAttempt = useRef(navigator.snapshot().attempt.id);
-  useLayoutEffect(() => {
-    const { attempt } = navigator.snapshot();
-    if (seenAttempt.current === attempt.id) return;
-    seenAttempt.current = attempt.id;
+  // The visit's request and this conversation can each arrive first: the
+  // shell binds the request after the page renders, and the DM can load long
+  // after the request. Whichever comes second uses the visit's claim, once,
+  // returning to the conversation (its tabs and drafts stay) ready to type.
+  // A dialog, a later click or an embedded view keeps its own keyboard.
+  const handled = useRef<PageNavigation | undefined>(undefined);
+  useEffect(() => {
+    if (!navigation || handled.current === navigation) return;
+    handled.current = navigation;
+    const claim = visitFocus.current;
+    visitFocus.current = null;
     if (
       !opensConversation ||
-      attempt.entry.id !== navigation?.entryId ||
-      !ownsCurrentVisit()
-    )
-      return;
-    // Only an open that left focus where it lands takes it: a dialog, a
-    // later click or an embedded view keeps its own keyboard.
-    const focused = document.activeElement;
-    if (
-      focused &&
-      focused !== document.body &&
-      focused.id !== "main-content" &&
-      focused !== main.current
+      !ownsCurrentVisit() ||
+      claim?.navigation !== navigation ||
+      document.activeElement !== claim.at
     )
       return;
     state.selectMain(undefined);
     focusComposer((value) => value + 1);
   }, [
     navigation,
-    navigator,
     opensConversation,
     ownsCurrentVisit,
     state.selectMain,
+    visitFocus,
   ]);
   const appliedVisit = useRef<string>(undefined);
   useLayoutEffect(() => {
@@ -815,7 +849,6 @@ export function BestieConversation({
                                   shown={
                                     secondary.selectedMain === "conversation"
                                   }
-                                  autoFocus={opensConversation}
                                   focusRequest={composerFocus}
                                   onSend={setSent}
                                 />

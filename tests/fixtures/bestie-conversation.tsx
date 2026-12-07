@@ -1,9 +1,12 @@
 // Controlled UI proof: real conversation/workspace owners, disposable signed data.
-import { StrictMode, useState, useSyncExternalStore } from "react";
+import { StrictMode, useMemo, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { channelTabs } from "../../src/bundled/channels/useChannelTabState";
 import { ForwardMessageProvider } from "../../src/features/messages/ForwardMessage";
-import { BestieConversation } from "../../src/bundled/bestie/BestieConversation";
+import {
+  BestieConversation,
+  useVisitFocus,
+} from "../../src/bundled/bestie/BestieConversation";
 import { createNavigationController } from "../../src/features/navigation/controller";
 import { createMemoryHistory } from "../../src/features/navigation/history";
 import type { PageNavigation } from "../../src/features/navigation/service";
@@ -212,16 +215,21 @@ function Fixture() {
     navigator.subscribe,
     navigator.snapshot,
   );
-  const navigation: PageNavigation = {
-    entryId: entry.id,
-    target: entry.target,
-    signal: attempt.signal,
-    position: () => undefined,
-    savePosition() {},
-    forSession: () => navigation,
-    resolve: () => false,
-    complete: () => true,
-  };
+  // One request per attempt, as the shell binds it.
+  const navigation = useMemo(() => {
+    const request: PageNavigation = {
+      entryId: entry.id,
+      target: entry.target,
+      signal: attempt.signal,
+      position: () => undefined,
+      savePosition() {},
+      forSession: () => request,
+      resolve: () => false,
+      complete: () => true,
+    };
+    return request;
+  }, [entry, attempt]);
+  const visitFocus = useVisitFocus(navigation);
   return (
     <ToastProvider>
       <div
@@ -241,6 +249,7 @@ function Fixture() {
           extensions={{ tools: contribution, inline: contribution }}
           navigator={navigator}
           navigation={navigation}
+          visitFocus={visitFocus}
         />
       </div>
       {/* Separate dialog owner: Bestie must supply its own action context. */}
