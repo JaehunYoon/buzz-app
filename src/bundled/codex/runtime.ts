@@ -3049,6 +3049,7 @@ export class CodexRuntime {
         // Reserve incompatible deliveries immediately so later admissions
         // can see the actual queue while the current turn is still running.
         incomingGateway !== targetGateway ||
+        !!request.agent.workspaces !== !!communityTarget.agent.workspaces ||
         (request.model && request.model !== targetModel) ||
         (request.effort && request.effort !== targetEffort));
     entry.waiting.add(request);
