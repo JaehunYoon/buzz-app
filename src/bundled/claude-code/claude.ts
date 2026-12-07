@@ -4,6 +4,7 @@ import {
   writeJSON,
 } from "../../features/agent-protection/json-stream";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
+import { until } from "./native";
 import {
   type Attribution,
   customHeaders,
@@ -94,6 +95,11 @@ export type ClaudeLaunch = Readonly<{
   hook?: ClaudeHook;
   /** The agent it works for: the `buzz` it runs acts as that agent. */
   agent?: Readonly<{ pubkey: string; relay: string }>;
+  /** Whether the env it starts with sets custom headers (the host's
+   * presence-only check); absent where the host has none. */
+  inheritedHeaders?: () => Promise<boolean>;
+  /** The computer as `uname -sm` names it, for the protected release. */
+  platform?: () => Promise<string>;
 }>;
 
 /** Answers the in-process server's JSON-RPC for the conversation a process
@@ -164,32 +170,17 @@ export const ENV: Readonly<Record<string, string | null>> = {
   CLAUDE_PID: null,
 };
 
-/** How long `claude.sh`'s inherited-headers check may take. */
+/** How long the inherited-headers check may take. */
 const INHERITED_CHECK_MS = 15_000;
 /** How long a turn or compaction waits on one attribution control call
  * before going on unattributed. */
 const ATTRIBUTION_CALL_MS = 5_000;
 
-/** Whether the env `spawn` starts Claude with sets its custom headers, from
- * `claude.sh`'s presence-only check; undefined when the check fails. */
-async function setsInheritedHeaders(spawn: Spawn) {
-  let answer = "";
-  try {
-    const check = await spawn("inherited-headers", {
-      env: ENV,
-      onStdout: (data) => {
-        answer += data;
-      },
-    });
-    const timer = setTimeout(() => void check.kill(), INHERITED_CHECK_MS);
-    const code = await check.exited;
-    clearTimeout(timer);
-    if (code !== 0) return undefined;
-  } catch {
-    return undefined;
-  }
-  const presence = answer.trim();
-  return presence === "set" ? true : presence === "unset" ? false : undefined;
+/** What `check` says of the env Claude starts with; undefined when it fails
+ * or there is none. */
+async function setsInheritedHeaders(check?: () => Promise<boolean>) {
+  if (!check) return undefined;
+  return until(check(), undefined, INHERITED_CHECK_MS).catch(() => undefined);
 }
 
 export class ClaudeProcess {
@@ -333,7 +324,9 @@ export class ClaudeProcess {
     launch.protection?.gate.assertAvailable();
     const security = launch.protection;
     const pinned =
-      security || launch.pinned ? await protectedRuntime(spawn) : undefined;
+      security || launch.pinned
+        ? await protectedRuntime(launch.platform)
+        : undefined;
     let claude: ClaudeProcess | undefined;
     const early: string[] = [];
     const earlyErrors: string[] = [];
@@ -490,7 +483,8 @@ export class ClaudeProcess {
     claude.protection = launch.protection;
     // Checked once, only when Buzz first attributes this process.
     let inherited: Promise<boolean | undefined> | undefined;
-    claude.inherited = () => (inherited ??= setsInheritedHeaders(spawn));
+    claude.inherited = () =>
+      (inherited ??= setsInheritedHeaders(launch.inheritedHeaders));
     claude.resuming = !!launch.resume;
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);

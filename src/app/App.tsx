@@ -31,6 +31,7 @@ import { PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
+import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
 import { CreationReview } from "../bundled/agents/CreationReview";
 import { UpdateReview } from "../bundled/agents/UpdateReview";
 import { TeamUpdateReview } from "../bundled/agents/TeamUpdateReview";
@@ -87,6 +88,8 @@ import {
   SignInEnding,
 } from "../features/federated-identity/LaunchSignIn";
 import { launchVisible, setLaunchReady, subscribeLaunch } from "./launch";
+import { usePluginNavigation } from "./shell/plugin-navigation";
+import type { RegisteredPage } from "../features/pages/service";
 import { AgentCompletionNotifications } from "../features/notifications/AgentCompletionNotifications";
 
 export function App({ services }: { services: AppServices }) {
@@ -220,7 +223,9 @@ function ConnectedApp({ services }: { services: AppServices }) {
           installRequests={services.pluginInstallRequests}
           navigation={services.navigation}
         >
-          <ConnectedAppContent services={services} />
+          <ReportMessageProvider relay={services.relay}>
+            <ConnectedAppContent services={services} />
+          </ReportMessageProvider>
         </PluginUpdates>
       </AgentsContext.Provider>
     </ToastProvider>
@@ -245,6 +250,8 @@ function Presented({
   );
   return children(resolve(presentation));
 }
+
+const noPages: readonly RegisteredPage[] = [];
 
 function ConnectedAppContent({ services }: { services: AppServices }) {
   const { plugins } = services;
@@ -588,6 +595,12 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         ]
       : []),
   ];
+  const pluginNavigation = usePluginNavigation({
+    plugins,
+    pages: startup === "ready" ? route.pages : noPages,
+    selected: workspace.selected,
+    onSelect: select,
+  });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
     : shellPresentation.settings;
@@ -1036,6 +1049,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           backdrop={<ShellBackdrops backdrops={services.backdrops} />}
           companion={companionPageKey ? undefined : companion}
           pages={startup === "ready" ? route.pages : []}
+          pluginPins={pluginNavigation.pins}
+          allPlugins={pluginNavigation.allPlugins}
           selected={workspace.selected}
           navigationAttempt={workspace.attempt}
           onSelect={select}

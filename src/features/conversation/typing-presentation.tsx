@@ -16,6 +16,8 @@ type Replacement = Readonly<{
   threadRootId: string | undefined;
   pubkey: string;
   requestId?: string | undefined;
+  /** A live bubble presents the request without claiming its recorded history. */
+  liveBubble?: true | undefined;
   /** This mounted row is the agent's live working indicator, not only its
    * step details: the conversation must not show a second one. */
   presence?: boolean | undefined;
@@ -120,8 +122,15 @@ function useReplacement(
 ) {
   const store = context?.store;
   const active = context?.active;
-  const { session, channelId, threadRootId, pubkey, requestId, presence } =
-    value ?? {};
+  const {
+    session,
+    channelId,
+    threadRootId,
+    pubkey,
+    requestId,
+    presence,
+    liveBubble,
+  } = value ?? {};
   const participantKeys = (participants ?? (pubkey ? [pubkey] : [])).join(":");
   useLayoutEffect(() => {
     if (!active || !enabled || !session || !channelId || !participantKeys)
@@ -134,6 +143,7 @@ function useReplacement(
         pubkey,
         requestId,
         presence,
+        liveBubble,
       })),
     );
   }, [
@@ -146,6 +156,7 @@ function useReplacement(
     participantKeys,
     requestId,
     presence,
+    liveBubble,
   ]);
 }
 /** Agents whose step details a mounted row shows in this conversation. */
@@ -258,6 +269,7 @@ export function useRecordedActivityAgents(
       (entry) =>
         entry.session === session &&
         entry.channelId === channelId &&
+        !entry.liveBubble &&
         !!requestId &&
         entry.requestId === requestId,
     );

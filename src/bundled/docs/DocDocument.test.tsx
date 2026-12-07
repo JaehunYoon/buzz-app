@@ -84,7 +84,7 @@ it("continues editing a just-created doc while its first refresh is pending", as
   render(
     <DocDocument
       address={doc}
-      created={{ doc, focus: undefined, source: false }}
+      created={{ doc, focus: undefined, source: false, imagesShown: false }}
       workspace={f.workspace}
       onOpen={vi.fn()}
     />,
@@ -699,7 +699,6 @@ it("keeps formatted Buzz conversation links and Page navigation through the shar
       text={`[the **thread**](${message}) and [target page](<${docUrl(doc, f.origin)}>) and [unsafe](javascript:alert(1))\n\n| Item | Status |\n| --- | --- |\n| Plan | Ready |`}
       community={f.origin}
       session={f.session}
-      channel={doc.channel}
       onOpen={openPage}
       openLink={openLink}
     />,
@@ -745,6 +744,7 @@ it("shows HTTPS images and scopes relay media in every saved doc view", async ()
   const props = { address: doc, workspace: f.workspace, onOpen: vi.fn() };
   const view = render(<DocDocument {...props} view={{ edit: false }} />);
 
+  fireEvent.click(await screen.findByRole("button", { name: "Show images" }));
   expect(await screen.findByRole("img", { name: "Diagram" })).toHaveAttribute(
     "src",
     remote,
@@ -762,6 +762,7 @@ it("shows HTTPS images and scopes relay media in every saved doc view", async ()
   expect(screen.getByText("Insecure")).toBeVisible();
   expect(screen.queryByRole("img", { name: "Insecure" })).toBeNull();
 
+  act(() => view.imagePreference.set(true));
   view.rerender(<DocDocument {...props} />);
   const editor = screen.getByRole("textbox", { name: "Doc body" });
   expect(within(editor).getByRole("img", { name: "Diagram" })).toHaveAttribute(
@@ -794,10 +795,61 @@ it("limits inline image previews when opening a doc in formatted Editing", async
     <DocDocument address={doc} workspace={f.workspace} onOpen={vi.fn()} />,
   );
 
+  fireEvent.click(await screen.findByRole("button", { name: "Show images" }));
   const editor = await screen.findByRole("textbox", { name: "Doc body" });
   expect(within(editor).getAllByRole("img")).toHaveLength(50);
   expect(within(editor).getByRole("img", { name: "Chart 50" })).toBeVisible();
   expect(within(editor).getByText(overflow)).toBeVisible();
+});
+
+it("blocks external images by default and allows them across views from a revision", async () => {
+  const external = "https://images.example/diagram.png";
+  const mediaPath = `/media/${"a".repeat(64)}.png`;
+  const authorized = "https://media.example/authorized.png";
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    media: (url, _size, channel) =>
+      url.endsWith(mediaPath) ? `${authorized}?channel=${channel}` : url,
+  }));
+  const doc = f.seed(
+    "Images",
+    `| Images |\n| - |\n| ![Reference][external] |\n\n[external]: ${external}\n\n![Relay](${f.origin}${mediaPath})`,
+  );
+  await f.edit(f.viewer, doc, {
+    title: "Current images",
+    markdown: `![Diagram](${external})\n\n![Relay](${f.origin}${mediaPath})`,
+  });
+  render(
+    <DocDocument address={doc} workspace={f.workspace} onOpen={vi.fn()} />,
+  );
+  await screen.findByRole("button", { name: "Show images" });
+  const editor = screen.getByRole("textbox", { name: "Doc body" });
+  expect(within(editor).queryByRole("img", { name: "Diagram" })).toBeNull();
+  expect(within(editor).getByRole("img", { name: "Relay" })).toHaveAttribute(
+    "src",
+    `${authorized}?channel=${doc.channel}`,
+  );
+  const preview = await previewOriginal(/^Images/);
+  expect(within(preview).queryByRole("img", { name: "Reference" })).toBeNull();
+  expect(within(preview).getByRole("img", { name: "Relay" })).toHaveAttribute(
+    "src",
+    `${authorized}?channel=${doc.channel}`,
+  );
+  fireEvent.click(within(preview).getByRole("button", { name: "Show images" }));
+  expect(
+    within(preview).getByRole("img", { name: "Reference" }),
+  ).toHaveAttribute("src", external);
+  expect(within(editor).queryByRole("img", { name: "Diagram" })).toBeNull();
+  fireEvent.click(
+    within(preview).getByRole("button", { name: "Always show images" }),
+  );
+  fireEvent.click(within(preview).getByRole("button", { name: "Close" }));
+  expect(
+    within(await screen.findByRole("textbox", { name: "Doc body" })).getByRole(
+      "img",
+      { name: "Diagram" },
+    ),
+  ).toHaveAttribute("src", external);
 });
 
 it("does not let an older head replace a newer one after a slow authority read", async () => {

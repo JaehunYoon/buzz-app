@@ -1428,17 +1428,20 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
         let id = plugin.manifest.id.as_str();
         let default = !matches!(
             id,
-            "buzz.docs"
+            "buzz.acp"
+                | "buzz.docs"
                 | "buzz.pi"
                 | "buzz.usage"
                 | "buzz.reminders"
                 | "buzz.workflows"
                 | "buzz.mesh-compute"
                 | "buzz.focus"
+                | "buzz.community-marketplace"
                 | "buzz.drafts-and-sent"
                 | "buzz.changesets"
                 | "buzz.charts"
                 | "buzz.performance-diagnostics"
+                | "buzz.bitties"
         );
         assert_eq!(plugin.enabled, default, "{id}");
         if id == "buzz.channels" {
@@ -1469,6 +1472,7 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
         "buzz.bestie",
         "buzz.reminders",
         "buzz.workflows",
+        "buzz.bitties",
     ] {
         for enabled in [true, false] {
             manager

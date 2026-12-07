@@ -13,6 +13,8 @@
 @import "../design-system/styles/settings-controls.css";
 @import "../design-system/styles/overlays.css";
 @import "../design-system/styles/chips.css";
+@import "../design-system/styles/tour.css";
+@import "../design-system/styles/schematic.css";
 @import "./tokens.css";
 
 @source "../design-system/ui";
@@ -106,7 +108,11 @@
   * {
     box-sizing: border-box;
   }
-  html[data-sidebar-resizing] * {
+  html[data-sidebar-resizing="dragging"]::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
     cursor: ew-resize;
   }
   :where(strong, b) {
@@ -267,6 +273,15 @@
   }
   .shell-pages {
     @apply flex min-w-0 flex-col gap-1;
+    /* Match the sidebar frame's true Semibold unread weight even in plugin-owned sidebars. */
+    --type-weight-semibold: 600;
+  }
+  .shell-pages
+    .navigation-item[data-variant="row"]:has(
+      > .navigation-item-trailing [data-navigation-unread="true"]
+    )
+    > .navigation-item-label {
+    font-weight: var(--type-weight-semibold);
   }
   /* Page navigation can sit in a clipping sidebar. Keep its focus ring inside each row. */
   html[data-keyboard-navigation] .shell-pages .navigation-item:focus-visible {
@@ -623,8 +638,20 @@
   }
 
   /* Text inputs may match :focus-visible after a pointer click too. Apply the
-     host modality rule to legacy controls as well as design-system controls. */
-  html:not([data-keyboard-navigation]) :focus-visible {
+     host modality rule to legacy controls as well as design-system controls.
+     Scope to focusable subjects so toggling data-keyboard-navigation does not
+     trigger whole-document style invalidation. */
+  html:not([data-keyboard-navigation])
+  :where(
+    a,
+    button,
+    input,
+    textarea,
+    select,
+    summary,
+    [tabindex],
+    [contenteditable]
+  ):focus-visible {
     outline: none;
   }
 }

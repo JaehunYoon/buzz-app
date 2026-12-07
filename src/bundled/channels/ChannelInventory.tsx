@@ -5,7 +5,7 @@ import {
 } from "../../features/channel-navigation/new-message-route";
 import { WorkspaceNewMenu } from "./WorkspaceNewMenu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { visibleSoloRegions } from "./SoloRegions";
+import { SoloRegionCard, visibleSoloRegions } from "./SoloRegions";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
 import type { ContributionReader } from "../../features/conversation/contracts";
 import { SoloChatMenuItems } from "./SoloChatMenu";
@@ -67,9 +67,10 @@ import { useChannelRoster } from "../../features/relay/react";
 import { useMentionArchives } from "../../features/messages/use-mention-archives";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
-import type {
-  RegisteredSidebarSection,
-  SidebarSections,
+import {
+  soloRegionCardToken,
+  type RegisteredSidebarCard,
+  type SidebarSections,
 } from "../../features/channel-navigation/sidebar-sections-service";
 import {
   pluginRowSectionKey,
@@ -146,10 +147,12 @@ import {
   sidebarHome,
   sidebarDropRowKinds,
   orderContributedSidebarSections,
+  placeContributedSidebarCards,
+  mergeSidebarOrder,
   recentAt,
 } from "./sidebar-sections";
 import { activityTranscript } from "./working-agents";
-import { SidebarContributionSection } from "../../features/channel-navigation/SidebarContributionSection";
+import { SidebarCard } from "../../features/channel-navigation/SidebarCard";
 import {
   ContributionBoundary,
   contributionKey,
@@ -208,7 +211,9 @@ type Inventory = {
 };
 
 const noSubscription = () => () => {};
-const emptyContributions: readonly RegisteredSidebarSection[] = [];
+const sameOrder = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((key, index) => key === b[index]);
+const emptyContributions: readonly RegisteredSidebarCard[] = [];
 const noSidebarSections = () => emptyContributions;
 const emptyRowContributions: readonly RegisteredSidebarRows[] = [];
 const noSidebarRows = () => emptyRowContributions;
@@ -331,7 +336,13 @@ export function ChannelInventory({
     contributedSections?.snapshot ?? noSidebarSections,
     contributedSections?.snapshot ?? noSidebarSections,
   );
-  const contributions = chatsOnly ? noSidebarSections() : registeredSections;
+  const regionContributions = useMemo(
+    () =>
+      chatsOnly
+        ? registeredSections.filter((entry) => !!soloRegionCardToken(entry))
+        : registeredSections,
+    [chatsOnly, registeredSections],
+  );
   const chatIcon = useSyncExternalStore(
     chatIcons?.subscribe ?? noSubscription,
     () => chatIcons?.snapshot()[0]?.component,
@@ -499,6 +510,18 @@ export function ChannelInventory({
     newMessage(target.route?.params) !== undefined;
   const preparingDm = composingMessage ? handoff?.preparingDm : undefined;
   const regions = useSoloNavigation(queries);
+  const contributions = useMemo(
+    () =>
+      regionContributions.filter((entry) => {
+        const token = soloRegionCardToken(entry);
+        if (!token) return true;
+        const region = regions.regions.find(
+          (item) => item.source?.identity === token.identity,
+        );
+        return !!region && !region.hidden && region.reason !== "disabled";
+      }),
+    [regionContributions, regions.regions],
+  );
   const channelSectionKey = useCallback(
     (channelId: string) => {
       const data = queries.sidebarPreferences.snapshot().data;
@@ -716,9 +739,16 @@ export function ChannelInventory({
       channel.id ===
       (target.kind === "conversation" ? target.channelId : undefined),
   );
+  const shownSelected =
+    preserveSidebar || composingMessage ? undefined : current?.id;
   const composesChats = !!visibleSoloRegions(
     regions.regions,
-    sidebar.contributionOrder,
+    sidebar.soloRegionOrder ?? sidebar.contributionOrder,
+    (identity) =>
+      identity !== undefined &&
+      registeredSections.some(
+        (entry) => soloRegionCardToken(entry)?.identity === identity,
+      ),
   ).find((region) => region.source)?.source?.composeWorkspaces;
   // A region can compose ordinary chats. Mixed workspaces and Starred retain
   // their unified sidebar placement.
@@ -811,6 +841,9 @@ export function ChannelInventory({
   const removedRowFocus = useRef<
     { channelId: string; target: HTMLElement } | undefined
   >(undefined);
+  // Focus a mute-recovery notice asked for while a row menu was open. The menu
+  // returns focus to its own row on close, so it must return here instead.
+  const recoveryFocus = useRef<string | undefined>(undefined);
   const pendingCreate = useRef<ChannelSummary | undefined>(undefined);
   const [creatingSection, setCreatingSection] = useState(false);
   const createSectionTrigger = useRef<HTMLButtonElement>(null);
@@ -1101,6 +1134,7 @@ export function ChannelInventory({
                     kind: "channel",
                     channelId: channel.id,
                   }),
+                channel.id === shownSelected,
               ),
             }));
             const sorted = sortSidebarRows(
@@ -1113,7 +1147,14 @@ export function ChannelInventory({
               : { ...section, rows: sorted.map(({ channel }) => channel) };
           })
         : sections,
-    [sections, rowSortModes, sectionSort, rowUnread, queries.unread],
+    [
+      sections,
+      rowSortModes,
+      sectionSort,
+      rowUnread,
+      queries.unread,
+      shownSelected,
+    ],
   );
   // Conversations that wait on you lead each card that shows unreads first.
   const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
@@ -1235,55 +1276,194 @@ export function ChannelInventory({
   // Group drags land on the placement drop targets, so they need both writers.
   const orderWritable = placementWritable && preferences.sectionOrderWritable;
   const groupIds = workspaceSectionOrder(preferences.data);
-  const visibleGroupIds = shownSections.map(({ key }) => key);
-  // Saved order uses the same section keys as collapse and drag.
+  const topLevelGroupIds = groupIds.filter((key) => !workspaceFrames.has(key));
+  // Saved order uses the same section keys as collapse and drag. A Solo-region
+  // card without its own saved position inherits its legacy Solo region slot.
+  const effectiveContributionOrder = useMemo(() => {
+    const order = sidebar.contributionOrder;
+    const aliases = new Map<string, string>();
+    for (const entry of contributions) {
+      const token = soloRegionCardToken(entry);
+      if (!token) continue;
+      const cardKey = contributedSidebarSectionKey(entry.key);
+      const legacyKey = `solo-region:${token.key}`;
+      if (!order.includes(cardKey) && order.includes(legacyKey))
+        aliases.set(legacyKey, cardKey);
+    }
+    return aliases.size ? order.map((key) => aliases.get(key) ?? key) : order;
+  }, [sidebar.contributionOrder, contributions]);
   const orderedContributions = orderContributedSidebarSections(
     contributions.map((entry) => ({
       key: contributedSidebarSectionKey(entry.key),
       entry,
     })),
-    sidebar.contributionOrder,
+    effectiveContributionOrder,
   ).map(({ entry }) => entry);
-  const reorderContributions = (sectionKey: string, overKey: string) => {
-    const ids = orderedContributions.map(({ key }) =>
-      contributedSidebarSectionKey(key),
-    );
-    const from = ids.indexOf(sectionKey);
-    const to = ids.indexOf(overKey);
-    if (from < 0 || to < 0) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, sectionKey);
-    const activeKeys = new Set(ids);
-    const seenSavedKeys = new Set<string>();
-    const order: string[] = [];
-    let nextActive = 0;
-    for (const savedKey of sidebar.contributionOrder) {
-      if (!activeKeys.has(savedKey)) {
-        order.push(savedKey);
-        continue;
-      }
-      if (seenSavedKeys.has(savedKey)) continue;
-      seenSavedKeys.add(savedKey);
-      order.push(ids[nextActive++] ?? savedKey);
-    }
-    order.push(...ids.slice(nextActive));
-    sidebar.setContributionOrder(order);
-  };
+  const soloCards = visibleSoloRegions(
+    regions.regions,
+    sidebar.contributionOrder,
+    (identity) =>
+      identity !== undefined &&
+      registeredSections.some(
+        (entry) => soloRegionCardToken(entry)?.identity === identity,
+      ),
+  );
+  // Keep hidden Solo regions in the reorderable order so moving a built-in
+  // card past a sibling Solo card preserves which Solo plugin comes first.
+  const allSoloCardKeys = orderContributedSidebarSections(
+    regions.regions
+      .filter(
+        (region) =>
+          region.reason !== "disabled" &&
+          (!region.source ||
+            !registeredSections.some(
+              (entry) =>
+                soloRegionCardToken(entry)?.identity ===
+                region.source?.identity,
+            )),
+      )
+      .map((region) => ({ key: `solo-region:${region.key}` })),
+    sidebar.contributionOrder,
+  ).map(({ key }) => key);
+  const visibleCardKeys = new Set([
+    ...orderedContributions.map(({ key }) => contributedSidebarSectionKey(key)),
+    ...soloCards.map(({ key }) => `solo-region:${key}`),
+  ]);
+  const orderedCardKeys = orderContributedSidebarSections(
+    [
+      ...orderedContributions.map(({ key }) => ({
+        key: contributedSidebarSectionKey(key),
+      })),
+      ...allSoloCardKeys.map((key) => ({ key })),
+    ],
+    effectiveContributionOrder,
+  ).map(({ key }) => key);
+  // Plugin cards and Solo regions share the existing local placement owner,
+  // anchoring only to top-level built-in cards (not embedded workspaces).
+  const cardIndex = placeContributedSidebarCards(
+    topLevelGroupIds,
+    orderedCardKeys,
+    effectiveContributionOrder,
+  );
+  const indexOf = (key: string) =>
+    cardIndex.get(key) ?? topLevelGroupIds.indexOf(key);
+  const byIndex = (a: string, b: string) => indexOf(a) - indexOf(b);
+  // Every top-level reorderable key, shown or not, in sidebar order.
+  const sidebarOrder = [...topLevelGroupIds, ...cardIndex.keys()].sort(byIndex);
+  // The cards as shown: each built-in section keeps its place, and each plugin
+  // card goes in ahead of the first built-in section it sorts before.
+  const pendingCards = [...cardIndex.keys()]
+    .filter((key) => visibleCardKeys.has(key))
+    .sort(byIndex);
+  const shownOrder: string[] = [];
+  for (const { key } of shownSections) {
+    const at = topLevelGroupIds.indexOf(key);
+    while (at >= 0 && pendingCards[0] && indexOf(pendingCards[0]) < at)
+      shownOrder.push(pendingCards.shift() ?? "");
+    shownOrder.push(key);
+  }
+  shownOrder.push(...pendingCards);
   const moveGroup = (sectionId: string, to: number) => {
     const ids = groupIds.filter((id) => id !== sectionId);
     ids.splice(to, 0, sectionId);
     void preferences.reorderSections(sectionId, ids).catch(() => {});
   };
+  const cardOrder = useRef(sidebar.contributionOrder);
+  cardOrder.current = sidebar.contributionOrder;
+  const reorderSection = (sectionKey: string, overKey: string) => {
+    const card = cardIndex.has(sectionKey);
+    const order = [...sidebarOrder];
+    const from = order.indexOf(sectionKey);
+    const to = order.indexOf(overKey);
+    if (from < 0 || to < 0) {
+      if (!card) moveGroup(sectionKey, groupIds.indexOf(overKey));
+      return;
+    }
+    order.splice(from, 1);
+    order.splice(to, 0, sectionKey);
+    const previous = sidebar.contributionOrder;
+    const nextTopLevel = order.filter((key) => !cardIndex.has(key));
+    // A built-in move whose new order already places every card identically
+    // under the saved anchors needs no local card-order rewrite.
+    const sameBuiltInPlacement =
+      !card &&
+      cardIndex.size > 0 &&
+      (() => {
+        const placed = placeContributedSidebarCards(
+          nextTopLevel,
+          orderedCardKeys,
+          effectiveContributionOrder,
+        );
+        const at = (key: string) =>
+          placed.get(key) ?? nextTopLevel.indexOf(key);
+        return sameOrder(
+          [...nextTopLevel, ...placed.keys()].sort((a, b) => at(a) - at(b)),
+          order,
+        );
+      })();
+    const next =
+      cardIndex.size && !sameBuiltInPlacement
+        ? mergeSidebarOrder(
+            effectiveContributionOrder,
+            order,
+            topLevelGroupIds,
+            sectionKey,
+          )
+        : undefined;
+    const previousSoloOrder = sidebar.soloRegionOrder;
+    if (next) {
+      const priorSoloOrder = previousSoloOrder ?? [
+        ...previous.filter((key) => key.startsWith("solo-region:")),
+        ...allSoloCardKeys.filter((key) => !previous.includes(key)),
+      ];
+      const beforeSolo = sidebarOrder.filter((key) =>
+        key.startsWith("solo-region:"),
+      );
+      const afterSolo = order.filter((key) => key.startsWith("solo-region:"));
+      const nextSoloOrder =
+        sectionKey.startsWith("solo-region:") &&
+        !sameOrder(beforeSolo, afterSolo)
+          ? next.filter((key) => key.startsWith("solo-region:"))
+          : priorSoloOrder;
+      sidebar.setContributionOrder(next, nextSoloOrder);
+    }
+    if (card) return;
+    const topLevelSet = new Set(topLevelGroupIds);
+    const leadingEmbedded: string[] = [];
+    const afterTopLevel = new Map<string, string[]>();
+    let lastTop: string | undefined;
+    for (const key of groupIds) {
+      if (topLevelSet.has(key)) lastTop = key;
+      else if (lastTop === undefined) leadingEmbedded.push(key);
+      else
+        afterTopLevel.set(lastTop, [
+          ...(afterTopLevel.get(lastTop) ?? []),
+          key,
+        ]);
+    }
+    const ids = [
+      ...leadingEmbedded,
+      ...nextTopLevel.flatMap((key) => [
+        key,
+        ...(afterTopLevel.get(key) ?? []),
+      ]),
+    ];
+    if (ids.every((key, index) => key === groupIds[index])) return;
+    void preferences.reorderSections(sectionKey, ids).catch(() => {
+      // The sections fall back to their saved order; put the cards back
+      // beside them, unless the order has changed again since.
+      if (next && sameOrder(cardOrder.current, next))
+        sidebar.setContributionOrder(previous, previousSoloOrder);
+    });
+  };
   const sectionMove = (key: string) => {
-    if (!orderWritable) return undefined;
-    const index = visibleGroupIds.indexOf(key);
-    const previous = visibleGroupIds[index - 1];
-    const next = visibleGroupIds[index + 1];
+    if (!cardIndex.has(key) && !orderWritable) return undefined;
+    const index = shownOrder.indexOf(key);
+    const previous = shownOrder[index - 1];
+    const next = shownOrder[index + 1];
     return {
-      up: previous
-        ? () => moveGroup(key, groupIds.indexOf(previous))
-        : undefined,
-      down: next ? () => moveGroup(key, groupIds.indexOf(next)) : undefined,
+      ...(previous ? { up: () => reorderSection(key, previous) } : {}),
+      ...(next ? { down: () => reorderSection(key, next) } : {}),
     };
   };
   const setSectionFilter = (
@@ -1488,6 +1668,7 @@ export function ChannelInventory({
         pluginRowSectionKey(channel, sectionKey),
         rowUnread.get(channel.id) ??
           queries.unread.snapshot({ kind: "channel", channelId: channel.id }),
+        channel.id === shownSelected,
       ),
     ))
       actions.push(
@@ -1597,6 +1778,7 @@ export function ChannelInventory({
     ) => {
       readAction.reset();
       removedRowFocus.current = undefined;
+      recoveryFocus.current = undefined;
       setActingOn(channel.id);
       openMenu(channel, sectionKey, anchor, triggerId);
     },
@@ -1670,7 +1852,13 @@ export function ChannelInventory({
   const muteRecovery = handoff?.muteRecovery;
   useLayoutEffect(() => {
     if (!muteRecovery) return;
-    const callbacks = { focus: setRowFocus, closeMenu: closeRowMenu };
+    const callbacks = {
+      focus: (channelId: string) => {
+        if (currentRowMenu.current) recoveryFocus.current = channelId;
+        setRowFocus(channelId);
+      },
+      closeMenu: closeRowMenu,
+    };
     muteRecovery.current = callbacks;
     return () => {
       if (muteRecovery.current === callbacks) muteRecovery.current = undefined;
@@ -1682,6 +1870,14 @@ export function ChannelInventory({
       pendingCreate.current = undefined;
     }
   }, []);
+  const rowFocusState = useRef({
+    channelSectionKey,
+    collapsed: sidebar.collapsed,
+  });
+  rowFocusState.current = {
+    channelSectionKey,
+    collapsed: sidebar.collapsed,
+  };
   const rowFocusTarget = useCallback(
     (channelId: string) => {
       const list = sidebar.list.current;
@@ -1689,21 +1885,25 @@ export function ChannelInventory({
         (candidate) => candidate.dataset.channelId === channelId,
       );
       if (row) return row;
-      const sectionKey = channelSectionKey(channelId);
-      if (!sidebar.collapsed.includes(sectionKey)) return;
+      const { channelSectionKey: sectionFor, collapsed } =
+        rowFocusState.current;
+      const sectionKey = sectionFor(channelId);
+      if (!collapsed.includes(sectionKey)) return;
       return list?.querySelector<HTMLElement>(
         `[data-sidebar-section="${CSS.escape(sectionKey)}"] :is(details > summary, button[aria-expanded]:not([aria-haspopup]))`,
       );
     },
-    [channelSectionKey, sidebar.collapsed, sidebar.list],
+    [sidebar.list],
   );
   const rowMenuFinalFocus = useCallback(
     (channelId: string) =>
       pendingCreate.current
         ? false
-        : removedRowFocus.current?.channelId === channelId
-          ? removedRowFocus.current.target
-          : (rowFocusTarget(channelId) ?? false),
+        : recoveryFocus.current
+          ? (rowFocusTarget(recoveryFocus.current) ?? false)
+          : removedRowFocus.current?.channelId === channelId
+            ? removedRowFocus.current.target
+            : (rowFocusTarget(channelId) ?? false),
     [rowFocusTarget],
   );
   const sidebarFocusFallback = useCallback(
@@ -2068,11 +2268,7 @@ export function ChannelInventory({
                 : undefined,
             );
         }}
-        onReorder={(sectionKey, overKey) =>
-          sectionKey.startsWith("plugin:")
-            ? reorderContributions(sectionKey, overKey)
-            : moveGroup(sectionKey, groupIds.indexOf(overKey))
-        }
+        onReorder={reorderSection}
         overlay={(id, group) => {
           if (group) {
             const section = sections.find(({ key }) => key === id);
@@ -2081,18 +2277,38 @@ export function ChannelInventory({
               : orderedContributions.find(
                   ({ key }) => contributedSidebarSectionKey(key) === id,
                 );
-            const title = section?.title ?? contribution?.title;
+            const region = soloCards.find(
+              ({ key }) => `solo-region:${key}` === id,
+            );
+            const title =
+              section?.title ?? contribution?.title ?? region?.title;
             if (!title) return null;
+            const contributionIcon =
+              contribution?.icon ??
+              (() => {
+                const token = contribution
+                  ? soloRegionCardToken(contribution)
+                  : undefined;
+                return token
+                  ? regions.regions.find(
+                      (item) => item.source?.identity === token.identity,
+                    )?.source?.icon
+                  : undefined;
+              })();
             return (
               <>
                 {section?.icon ? (
                   <SidebarGroupIcon icon={section.icon} session={queries} />
-                ) : contribution?.icon ? (
+                ) : contribution && contributionIcon ? (
                   <ContributionBoundary
                     key={contributionKey(contribution)}
                     fallback={null}
                   >
-                    {contribution.icon}
+                    {contributionIcon}
+                  </ContributionBoundary>
+                ) : region?.source?.icon ? (
+                  <ContributionBoundary fallback={null}>
+                    {region.source.icon}
                   </ContributionBoundary>
                 ) : null}
                 <span className={styles.sectionTitle}>{title}</span>
@@ -2111,20 +2327,24 @@ export function ChannelInventory({
         }}
       >
         <TeamSidebarSections
+          order={{
+            position: (key) => shownOrder.indexOf(key),
+            index: indexOf,
+            move: sectionMove,
+          }}
           value={[
-            ...shownSections.map((section, index) => ({
+            ...shownSections.map((section) => ({
               id: section.key,
               title: section.title,
-              defaultPosition: index,
+              defaultPosition: shownOrder.indexOf(section.key),
               element: (
                 <TeamSidebarSection
                   render={() =>
                     section.key === SIDEBAR_PAGES_SECTION ? (
                       <DroppableSidebarSection
                         key={section.key}
-                        groupIndex={groupIds.indexOf(section.key)}
+                        groupIndex={topLevelGroupIds.indexOf(section.key)}
                         // A section drop target that accepts no rows.
-                        disabled={false}
                         accepts={[]}
                         reorderable={orderWritable}
                         move={sectionMove(section.key)}
@@ -2139,12 +2359,14 @@ export function ChannelInventory({
                     ) : (
                       <DroppableSidebarSection
                         key={section.key}
-                        groupIndex={groupIds.indexOf(section.key)}
-                        disabled={
-                          !placementWritable ||
-                          !sidebarDropRowKinds(section.key).length
+                        groupIndex={topLevelGroupIds.indexOf(section.key)}
+                        // Cards still land beside it when rows can't move:
+                        // a card's place is local.
+                        accepts={
+                          placementWritable
+                            ? sidebarDropRowKinds(section.key)
+                            : []
                         }
-                        accepts={sidebarDropRowKinds(section.key)}
                         reorderable={orderWritable}
                         move={sectionMove(section.key)}
                         sectionKey={section.key}
@@ -2510,17 +2732,30 @@ export function ChannelInventory({
                 />
               ),
             })),
-            ...orderedContributions.map((entry, index) => {
+            ...orderedContributions.map((entry) => {
               const sectionKey = contributedSidebarSectionKey(entry.key);
-              const previousKey = orderedContributions[index - 1]?.key;
-              const nextKey = orderedContributions[index + 1]?.key;
-              const reorderable = contributions.length > 1;
+              const reorderable = shownOrder.length > 1;
+              const isSoloRegion = !!soloRegionCardToken(entry);
               return {
                 id: sectionKey,
                 title: entry.title,
-                defaultPosition: shownSections.length + index,
-                element: (
-                  <SidebarContributionSection
+                defaultPosition: shownOrder.indexOf(sectionKey),
+                element: isSoloRegion ? (
+                  <SoloRegionCard
+                    key={entry.key}
+                    entry={entry}
+                    session={queries}
+                    scope={scope}
+                    navigator={navigator}
+                    target={target}
+                    sidebar={sidebar}
+                    pendingClick={pendingChatClick}
+                    groupIndex={indexOf(sectionKey)}
+                    reorderable={reorderable}
+                    move={reorderable ? sectionMove(sectionKey) : undefined}
+                  />
+                ) : (
+                  <SidebarCard
                     key={entry.key}
                     entry={entry}
                     registry={contributedSections ?? emptySidebarSections}
@@ -2528,33 +2763,10 @@ export function ChannelInventory({
                     target={target}
                     open={!sidebar.collapsed.includes(sectionKey)}
                     onToggle={(open) => sidebar.toggle(sectionKey, open)}
-                    groupIndex={index}
+                    groupIndex={indexOf(sectionKey)}
                     reorderable={reorderable}
                     onRowsCommitted={sidebar.retryReveal}
-                    move={
-                      reorderable
-                        ? {
-                            ...(previousKey
-                              ? {
-                                  up: () =>
-                                    reorderContributions(
-                                      sectionKey,
-                                      contributedSidebarSectionKey(previousKey),
-                                    ),
-                                }
-                              : {}),
-                            ...(nextKey
-                              ? {
-                                  down: () =>
-                                    reorderContributions(
-                                      sectionKey,
-                                      contributedSidebarSectionKey(nextKey),
-                                    ),
-                                }
-                              : {}),
-                          }
-                        : undefined
-                    }
+                    move={reorderable ? sectionMove(sectionKey) : undefined}
                   />
                 ),
               };
@@ -2811,6 +3023,7 @@ export function ChannelInventory({
             if (!open) {
               const closedId = lastActionsMenu.current?.channelId;
               lastActionsMenu.current = undefined;
+              recoveryFocus.current = undefined;
               if (closedId) rowMenuClosed(closedId);
             }
           }}

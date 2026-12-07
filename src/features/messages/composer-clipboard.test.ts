@@ -106,7 +106,7 @@ it("reads its own blocks and marks back as nodes, with anchors and breaks as tex
         content: [
           {
             type: "list_item",
-            attrs: { spread: false },
+            attrs: { spread: false, checked: null },
             content: [
               {
                 type: "paragraph",
@@ -236,7 +236,7 @@ it("pastes text whose picture rides beside it, and attaches every other file", (
   expect(pastedFiles(null)).toEqual([]);
 });
 
-it("keeps default chat clipboard output when document list metadata is present", () => {
+it("preserves document task state when copying and pasting a list", () => {
   const tree = doc.create(null, [
     paragraph.create(null, [
       composerSchema.text("First"),
@@ -245,11 +245,11 @@ it("keeps default chat clipboard output when document list metadata is present",
     ]),
     bullet_list.create({ spread: true }, [
       list_item.create(
-        null,
+        { checked: true },
         paragraph.create(null, composerSchema.text("One")),
       ),
       list_item.create(
-        null,
+        { checked: false },
         paragraph.create(null, composerSchema.text("Two")),
       ),
     ]),
@@ -260,8 +260,11 @@ it("keeps default chat clipboard output when document list metadata is present",
     '<div data-buzz-copy="composer"><p>First<br>Second</p><ul><li><p>One</p></li><li><p>Two</p></li></ul></div>',
   );
   const copied = composerClipboard(tree, document, "document");
+  expect(copied.text).toBe("First\\\nSecond\n\n- [x] One\n\n- [ ] Two");
+  expect(buzzCopyDocument(copied.html, "document")?.eq(tree)).toBe(true);
   const imported = buzzCopyDocument(copied.html);
   expect(imported?.lastChild?.attrs.spread).toBe(false);
+  expect(imported?.lastChild?.firstChild?.textContent).toBe("[x] One");
 });
 
 it.each(["chat", "document"] as const)(
@@ -465,6 +468,20 @@ it("keeps full bare URLs and bare host paths intact when HTML links only the hos
       "Check example.com",
     ),
   ).toBe("Check [example.com](https://example.com/docs)");
+});
+
+it("pastes text past the parse limits without external links", () => {
+  // The scan has no tree to find the code block in.
+  const deep = `${"- ".repeat(51)}x`;
+  const code =
+    '<pre><code><a href="https://example.com/">guide</a></code></pre>';
+  expect(externalLinkMarkdown(code, "```\nguide\n```")).toBeUndefined();
+  expect(
+    externalLinkMarkdown(
+      `<p>${deep}</p>${code}`,
+      `${deep}\n\n\`\`\`\nguide\n\`\`\``,
+    ),
+  ).toBeUndefined();
 });
 
 it("skips external links whose labels align ambiguously across extra UI text", () => {

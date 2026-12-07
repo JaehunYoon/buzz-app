@@ -46,17 +46,17 @@ import { type Facts, LAYOUT } from "../../features/agent-harness/sections";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
 import { hasOwnEnv } from "../agents/agent-env";
 import { type AgentReads, workflowMarked } from "../../features/agents/reads";
-import {
-  ownerLabel,
-  ownerRows,
-  ownerTurns,
-} from "../../features/agents/owner-view";
+import { ownerLabel, ownerTurns } from "../../features/agents/owner-view";
 import type { TranscriptTurn } from "../../features/agents/activity-transcript";
 import {
   EACH_TURN,
   sessionPrompts,
 } from "../../features/agents/session-prompts";
-import { localStore, type AgentStore } from "../../features/agents/store";
+import {
+  localStore,
+  storeMemo,
+  type AgentStore,
+} from "../../features/agents/store";
 import {
   conversationFolder,
   conversationKey,
@@ -295,9 +295,7 @@ type Active = {
   activity: Map<string, Request>;
   /** Steered input may not have been consumed by the running inference yet. */
   actionAmbiguous?: boolean;
-  /** The first delivery's gateway route revision, channel and thread: a
-   * request steers in only with the same ones, and then runs under the
-   * turn's frozen headers. */
+  /** Gateway compatibility for steering under the turn's frozen headers. */
   gateway?: string | undefined;
 };
 /** A watch or timer turn on an ephemeral thread of its own. Its tools have
@@ -317,14 +315,14 @@ type Once = {
 type Next = {
   request: TextRequest;
   began: Promise<Active | undefined>;
+  active?: Active;
+  steering: Promise<void>;
   begin: (active?: Active) => void;
 };
 type Lane = {
   tail: Promise<void>;
-  /** Turns waiting on `tail` to start; steering past them would reorder. */
-  queued: number;
-  /** The latest of them. */
-  next?: Next;
+  /** Turns waiting on `tail` to start. */
+  queued: Next[];
   /** Messages behind a turn, each steered or queued in arrival order. */
   steering: Promise<void>;
   /** How many of them are still being placed. */
@@ -436,7 +434,7 @@ function laneFor(entry: Entry, key: string, community: boolean) {
             ...[...entry.lanes.values()].map((other) => other.tail),
           ]).then(() => {})
         : entry.after,
-      queued: 0,
+      queued: [],
       steering: Promise.resolve(),
       behind: 0,
     };
@@ -671,7 +669,26 @@ export class CodexRuntime {
     /** The gateway's routes while Codex's gateway mode is on; without
      * them no turn or compaction consults the gateway. */
     private readonly routes?: CodexRoutes,
-  ) {}
+  ) {
+    // Saved bindings and execution pointers are what `sessions` lists. An
+    // `add` can keep another program's value once it settles.
+    const store = this.storage;
+    const written = <T>(write: () => Promise<T>) => {
+      this.listing++;
+      return write().finally(() => this.listing++);
+    };
+    this.storage = Object.freeze({
+      keys: () => store.keys(),
+      get: (key: string) => store.get(key),
+      read: (key: string) => store.read(key),
+      scan: (prefix: string) => store.scan(prefix),
+      set: (key: string, value: string | null) =>
+        written(() => store.set(key, value)),
+      add: (key: string, value: string) => written(() => store.add(key, value)),
+      ...(store.revision && { revision: store.revision.bind(store) }),
+    });
+    this.executionBindings = storeMemo(this.storage);
+  }
   /** The folder a plugin gave the conversation, if any. Only the local
    * runtime keeps them; an execution target's conversations refuse one. */
   private folder(
@@ -832,11 +849,12 @@ export class CodexRuntime {
             .filter((entry) => entry.agent === agent)
             .flatMap((entry) => entry.runtime.sessions(agent)),
         );
-        for (const listener of this.listeners) listener();
+        this.announce(runtime.detailOnly);
       };
       runtime.entry(agent, scope, saved);
       runtime.subscribe(update);
       this.remote.set(key, { agent, runtime, execution });
+      this.listing++;
       execution.signal.addEventListener(
         "abort",
         () => {
@@ -1250,13 +1268,44 @@ export class CodexRuntime {
   private status(agent: AgentKey, key: string, status: string, detail = "") {
     // A stopped agent's draining turns don't bring its sessions back.
     if (!this.entries.has(agent)) return;
-    const others = this.sessions(agent).filter((view) => view.key !== key);
-    this.views.set(agent, [
-      ...others.slice(-31),
-      { key, status, detail: detail.slice(0, 4000) },
-    ]);
-    for (const listener of this.listeners) listener();
+    const views = this.sessions(agent);
+    const view = { key, status, detail: detail.slice(0, 4000) };
+    const others = views.filter((other) => other.key !== key);
+    this.views.set(agent, [...others.slice(-31), view]);
+    // The session list uses the order of saved conversations. An existing
+    // view with the same status affects it only if another view is evicted.
+    this.announce(
+      views.length <= 32 &&
+        views.find((other) => other.key === key)?.status === status,
+    );
   }
+  /** Whether the notification under way changes only a session's detail. */
+  private detailOnly = false;
+  /** What `sessions` lists may have changed since this count, on a write to
+   * saved bindings or a change of held runtimes or inventory reads. */
+  private listing = 0;
+  private announce(detailOnly = false) {
+    const prior = this.detailOnly;
+    this.detailOnly = detailOnly;
+    try {
+      for (const listener of this.listeners) listener();
+    } finally {
+      this.detailOnly = prior;
+    }
+  }
+  /** `subscribe` for readers of `sessions`' statuses and saved
+   * conversations, not their details: each listing reads every saved
+   * conversation, so a change of detail alone does not call `listener`. */
+  subscribeSessions = (listener: () => void) => {
+    let heard = this.listing;
+    return this.subscribe(() => {
+      if (this.detailOnly && heard === this.listing) return;
+      heard = this.listing;
+      listener();
+    });
+  };
+  /** The owner's current channel list determines which sessions are visible. */
+  notifySessions = () => this.announce();
   private source(agent: AgentKey, key: string, request: Request) {
     // A standalone wake has no channel to authorize.
     if (request.conversation.channelId === COMMUNITY_SESSION) return;
@@ -1364,7 +1413,10 @@ export class CodexRuntime {
           remote.runtime.dispose();
           await this.disposeExecution(agent, remote.execution);
         }
-        if (this.remote.get(key) === remote) this.remote.delete(key);
+        if (this.remote.get(key) === remote) {
+          this.remote.delete(key);
+          this.listing++;
+        }
       }),
     ]).then(async (results) => {
       const disposed = await Promise.allSettled(
@@ -1478,6 +1530,7 @@ export class CodexRuntime {
     this.inventories.clear();
     this.inventoryReads.clear();
     this.inventoryVersions.clear();
+    this.shown.clear();
     for (const entry of this.entries.values()) entry.abort.abort();
     this.entries.clear();
     this.views.clear();
@@ -1538,7 +1591,7 @@ export class CodexRuntime {
             void this.shutdown(agent.key, server).catch(() => undefined);
         });
         try {
-          // Buzz's home, as `codex.sh run` sets it, so the engine's state and
+          // Buzz's home, as the launcher sets it, so the engine's state and
           // sign-in are not the user's `~/.codex`; no home, no engine.
           const home = await buzzHome(this.spawn);
           return await rpc.open(
@@ -1793,7 +1846,7 @@ export class CodexRuntime {
           this.sessionRecord(text).key,
         );
         rows.push(
-          ...this.savedConversations(
+          ...this.savedRows(
             agent,
             this.load(key, await this.storage.read(key), true),
           ),
@@ -1801,56 +1854,75 @@ export class CodexRuntime {
       }
       rows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
     }
-    if (!this.disposed && this.inventoryReads.get(agent) === request)
+    if (!this.disposed && this.inventoryReads.get(agent) === request) {
+      const prior = this.inventories.get(agent) ?? null;
       this.inventories.set(agent, rows);
+      if (JSON.stringify(rows) !== JSON.stringify(prior)) this.announce();
+    }
     return rows
       ? this.withHeldConversations(agent, rows)
       : this.localConversations(agent);
   }
+  /** Each agent's saved execution bindings, read again only once agent
+   * storage changes: `sessions` lists every agent's on each change. */
+  private readonly executionBindings: ReturnType<
+    typeof storeMemo<Record<string, Saved>[]>
+  >;
   conversationVersion = (agent: AgentKey) =>
     this.inventoryVersions.get(agent) ?? 0;
   /** The last observed bindings, most recently used first. */
-  conversations(agent: AgentKey): SavedConversation[] {
+  conversations(
+    agent: AgentKey,
+    observed?: Map<string, boolean>,
+  ): SavedConversation[] {
     if (this.inventories.has(agent)) {
       const rows = this.inventories.get(agent);
       return rows
-        ? this.withHeldConversations(agent, rows)
-        : this.localConversations(agent);
+        ? this.withHeldConversations(agent, rows, observed)
+        : this.localConversations(agent, observed);
     }
     if (this.execution) {
       const scope = this.reads(agent)?.scope;
       if (scope) {
         const prefix = `buzz.codex.sessions.execution.v1:${scope}:${agent}:`;
-        const remote = this.storage
-          .keys()
-          .filter((key) => key.startsWith(prefix))
-          .flatMap((key) => {
-            const stored = this.storage.get(key);
-            if (!stored) return [];
-            return this.savedConversations(
-              agent,
-              this.load(
-                this.storageKey(scope, agent, this.sessionRecord(stored).key),
-              ),
-            );
-          })
+        const remote = this.executionBindings(prefix, () =>
+          this.storage
+            .keys()
+            .filter((key) => key.startsWith(prefix))
+            .flatMap((key) => {
+              const stored = this.storage.get(key);
+              if (!stored) return [];
+              return [
+                this.load(
+                  this.storageKey(scope, agent, this.sessionRecord(stored).key),
+                ),
+              ];
+            }),
+        )
+          .flatMap((saved) => this.savedRows(agent, saved))
           .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
-        const conversations = this.withHeldConversations(agent, remote);
+        const conversations = this.withHeldConversations(
+          agent,
+          remote,
+          observed,
+        );
         if (conversations.length) return conversations;
       }
     }
-    return this.localConversations(agent);
+    return this.localConversations(agent, observed);
   }
   private withHeldConversations(
     agent: AgentKey,
     saved: readonly SavedConversation[],
+    observed?: Map<string, boolean>,
   ) {
     const held = [...this.remote.values()]
       .filter((entry) => entry.agent === agent)
-      .flatMap((entry) => entry.runtime.conversations(agent));
-    return [
+      .flatMap((entry) => entry.runtime.conversations(agent, observed));
+    const rows = [
       ...new Map([...saved, ...held].map((row) => [row.key, row])).values(),
     ].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+    return this.visibleRows(agent, rows, observed);
   }
   mayRestartForBaseInstructions(agent: AgentKey, scope: string) {
     return Object.values(this.localBindings(agent, scope)).some(
@@ -1864,12 +1936,30 @@ export class CodexRuntime {
       (scope === undefined ? {} : this.load(this.storageKey(scope, agent)))
     );
   }
-  private localConversations(agent: AgentKey) {
-    return this.savedConversations(agent, this.localBindings(agent));
+  private localConversations(agent: AgentKey, observed?: Map<string, boolean>) {
+    return this.visibleRows(
+      agent,
+      this.savedRows(agent, this.localBindings(agent)),
+      observed,
+    );
   }
-  private savedConversations(agent: AgentKey, saved: Record<string, Saved>) {
+  private visibleRows(
+    agent: AgentKey,
+    rows: readonly SavedConversation[],
+    observed?: Map<string, boolean>,
+  ) {
     const reads = this.reads(agent);
-    const rows = Object.entries(saved)
+    return rows.flatMap((row) => {
+      const readable =
+        observed?.get(row.channelId) ??
+        reads?.ownerReadable(row.channelId) === true;
+      if (!row.community) observed?.set(row.channelId, readable);
+      if (!readable && !row.community) return [];
+      return [{ ...row, ...(readable && reads?.channelLabel(row.channelId)) }];
+    });
+  }
+  private savedRows(agent: AgentKey, saved: Record<string, Saved>) {
+    return Object.entries(saved)
       .reverse()
       .flatMap(([key, { threadId, at }]) => {
         try {
@@ -1888,7 +1978,6 @@ export class CodexRuntime {
               key,
               channelId,
               ...(community ? { community: true as const } : {}),
-              ...ownerLabel(reads, channelId),
               ...(root === "channel" ? {} : { root }),
               threadId,
               ...(at === undefined ? {} : { at }),
@@ -1899,7 +1988,6 @@ export class CodexRuntime {
         }
       })
       .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
-    return ownerRows(rows, reads);
   }
   /** A display name for a pubkey in the agent's community, if known. */
   name(agent: AgentKey, pubkey: string) {
@@ -2000,8 +2088,8 @@ export class CodexRuntime {
     // channels into the channel_* tools; v17 split members into the
     // member_* tools; v18 adds search and removes read's q; v19 replaces
     // solo_workspace_list with workspace_list and adds channel_move; v20
-    // adds canvas versions.
-    return `buzz.codex.sessions.v20:${scope}:${agent}${sessionKey ? `:session:${sessionKey}` : ""}`;
+    // adds canvas versions; v21 adds workspace lookups.
+    return `buzz.codex.sessions.v21:${scope}:${agent}${sessionKey ? `:session:${sessionKey}` : ""}`;
   }
   private save(request: Request, entry: Entry, key: string, saved: Saved) {
     // Reinserted so the bounded set keeps the most recently used bindings.
@@ -2150,7 +2238,7 @@ export class CodexRuntime {
       delete lane.voiceOpening;
       if (
         !lane.active &&
-        !lane.queued &&
+        !lane.queued.length &&
         !lane.behind &&
         !lane.voice &&
         entry.lanes.get(key) === lane
@@ -2214,7 +2302,11 @@ export class CodexRuntime {
           await loaded.bridge?.close();
         }
         delete lane.voice;
-        if (!lane.active && !lane.queued && entry.lanes.get(key) === lane)
+        if (
+          !lane.active &&
+          !lane.queued.length &&
+          entry.lanes.get(key) === lane
+        )
           entry.lanes.delete(key);
       })();
       if (rejected && lane.voice) {
@@ -2385,7 +2477,6 @@ export class CodexRuntime {
             const previous = lane.tail;
             const delegated = this.execute(
               { ...request, adopted: p.turn.id },
-              "",
               key,
               lane,
               entry,
@@ -2742,11 +2833,22 @@ export class CodexRuntime {
     const communityLane =
       settings.scope === "community" ? laneFor(entry, key, true) : undefined;
     const activeCommunityTurn = communityLane?.active;
+    // A follow-up can steer across the shared session unless its conversation
+    // already has a turn waiting. Keep that conversation's inputs in order.
     const nextCommunityTurn = communityLane?.queued
-      ? communityLane.next
-      : undefined;
+      .slice()
+      .reverse()
+      .find(
+        ({ request: queued }) =>
+          queued.conversation.channelId === request.conversation.channelId &&
+          queued.replyRoot === request.replyRoot,
+      );
+    const incomingGateway = gatewayMark(request.gateway, !!communityLane);
     const communityTarget =
       nextCommunityTurn?.request ?? activeCommunityTurn?.reply;
+    const targetGateway = nextCommunityTurn
+      ? gatewayMark(nextCommunityTurn.request.gateway, true)
+      : activeCommunityTurn?.gateway;
     const targetModel = nextCommunityTurn
       ? nextCommunityTurn.request.model
       : activeCommunityTurn?.model;
@@ -2761,6 +2863,9 @@ export class CodexRuntime {
         communityLane.voice ||
         communityLane.voiceOpening ||
         communityTarget.unaddressed ||
+        // Reserve incompatible deliveries immediately so later admissions
+        // can see the actual queue while the current turn is still running.
+        incomingGateway !== targetGateway ||
         (request.model && request.model !== targetModel) ||
         (request.effort && request.effort !== targetEffort));
     entry.waiting.add(request);
@@ -2793,14 +2898,13 @@ export class CodexRuntime {
         if (admittedCanvas) request.canvas = admittedCanvas;
         else delete request.canvas;
         if (queueCommunity) return;
-        const text = textOf(request.event, agent.name);
         const lane = laneFor(entry, key, false);
-        if (lane.active || lane.queued || lane.behind) {
+        if (lane.active || lane.queued.length || lane.behind) {
           const current = lane;
           let queued = false;
           const queue = () => {
             queued = true;
-            this.start(request, text, key, current, entry);
+            this.start(request, key, current, entry);
           };
           const steer = async (active: Active) => {
             try {
@@ -2823,16 +2927,21 @@ export class CodexRuntime {
                 (request.model && request.model !== active.model) ||
                 (request.effort && request.effort !== active.effort) ||
                 // A steered request runs under the turn's frozen headers,
-                // which name the turn's first message. One routed otherwise,
-                // a gateway delivery into an ordinary turn or the reverse, or
-                // another Buzz thread of a channel-scoped session, runs as its
-                // own turn.
-                gatewayMark(request.gateway) !== active.gateway
+                // which name the turn's first message. A route change, a
+                // change in attribution mode, or another thread in a
+                // channel-scoped session requires its own turn.
+                incomingGateway !== active.gateway
               ) {
                 queue();
                 return;
               }
-              const context = await this.history(request, entry.abort.signal);
+              const shown: string[] = [];
+              const context = await this.history(
+                request,
+                entry.abort.signal,
+                active.threadId,
+                shown,
+              );
               const wake = request.wake && {
                 ...request.wake,
                 text: (await request.wakeText?.()) ?? request.wake.text,
@@ -2864,7 +2973,7 @@ export class CodexRuntime {
                 threadId: active.threadId,
                 expectedTurnId: active.turnId,
                 input: input(
-                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, text, true, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
+                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, true, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
                 ),
               });
               request.steering = steered.then(
@@ -2872,6 +2981,10 @@ export class CodexRuntime {
                 () => void delete request.steering,
               );
               await steered;
+              this.keepShown(active.threadId, request, [
+                ...shown,
+                ...(request.wake ? [] : [request.event.id]),
+              ]);
               if (communityLane)
                 entry.project.resolve(
                   request.conversation.channelId,
@@ -2923,38 +3036,48 @@ export class CodexRuntime {
           };
           current.behind++;
           // Startup and history reads stay ordered without holding Agents delivery.
-          const accepted = current.steering
+          const activeTarget = nextCommunityTurn
+            ? nextCommunityTurn.active
+            : activeCommunityTurn;
+          const accepted = (
+            activeTarget?.steering ??
+            nextCommunityTurn?.steering ??
+            current.steering
+          )
             .then(async () => {
+              if (activeTarget) return steer(activeTarget);
               // Behind a queued turn, a message joins it once it starts, so a
               // backlog clears in one turn rather than one turn per message.
-              const active = communityLane
-                ? await (nextCommunityTurn?.began ?? activeCommunityTurn)
-                : current.queued
-                  ? await current.next?.began
-                  : current.active;
+              const active = await (nextCommunityTurn?.began ??
+                current.queued.at(-1)?.began ??
+                current.active);
               if (!active) return queue();
               const steered = steer(active);
-              // The turn ends only once what it may take in is placed.
-              active.steering = Promise.all([
-                active.steering,
-                steered.catch(() => {}),
-              ]).then(() => {});
+              if (!nextCommunityTurn) {
+                active.steering = Promise.all([
+                  active.steering,
+                  steered.catch(() => {}),
+                ]).then(() => {});
+              }
               await steered;
             })
             .finally(() => current.behind--);
-          current.steering = accepted.catch((error) =>
+          const settled = accepted.catch((error) =>
             console.error("Codex steering failed", error),
           );
-          if (communityLane) await current.steering;
+          if (activeTarget) activeTarget.steering = settled;
+          else if (nextCommunityTurn) nextCommunityTurn.steering = settled;
+          else current.steering = settled;
+          // Queued follow-ups wait without holding later deliveries.
+          if (communityLane && !nextCommunityTurn) await settled;
           return;
         }
-        this.start(request, text, key, lane, entry);
+        this.start(request, key, lane, entry);
       },
     );
     if (queueCommunity)
       this.start(
         request,
-        textOf(request.event, agent.name),
         key,
         communityLane,
         entry,
@@ -3078,7 +3201,6 @@ export class CodexRuntime {
         );
         const job = this.start(
           request,
-          "",
           key,
           lane,
           entry,
@@ -3434,25 +3556,25 @@ export class CodexRuntime {
 
   private start(
     request: TextRequest,
-    text: string,
     key: string,
     lane: Lane,
     entry: Entry,
     admitted?: Promise<boolean>,
   ) {
     const current = lane;
-    current.queued++;
     let began!: (active?: Active) => void;
     const next: Next = {
       request,
       began: new Promise((resolve) => (began = resolve)),
+      steering: Promise.resolve(),
       begin: (active) => {
         next.begin = () => {};
-        current.queued--;
+        if (active) next.active = active;
+        current.queued.splice(current.queued.indexOf(next), 1);
         began(active);
       },
     };
-    current.next = next;
+    current.queued.push(next);
     const job = lane.tail
       .catch(() => undefined)
       .then(async () => {
@@ -3498,7 +3620,7 @@ export class CodexRuntime {
         try {
           await entry.after;
           // A rerun waits for the retired Huddle seat to let go of the lane.
-          while (await this.execute(request, text, key, current, entry, next))
+          while (await this.execute(request, key, current, entry, next))
             await current.voice?.rejectedSpeechClosing;
         } catch (error) {
           request.failActivity(message(error));
@@ -3539,7 +3661,31 @@ export class CodexRuntime {
       });
     return job;
   }
-  private async history(request: TextRequest, signal: AbortSignal) {
+  /** What each Codex thread was given of each Buzz conversation, by
+   * `shownKey`. In memory only: after an app restart a thread gets one full
+   * history again. A fresh Codex thread has a new ID, so it starts empty. */
+  private readonly shown = new Map<string, Set<string>>();
+  private shownKey(threadId: string, request: TextRequest) {
+    return `${threadId}\0${request.conversation.channelId}\0${request.conversation.root ?? ""}`;
+  }
+  /** Keeps what a delivered turn's history gave its Codex thread. */
+  private keepShown(
+    threadId: string | undefined,
+    request: TextRequest,
+    ids: string[],
+  ) {
+    if (!threadId || !ids.length) return;
+    const key = this.shownKey(threadId, request);
+    const shown = this.shown.get(key) ?? new Set<string>();
+    for (const id of ids) shown.add(id);
+    this.shown.set(key, shown);
+  }
+  private async history(
+    request: TextRequest,
+    signal: AbortSignal,
+    threadId: string | undefined,
+    pending: string[],
+  ) {
     signal.throwIfAborted();
     const reads = this.reads(request.agent.key);
     if (reads?.scope !== request.scope)
@@ -3556,6 +3702,13 @@ export class CodexRuntime {
           starting ? Promise.resolve([]) : reads.read(filters, signal),
         reads,
         reads.workflowAuthority(),
+        threadId
+          ? {
+              shown:
+                this.shown.get(this.shownKey(threadId, request)) ?? new Set(),
+              pending,
+            }
+          : undefined,
       );
     } catch (error) {
       // The relay session already retried; a slow relay costs the turn its
@@ -3698,6 +3851,7 @@ export class CodexRuntime {
         },
         relayAuthor: this.reads(agent.key)?.relayAuthor?.(),
         signingAuthority: relayKeyOf(this.reads(agent.key)),
+        searchFrom: this.reads(agent.key)?.searchFrom?.(),
         read: (path) =>
           this.target
             ? this.target.readFile(path, { cwd: turn.workspace })
@@ -3711,8 +3865,8 @@ export class CodexRuntime {
         check,
         signal,
         callSignal: signal,
-        memories: async (slug) => {
-          const listing = await this.memories(owner, signal, slug);
+        memories: async (slug, strong) => {
+          const listing = await this.memories(owner, signal, slug, strong);
           check();
           return listing;
         },
@@ -3800,13 +3954,20 @@ export class CodexRuntime {
     request: Pick<Request, "scope" | "agent">,
     signal: AbortSignal,
     slug?: string,
+    strong?: boolean,
   ) {
     const { key, pubkey } = request.agent;
     const reads = this.reads(key);
     if (reads?.scope !== request.scope)
       throw new Error("Buzz is not connected to this community");
     const { connection } = reads;
-    const listing = await this.memoryReads.read(reads, pubkey, signal, slug);
+    const listing = await this.memoryReads.read(
+      reads,
+      pubkey,
+      signal,
+      slug,
+      strong,
+    );
     signal.throwIfAborted();
     const current = this.reads(key);
     if (current?.scope !== request.scope || current.connection !== connection)
@@ -4349,7 +4510,6 @@ export class CodexRuntime {
 
   private async execute(
     request: TextRequest | (Request & { adopted: string }),
-    text: string,
     key: string,
     lane: Lane,
     entry: Entry,
@@ -4392,7 +4552,7 @@ export class CodexRuntime {
       released: new Promise((resolve) => {
         release = resolve;
       }),
-      steering: Promise.resolve(),
+      steering: next?.steering ?? Promise.resolve(),
       reply: request,
       finished: false,
       workspace: lane.voice?.loaded.workspace ?? request.settings.workspace,
@@ -4400,6 +4560,10 @@ export class CodexRuntime {
       tools: new AbortController(),
       requests: [request],
       activity: new Map(),
+      gateway: gatewayMark(
+        request.gateway,
+        request.settings.scope === "community",
+      ),
     };
     void active.ready.catch(() => undefined);
     lane.active = active;
@@ -4537,7 +4701,6 @@ export class CodexRuntime {
       // native turn only once the typed request is about to be sent.
       if (!seat || adopted !== undefined || settings.scope !== "community")
         active.threadId = threadId;
-      active.gateway = gatewayMark(request.gateway);
       notice =
         seat && request.gateway
           ? unattributed(
@@ -4555,8 +4718,9 @@ export class CodexRuntime {
       if (request.adopted !== undefined) {
         ready();
       } else {
+        const shown: string[] = [];
         const [context, memory] = await Promise.all([
-          this.history(request, signal),
+          this.history(request, signal, threadId, shown),
           this.core(request.agent.key, signal),
         ]);
         const wake = request.wake && {
@@ -4653,7 +4817,7 @@ export class CodexRuntime {
                 ]
                   .filter(Boolean)
                   .join("\n\n")) ??
-              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, text, false, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
+              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
           ),
           model,
           effort,
@@ -4682,6 +4846,10 @@ export class CodexRuntime {
             request.solo ? request.canvas : NO_PROJECT,
           );
         active.turnId = turn.turn.id;
+        this.keepShown(threadId, request, [
+          ...shown,
+          ...(request.wake ? [] : [request.event.id]),
+        ]);
         const session = this.promptKey(threadId);
         // A seat's turns get the sections as they are now, also on the
         // fresh thread it loaded.
@@ -4713,7 +4881,7 @@ export class CodexRuntime {
           void this.offerTitle(
             rpc,
             request.named,
-            text,
+            textOf(request.event, request.agent.name),
             entry.abort.signal,
             params,
           ).catch((error) => {
@@ -4978,16 +5146,19 @@ const dynamicTools = (added: readonly AddedTool[]) => [
   },
 ];
 const EMPTY: readonly SessionView[] = Object.freeze([]);
-/** A gateway delivery's route revision, channel and thread, which a steered
- * request must share with its turn. Its message may differ: the turn's
- * headers keep naming the first. */
-const gatewayMark = (gateway: CodexGateway | undefined) =>
+/** Community-scoped turns share a gateway route across conversations.
+ * Their headers still identify the input that opened the turn. */
+const gatewayMark = (gateway: CodexGateway | undefined, community: boolean) =>
   gateway &&
-  JSON.stringify([
-    gateway.route.revision,
-    gateway.turn.channel_id,
-    gateway.turn.thread_id,
-  ]);
+  JSON.stringify(
+    community
+      ? [gateway.route.revision]
+      : [
+          gateway.route.revision,
+          gateway.turn.channel_id,
+          gateway.turn.thread_id,
+        ],
+  );
 /** The Buzz session that continues `saved` for `route`: a new one where there
  * is none, or it can't continue (unreadable, or minted for another owner,
  * agent or community), so attribution never stops a conversation. */

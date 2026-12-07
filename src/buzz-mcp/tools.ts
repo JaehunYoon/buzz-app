@@ -1,4 +1,7 @@
-import { readSubthread } from "../features/relay/subthread";
+import {
+  readSubthread,
+  verifiedSubthreadReplyAnchors,
+} from "../features/relay/subthread";
 import { messageAuthor } from "../features/relay/fold";
 import { contextTags } from "../features/relay/context-size";
 // The Buzz tools: what an agent does in Buzz, in the wire formats the `buzz`
@@ -54,6 +57,11 @@ import {
 } from "../features/agent-harness/turn-records";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { soloChannelMetadata } from "../features/relay/discovery";
+import { byteSize } from "../features/relay/budget";
+import {
+  RELAY_SCAN_PAGE as PAGE,
+  scanRelayEvents,
+} from "../features/relay/scan-events";
 import { channelLabelTags } from "../features/relay/channel-labels";
 import { SOLO_LABEL, SOLO_NAMED_LABEL } from "../features/solo/labels";
 import type { RelayEvent } from "../features/relay/events";
@@ -64,6 +72,7 @@ import {
 import { attestedOwner } from "../features/agents/owner-attestation";
 import type { AgentSettingsProposal } from "../features/agents/settings-proposal";
 import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
+import { checkCodeBlocks } from "./code-blocks";
 import type {
   BuzzClient,
   BuzzEvent,
@@ -84,7 +93,16 @@ const audience = {
   type: "string",
   enum: ["everyone", "details", "agents"],
   description:
-    "everyone: for the people here, a few sentences at most. details: a longer write-up for people, shown as its first paragraph, a brief of at most 50 words, until opened; send it last. agents: delegating to, asking or answering another agent",
+    "everyone: a short reply for the people here. details: a longer write-up whose first paragraph, at most 50 words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.",
+} as const;
+const path = {
+  type: "string",
+  description: "A local file whose text to post or save.",
+} as const;
+const files = {
+  type: "array",
+  items: str,
+  description: "Local files to attach.",
 } as const;
 const request = {
   type: "string",
@@ -226,10 +244,10 @@ export const TOOLS: readonly Tool[] = [
     "Post a message. Without channel, replies in the current thread. A reply goes in its message's thread. To wake yourself in another conversation, use self_handoff; self-mentions are refused, and so are mentions of anyone the relay archived.",
     {
       text: str,
-      path: str,
+      path,
       channel: str,
       reply: str,
-      files: strs,
+      files,
       mentions: strs,
       audience,
       request,
@@ -243,8 +261,8 @@ export const TOOLS: readonly Tool[] = [
     {
       parent: { ...str, description: "Id of the message to reply under" },
       text: str,
-      path: str,
-      files: strs,
+      path,
+      files,
       mentions: strs,
       audience,
       request,
@@ -309,6 +327,11 @@ export const TOOLS: readonly Tool[] = [
     {
       q: str,
       from: { type: "string", description: "me, a name, npub or hex pubkey." },
+      people_only: {
+        type: "boolean",
+        description:
+          "With q: only messages people wrote, leaving out agents and workflows.",
+      },
       in: {
         type: "string",
         description:
@@ -352,6 +375,26 @@ export const TOOLS: readonly Tool[] = [
     "workspace_list",
     "List your owner's sidebar workspaces on this local host: each one's ID and name.",
     {},
+  ),
+  tool(
+    "workspace_conversations",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached. Live relay changes can affect results during pagination.",
+    {
+      workspace: { ...str, description: "Exact ID from workspace_list." },
+      include_archived: {
+        type: "boolean",
+        description: "Include archived conversations. Default false.",
+      },
+    },
+    ["workspace"],
+    { readOnlyHint: true },
+  ),
+  tool(
+    "conversation_workspace",
+    "Find where your owner filed a conversation you can read. Returns null when no filing is visible to you. Local host only.",
+    { channel: { ...str, description: "Default: current conversation." } },
+    [],
+    { readOnlyHint: true },
   ),
   tool(
     "channel_create",
@@ -448,7 +491,7 @@ export const TOOLS: readonly Tool[] = [
   tool(
     "mem_set",
     "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates.",
-    { slug: str, text: str, path: str, expected: str },
+    { slug: str, text: str, path, expected: str },
     ["slug"],
   ),
   tool(
@@ -471,7 +514,7 @@ export const TOOLS: readonly Tool[] = [
   tool(
     "notes_set",
     "Publish your note under name, replacing your earlier one. title is needed the first time; title, summary and tags carry over when left out.",
-    { name: str, title: str, summary: str, tags: strs, text: str, path: str },
+    { name: str, title: str, summary: str, tags: strs, text: str, path },
     ["name"],
   ),
   tool("notes_rm", "Delete your note.", { name: str }, ["name"]),
@@ -484,7 +527,7 @@ export const TOOLS: readonly Tool[] = [
     {
       channel: str,
       content: str,
-      path: str,
+      path,
       expected: str,
     },
   ),
@@ -551,9 +594,6 @@ const REPO_PAGES = 5;
 /** Each agent's repository creation in progress, so its turns start one at a
  * time: a second could otherwise pass the same checks and rebind the first. */
 const creating = new Map<string, Promise<unknown>>();
-/** A read's page size and scan budget. */
-const PAGE = 500;
-const MAX_EVENTS = 10_000;
 const CHANNEL_BYTES = 16_384;
 const CHANNEL_PARTIAL =
   "Partial channel list: scan or output limit reached. Narrow with q or use a known channel ID.";
@@ -829,6 +869,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const channel = tag(target, "h");
     if (!channel) throw new Error(`${id} is not a channel message.`);
     const content = required(args, "text");
+    await checkCodeBlocks(content);
     if (!tools.client.effectiveEdit)
       throw new Error("This host cannot obtain effective edit state.");
     const effective = await tools.client.effectiveEdit(id, channel);
@@ -1100,6 +1141,20 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const sort = text(args.sort) ?? "relevance";
     if (sort !== "relevance" && sort !== "newest")
       throw new Error("sort must be relevance or newest.");
+    if (args.people_only !== undefined && typeof args.people_only !== "boolean")
+      throw new Error("people_only must be true or false.");
+    const peopleOnly = args.people_only === true;
+    if (peopleOnly && !q) throw new Error("people_only requires q.");
+    if (peopleOnly) {
+      const supported =
+        client.searchFrom !== undefined
+          ? client.searchFrom
+          : client.searchFromLookup
+            ? await client.searchFromLookup(client.signal)
+            : false;
+      if (!supported)
+        throw new Error("This community does not support people_only search.");
+    }
     const since = searchTime(args, "after");
     const before = searchTime(args, "before");
     // `before` excludes its time; the relay's `until` includes it.
@@ -1120,8 +1175,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         kinds: q ? SEARCH : MESSAGES,
         limit,
         ...(q ? { search: q } : {}),
-        // Bridge extensions: a newest-first search, and a later page.
+        // Bridge extensions: a newest-first search, people-only filter, and a later page.
         ...(q && newest ? { search_sort: "newest" } : {}),
+        ...(q && peopleOnly ? { search_from: "people" } : {}),
         ...(page > 1 ? { page } : {}),
         ...(from ? { authors: [from] } : {}),
         ...(place ? { "#h": [place.id] } : {}),
@@ -1167,6 +1223,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     };
     const asked = [
       q && JSON.stringify(q),
+      peopleOnly && "from people",
       from && `from ${who(from)}`,
       place && `in ${place.label}`,
       text(args.after) && `after ${text(args.after)}`,
@@ -1204,6 +1261,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     });
     const more = {
       ...(q ? { q } : {}),
+      ...(peopleOnly ? { people_only: true } : {}),
       ...(from ? { from } : {}),
       ...(place ? { in: place.id } : {}),
       // Resolved, so a span like 7d does not move between pages.
@@ -1305,6 +1363,34 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (!client.workspaces)
       throw new Error("Workspaces are unavailable on this host");
     return JSON.stringify(await client.workspaces.list());
+  },
+  workspace_conversations: async ({ client }, args) => {
+    if (!client.workspaces)
+      throw new Error("Workspaces are unavailable on this host");
+    const { workspace, complete, conversations } =
+      await client.workspaces.conversations(
+        required(args, "workspace"),
+        args.include_archived === true,
+      );
+    const rows: (typeof conversations)[number][] = [];
+    const result = { workspace, complete: false, conversations: rows };
+    // Reserve the larger false value and count JSON commas between rows.
+    let bytes = byteSize(result);
+    for (const row of conversations.slice(0, PAGE)) {
+      const size = byteSize(row) + Number(rows.length > 0);
+      if (bytes + size > CHANNEL_BYTES) break;
+      rows.push(row);
+      bytes += size;
+    }
+    return JSON.stringify({
+      ...result,
+      complete: complete && rows.length === conversations.length,
+    });
+  },
+  conversation_workspace: async (tools, args) => {
+    const { workspaces } = tools.client;
+    if (!workspaces) throw new Error("Workspaces are unavailable on this host");
+    return JSON.stringify(await workspaces.locate(target(tools, args)));
   },
   channel_create: (tools, args) => tools.create(args),
   channel_move: async (tools, args) => {
@@ -1520,7 +1606,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       );
     // A write must be dated after the entry it replaces, so it waits for a
     // read that finds the entry or confirms there is none.
-    const { entries, deleted, partial } = await tools.client.memories(key);
+    const { entries, deleted, partial } = await tools.client.memories(
+      key,
+      true,
+    );
     const current = entries.find((entry) => entry.slug === key);
     if (!current && partial)
       throw new Error(`Memory ${key} could not be read; try again.`);
@@ -1546,6 +1635,24 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       body,
       current?.createdAt ?? tombstone?.createdAt ?? 0,
     );
+    // The relay keeps the newest write without checking the version, so only
+    // a read shows whether another session's write replaced this one. The
+    // read is from the writer, so any head other than this text, even one
+    // that restores the text this write replaced, is newer. A read that fails
+    // cannot tell.
+    const readBack = await tools.client
+      .memories(key, true)
+      .catch(() => undefined);
+    const now = readBack?.entries.find((entry) => entry.slug === key);
+    if (now && now.body !== body)
+      throw new Error(
+        `conflict: ${key} was saved, but another session's write replaced it. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
+      );
+    const removed = readBack?.deleted?.find((entry) => entry.slug === key);
+    if (removed && removed.createdAt !== tombstone?.createdAt)
+      throw new Error(
+        `conflict: ${key} was saved, but another session deleted it. Check with mem_get whether it should exist before you write it again.`,
+      );
     const saved = `saved; version ${await memoryVersion(body)}`;
     if (key !== "core") return saved;
     const size = new TextEncoder().encode(body).length;
@@ -1562,7 +1669,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // NIP-AE has no tombstone for core; only a write replaces it.
     if (key === "core")
       throw new Error("core cannot be deleted; replace it with mem_set.");
-    const { entries, partial } = await tools.client.memories(key);
+    const { entries, partial } = await tools.client.memories(key, true);
     const current = entries.find((entry) => entry.slug === key);
     if (!current && partial)
       throw new Error(`Memory ${key} could not be read; try again.`);
@@ -1650,6 +1757,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const name = noteSlug(args.name);
     const body = (await tools.body(args, true)) as string;
     if (!body.trim()) throw new Error("A note needs text.");
+    await checkCodeBlocks(body);
     const given = (key: string) => {
       const value = args[key];
       if (value !== undefined && typeof value !== "string")
@@ -1756,6 +1864,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const channel = text(args.channel) ?? context.channel;
     if (!channel) throw new Error("channel is required here.");
     const content = (await tools.body(args, true, "content")) as string;
+    await checkCodeBlocks(content);
     const expected = text(args.expected);
     // A copied canvas_get reply would save its header into the canvas.
     if (/^version: [0-9a-f]{64}\n/.test(content))
@@ -1810,11 +1919,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         `saved as version ${saved.id}, but the canvas could not be read back to confirm it is current: ${reason(error)}. Read canvas_get before you write again.`,
       );
     });
-    if (selected?.id !== saved.id)
-      throw new Error(
-        `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
-      );
-    return `saved; version ${saved.id}`;
+    if (selected?.id === saved.id) return `saved; version ${saved.id}`;
+    if (selected && builtOn(selected, saved.id))
+      return `saved as version ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_get before you write again.`;
+    throw new Error(
+      `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
+    );
   },
 
   async canvas_history(tools, args) {
@@ -1913,11 +2023,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         `restored ${id} as ${saved.id}, but the canvas could not be read back to confirm it is current: ${reason(error)}. Read canvas_history before you retry.`,
       );
     });
-    if (selected?.id !== saved.id)
-      throw new Error(
-        `conflict: the restore was received, but another canvas (${selected?.id}) is now current. Read canvas_history again before you retry.`,
-      );
-    return `restored ${id} as ${saved.id}`;
+    if (selected?.id === saved.id) return `restored ${id} as ${saved.id}`;
+    if (selected && builtOn(selected, saved.id))
+      return `restored ${id} as ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_history before you write again.`;
+    throw new Error(
+      `conflict: the restore was received, but another canvas (${selected?.id}) is now current. Read canvas_history again before you retry.`,
+    );
   },
 
   async repo(tools, args) {
@@ -2085,8 +2196,9 @@ async function post(
 ) {
   const paths = list(args.files);
   const body = (await tools.body(args, !paths.length)) ?? "";
-  // Refuse an overlong message before uploading its files.
+  // Refuse an overlong message or invalid code block before uploading its files.
   checkLength(args.audience as "everyone" | "details" | "agents", body);
+  await checkCodeBlocks(body);
   // Uploads come after every refusal; their links name no one.
   // One deadline bounds every relay read the recipients need, so a stalled
   // relay delays a send once, not once per read.
@@ -2125,6 +2237,14 @@ async function post(
         : []),
     ],
   };
+  // The runner can reuse this ancestry result without another relay read.
+  if (
+    root &&
+    root === tools.context.root &&
+    tools.context.sourceRoot &&
+    channel === tools.context.channel
+  )
+    verifiedSubthreadReplyAnchors.set(template, root);
   const event = await (files.managedAttachments.length
     ? tools.client.publish(template, {
         managedAttachments: files.managedAttachments,
@@ -2221,19 +2341,12 @@ class Tools {
 
   /** Visit matching events in relay order, retaining only what the caller needs.
    * False means the scan or caller's output budget stopped the listing. */
-  async scan(filter: Filter, visit: (event: BuzzEvent) => boolean) {
-    let count = 0;
-    for (let cursor = {}; ; ) {
-      const limit = Math.min(PAGE, MAX_EVENTS - count + 1);
-      const page = await this.client.query([{ ...filter, ...cursor, limit }]);
-      for (const event of page) {
-        if (++count > MAX_EVENTS || !visit(event)) return false;
-      }
-      const last = page.at(-1);
-      if (!last || page.length < limit) return true;
-      // The relay reads newest first, then by id.
-      cursor = { until: last.created_at, before_id: last.id };
-    }
+  scan(filter: Filter, visit: (event: BuzzEvent) => boolean) {
+    return scanRelayEvents(
+      (filters) => this.client.query(filters),
+      filter,
+      visit,
+    );
   }
 
   members(channel: string) {
@@ -3569,6 +3682,10 @@ const tag = (event: BuzzEvent, name: string) =>
 const has = (event: BuzzEvent, name: string) =>
   event.tags.some((t) => t[0] === name);
 type Member = Readonly<{ pubkey: string; role: string }>;
+// A canvas written against version `id` kept that version's change.
+const builtOn = (canvas: BuzzEvent, id: string) =>
+  canvas.tags.some((t) => t[0] === "expected-revision" && t[1] === id);
+
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 

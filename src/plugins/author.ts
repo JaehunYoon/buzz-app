@@ -31,6 +31,10 @@ export type {
   Pages,
   QuickView,
   QuickViewProps,
+  SearchSupplement,
+  SearchSupplementItem,
+  SearchSupplementRequest,
+  SearchSupplementResult,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
 export type {
@@ -58,6 +62,9 @@ export type {
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";
 export type {
+  SidebarCardBodyProps,
+  SidebarCardContribution,
+  SidebarCardRowProps,
   SidebarSectionAction,
   SidebarSectionContribution,
   SidebarSectionRow,
@@ -212,6 +219,7 @@ export type {
   NotificationInput,
   NotificationCategoryDescriptor,
   NotificationGate,
+  NotificationDockBadge,
 } from "../features/notifications/service";
 
 export type { VoiceRecording } from "../features/relay/voice-media";
@@ -223,6 +231,7 @@ export type {
 export type {
   Agents,
   AgentAddedTab,
+  AgentAvatarSource,
   AgentHandle,
   AgentInstructions,
   AgentType,

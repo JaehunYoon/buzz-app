@@ -96,7 +96,12 @@ import {
 } from "./rpc";
 import type { CodexRuntime, SavedConversation, SessionView } from "./runtime";
 import type { CodexSetup } from "./setup";
-import { type CodexTranscript, readTranscript, TURN_LIMIT } from "./transcript";
+import {
+  type CodexTranscript,
+  type RolloutFiles,
+  readTranscript,
+  TURN_LIMIT,
+} from "./transcript";
 import { VoicePreview } from "./VoicePreview";
 import {
   discoverPreviews,
@@ -762,6 +767,7 @@ export function createTabs(
   provider: CodexProvider,
   runtime: CodexRuntime,
   spawn: Spawn,
+  files: RolloutFiles,
   setup: CodexSetup,
   binding: (
     agent: AgentKey,
@@ -918,7 +924,8 @@ export function createTabs(
     const handoff = useRef(false);
     // Setup's dialog and button leave once Codex is ready; focus they held
     // moves to the model field, not to the page. The field takes it once
-    // the models load, as it is disabled until then.
+    // the models load, as it is disabled until then. Its trigger can still be
+    // disabled when `checking` clears, and focus() skips a disabled control.
     useEffect(() => {
       const unfocused = () =>
         !document.activeElement || document.activeElement === document.body;
@@ -926,9 +933,21 @@ export function createTabs(
       else if (hadStep.current) handoff.current = unfocused();
       hadStep.current = Boolean(step);
       if (!handoff.current || checking) return;
-      handoff.current = false;
-      if (unfocused())
-        field.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+      const combobox =
+        field.current?.querySelector<HTMLButtonElement>('[role="combobox"]');
+      if (!combobox) return;
+      const take = () => {
+        if (combobox.disabled) return false;
+        handoff.current = false;
+        if (unfocused()) combobox.focus();
+        return true;
+      };
+      if (take()) return;
+      const enabled = new MutationObserver(() => {
+        if (take()) enabled.disconnect();
+      });
+      enabled.observe(combobox, { attributeFilter: ["disabled"] });
+      return () => enabled.disconnect();
     }, [step, checking]);
     if (bound)
       return (
@@ -1318,6 +1337,7 @@ export function createTabs(
             );
           const transcript = await readTranscript(
             spawn,
+            files,
             { agent: { key: agent.key, name: agent.name }, ...conversation },
             signal,
             (pubkey) => runtime.name(agent.key, pubkey),
@@ -1435,7 +1455,8 @@ export function createTabs(
           { key: agent.key, name: agent.name },
           place,
           signal,
-          readConfig(agent.config).scope === "community",
+          readConfig(agent.config).scope === "community" &&
+            !conversation?.invocation,
         ),
       (channelId) => runtime.channelLabel(agent.key, channelId),
       readConfig(agent.config).scope,

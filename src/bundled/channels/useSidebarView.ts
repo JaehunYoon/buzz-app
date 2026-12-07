@@ -7,6 +7,8 @@ type SidebarView = {
   collapsed: string[];
   importedWorkspaceCollapse?: true;
   contributionOrder: string[];
+  /** Relative priority order of `solo-region:*` keys, independent of built-in moves. */
+  soloRegionOrder?: string[] | undefined;
   scrollTop: number;
   /** The destination whose sidebar entry the saved position shows. */
   location?: string | undefined;
@@ -31,11 +33,19 @@ function restore(scope: string): SidebarView {
     contributionOrder: Array.isArray(saved.contributionOrder)
       ? saved.contributionOrder
           .filter((key): key is string => typeof key === "string")
-          // Earlier orders saved raw `<plugin>/<id>` keys; section keys are prefixed.
+          // Earlier orders saved raw `<plugin>/<id>` keys; section keys are
+          // prefixed, and built-in keys like `dms` have neither.
           .map((key) =>
-            key.includes(":") ? key : contributedSidebarSectionKey(key),
+            key.includes(":") || !key.includes("/")
+              ? key
+              : contributedSidebarSectionKey(key),
           )
       : [],
+    soloRegionOrder: Array.isArray(saved.soloRegionOrder)
+      ? saved.soloRegionOrder.filter(
+          (key): key is string => typeof key === "string",
+        )
+      : undefined,
     scrollTop:
       typeof saved.scrollTop === "number" &&
       Number.isFinite(saved.scrollTop) &&
@@ -162,13 +172,16 @@ export function useSidebarView(
           JSON.stringify(saved.collapsed) ===
             JSON.stringify(intent.current.collapsed) &&
           JSON.stringify(saved.contributionOrder) ===
-            JSON.stringify(intent.current.contributionOrder)
+            JSON.stringify(intent.current.contributionOrder) &&
+          JSON.stringify(saved.soloRegionOrder) ===
+            JSON.stringify(intent.current.soloRegionOrder)
         )
           return;
         intent.current = {
           ...intent.current,
           collapsed: saved.collapsed,
           contributionOrder: saved.contributionOrder,
+          soloRegionOrder: saved.soloRegionOrder,
         };
         setView(intent.current);
       }, ["channel-sidebar", "solo:collapsed-projects"]),
@@ -334,8 +347,17 @@ export function useSidebarView(
     [update],
   );
   const setContributionOrder = useCallback(
-    (contributionOrder: readonly string[]) => {
-      update({ ...intent.current, contributionOrder: [...contributionOrder] });
+    (
+      contributionOrder: readonly string[],
+      soloRegionOrder?: readonly string[],
+    ) => {
+      update({
+        ...intent.current,
+        contributionOrder: [...contributionOrder],
+        ...(soloRegionOrder !== undefined
+          ? { soloRegionOrder: [...soloRegionOrder] }
+          : {}),
+      });
     },
     [update],
   );
@@ -345,6 +367,7 @@ export function useSidebarView(
       savedLocation,
       collapsed: view.collapsed,
       contributionOrder: view.contributionOrder,
+      soloRegionOrder: view.soloRegionOrder,
       setContributionOrder,
       toggle,
       retryReveal,
@@ -356,6 +379,7 @@ export function useSidebarView(
       savedLocation,
       view.collapsed,
       view.contributionOrder,
+      view.soloRegionOrder,
       setContributionOrder,
       toggle,
       retryReveal,
