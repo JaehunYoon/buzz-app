@@ -652,19 +652,26 @@ describe("a session with a steering hook", () => {
       session.update({ sessionUpdate: "announce", runId: "run-1" });
       const delivered = vi.fn();
       const acknowledged = vi.fn();
-      const second = session.send("second", {
-        dispatching: async () => true,
-        delivered,
-        acknowledged,
-      });
+      const settled = vi.fn();
+      const second = session
+        .send("second", {
+          dispatching: async () => true,
+          delivered,
+          acknowledged,
+        })
+        .then(settled);
       await steering.promise;
       session.interrupt();
+      const third = session.send("third");
+      harness.turns[0]?.finish();
+      await flush();
+      expect(settled).not.toHaveBeenCalled();
       accepted.resolve();
       await flush();
       expect(delivered).toHaveBeenCalledOnce();
       expect(acknowledged).not.toHaveBeenCalled();
-      harness.turns[0]?.finish();
-      await Promise.all([first, second]);
+      harness.turns[1]?.finish();
+      await Promise.all([first, second, third]);
     } finally {
       accepted.resolve();
       await acp.stop();

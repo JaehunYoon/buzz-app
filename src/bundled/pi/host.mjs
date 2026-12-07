@@ -2502,9 +2502,7 @@ export function serve({
     conversation,
     turn,
     busy,
-    refresh,
-    accept,
-    withdrawn,
+    { refresh, accept, withdrawn, promptAfterContext = false } = {},
   ) {
     opened.cores.set(conversation.id, turn.core?.text);
     const steers = busy && turn.steer;
@@ -2526,6 +2524,8 @@ export function serve({
           };
       if (Object.keys(change).length)
         await conversation.configure(change, context);
+      if (withdrawn?.()) return;
+      if (promptAfterContext) apply = await accept?.();
       if (refresh) {
         const prompt = await refresh(!!steers);
         if (!prompt) return;
@@ -2538,8 +2538,10 @@ export function serve({
           );
         turn = { ...turn, ...prompt };
       }
-      if (withdrawn?.()) return;
-      apply = await accept?.();
+      if (!promptAfterContext) {
+        if (withdrawn?.()) return;
+        apply = await accept?.();
+      }
     } catch (error) {
       throw new PreflightRefusal(error);
     }
@@ -2967,14 +2969,16 @@ export function serve({
                     notice,
                   };
               }, context);
-            const submitted = await submit(
-              opened,
-              conversation,
-              turn,
-              busy,
-              prompt,
+            const submitted = await submit(opened, conversation, turn, busy, {
+              refresh: prompt,
               accept,
-            );
+              ...(standalone && refresh
+                ? {
+                    withdrawn: () => waiting.interrupted,
+                    promptAfterContext: true,
+                  }
+                : {}),
+            });
             if (!submitted) return false;
             if (session !== undefined) Object.assign(submitted, { session });
             return placed(submitted);
@@ -3004,15 +3008,12 @@ export function serve({
               : undefined;
           const submitted =
             !withdrawn &&
-            (await submit(
-              opened,
-              conversation,
-              turn,
-              busy,
-              prompt,
+            (await submit(opened, conversation, turn, busy, {
+              refresh: prompt,
               accept,
-              () => waiting.interrupted,
-            ));
+              withdrawn: () => waiting.interrupted,
+              promptAfterContext: standalone && refresh,
+            }));
           if (!submitted) {
             // Withdrawn before Pi had it: nothing will dispatch for it, and
             // nothing answers it.
@@ -3084,13 +3085,9 @@ export function serve({
         ? () => call("prompt", { agent, request: turn.request })
         : undefined;
       try {
-        const submitted = await submit(
-          opened,
-          conversation,
-          turn,
-          false,
-          prompt,
-        );
+        const submitted = await submit(opened, conversation, turn, false, {
+          refresh: prompt,
+        });
         if (submitted) return submitted;
       } catch (error) {
         if (bound)

@@ -119,7 +119,7 @@ export class AcpSession {
   private prompting = false;
   /** Confirms the in-flight prompt once the harness starts or answers it. */
   private confirmPrompt: (() => void) | undefined;
-  private readonly steering = new Set<Waiter>();
+  private readonly steering = new Map<Waiter, "waiting" | "saved handoff">();
   private steered = Promise.resolve();
   /** Turns to run, each with the model and level it was asked for, if any. */
   private readonly queue: ({
@@ -484,7 +484,7 @@ export class AcpSession {
     kept?: string,
     turn: Turn = {},
   ) {
-    this.steering.add(waiter);
+    this.steering.set(waiter, "waiting");
     const prior = this.steered;
     let release!: () => void;
     this.steered = new Promise<void>((resolve) => {
@@ -532,6 +532,7 @@ export class AcpSession {
           // A steer reply acknowledges queueing, not model consumption. Until
           // the next native prompt, either request may own a fresh action.
           this.actionReceipt = undefined;
+          if (activity.dispatching) this.steering.set(waiter, "saved handoff");
           await steering.steer(this.acp, this.id, runId, said);
           activity.delivered?.();
           if (live()) this.acknowledge(activity, waiter);
@@ -605,9 +606,9 @@ export class AcpSession {
 
   private get handingOff() {
     return [...this.steering].some(
-      (waiter) =>
+      ([waiter, stage]) =>
         this.waiters.includes(waiter) &&
-        !this.stopped?.waiters.includes(waiter),
+        (stage === "saved handoff" || !this.stopped?.waiters.includes(waiter)),
     );
   }
 

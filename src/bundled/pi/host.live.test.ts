@@ -38,6 +38,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 const originalOpen = Harness.open;
 let openedHarness;
 let failPlaces = false;
+let beforePlaces;
 let failConversationCreation = false;
 let failSetupRead;
 let refusedSubmissions = 0;
@@ -72,9 +73,14 @@ Harness.open = async (...args) => {
     });
   };
   const commit = openedHarness.commit.bind(openedHarness);
-  openedHarness.commit = (write, ...rest) => failPlaces ? commit((tx) =>
+  openedHarness.commit = (write, ...rest) => failPlaces || beforePlaces ? commit((tx) =>
     write(new Proxy(tx, { get(target, key) {
       if (key === "doc") return (doc) => {
+        if (beforePlaces && doc.definition.kind === "buzz.places") {
+          const proceed = beforePlaces;
+          beforePlaces = undefined;
+          proceed();
+        }
         if (failPlaces && doc.definition.kind === "buzz.places") {
           failPlaces = false;
           throw new Error("Places storage failed");
@@ -786,6 +792,22 @@ keepGate.release();
 await pi.rpc("wait", { agent: dropAgent, submission: keep.submission });
 out.keptTools = pi.tools.splice(0).map((tool) => tool.context);
 await pi.stop();
+const lateAgent = "f".repeat(64);
+let cancelledDuringPlaces = false;
+pi = start(async () => cancelledDuringPlaces ? undefined : { text: "Retry", steer: "Retry" });
+await pi.rpc("open", { agent: lateAgent, tools });
+const firstCommunity = (request, refresh = false) =>
+  ({ ...turn(request, "Reminder"), agent: lateAgent, key: "@community", standalone: true, refresh });
+faux.setResponses([fauxAssistantMessage("Warm up")]);
+const warm = await pi.rpc("deliver", firstCommunity("WARM"));
+await pi.rpc("wait", { agent: lateAgent, submission: warm.submission });
+beforePlaces = () => { cancelledDuringPlaces = true; };
+const beforeLateCancel = faux.state.callCount;
+faux.setResponses([fauxAssistantMessage("Unexpected reminder")]);
+const lateCommunity = await pi.rpc("deliver", firstCommunity("LATE_CANCEL", true));
+if (lateCommunity) await pi.rpc("wait", { agent: lateAgent, submission: lateCommunity.submission });
+out.lateCommunityCancel = { result: lateCommunity, calls: faux.state.callCount - beforeLateCancel };
+await pi.stop();
 console.log(JSON.stringify(out));
 `;
 
@@ -1256,6 +1278,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.unstarted).toMatch(/Pi has no model nope/);
     expect(out.unstartedPlace).toEqual({ seen: 100 });
     expect(out.cancelledOnce).toEqual({ result: false, calls: 0 });
+    expect(out.lateCommunityCancel).toEqual({ result: false, calls: 0 });
     expect(out.standaloneRefusal).toEqual({
       code: "preflight",
       message: "Pi has no model nope from faux",
