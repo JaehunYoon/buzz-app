@@ -202,6 +202,14 @@ it("drops a suggestion for anything but one line of the instructions, and keeps 
   expect(
     edited(instructions, { kind: "replace", find: "Be brief.", line }),
   ).toBe(instructions.replace("Be brief.", line));
+  // An added line keeps every byte the owner wrote, trailing spaces and
+  // blank lines too, and adds a line break only where one is missing.
+  for (const [before, after] of [
+    ["Be brief.  \n\n\n", `Be brief.  \n\n\n${line}`],
+    ["Be brief.\t", `Be brief.\t\n${line}`],
+    ["", line],
+  ] as const)
+    expect(edited(before, { kind: "add", line })).toBe(after);
 });
 
 it("reads only signed messages from the window", async () => {
@@ -247,6 +255,13 @@ it("keeps the owner's own lines and edits in mem/lessons, and never brings back 
   expect((await loadRecord(t.store, agent.key)).declined).toEqual([LESSON]);
   // The model never saw it again either.
   expect(t.completions.at(-1)).not.toContain(LESSON);
+  // An introduction and heading the owner rewrote stay word for word, and
+  // the stock ones don't come back.
+  await freshWindow(t.store);
+  const mine = "## What I learned\nMy words about this note.\nMy own line.\n";
+  r.edit(mine);
+  await runSelfReview(t.deps);
+  expect(r.lessons()).toBe(mine);
 });
 
 it("commits nothing once Off, Pause or the plugin stopping fences it during the model's answer", async () => {
@@ -377,7 +392,7 @@ it("keeps last night's lessons when this night's would pass the note's limit wit
     lessons: [{ text: LESSON, incidents: [], at: NOW - 86_400 }],
   });
   r.edit(
-    `# Lessons\n- ${LESSON}\n${"An owner line that is long. ".repeat(64)}\n`,
+    `# Lessons\nKept by Self-review: lessons from my own repeated mistakes.\n- ${LESSON}\n${"An owner line that is long. ".repeat(64)}\n`,
   );
   const t = deps(r, () =>
     answer({

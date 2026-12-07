@@ -40,14 +40,15 @@ export type Proposal = Readonly<{
     | "applying"
     | "unknown"
     | "applied"
+    | "superseded"
     | "conflict"
     | "dismissed"
     | "expired";
   /** When it was sent, for an unknown result. */
   sentAt?: number;
-  /** The digest of the instructions Apply sent, which the synced head shows
-   * the relay kept once it moves. */
-  expected?: string;
+  /** The id of the revision Apply signed, saved before it was sent: what
+   * settles a lost result, from the relay's head and history. */
+  revision?: string;
   /** What a refused Apply said. */
   error?: string;
 }>;
@@ -74,6 +75,13 @@ export type SelfReviewRecord = Readonly<{
   /** Lesson texts the owner took out of `mem/lessons`, which it doesn't
    * keep again. */
   declined: readonly string[];
+  /** When the owner turned Self-review on in this version, unix seconds. An
+   * Interest saved without it, as an earlier build of it left one, runs
+   * nothing. Off takes it away; Remove keeps it. */
+  enabledAt?: number;
+  /** Whether this device saw its Interest saved since that On: from then, its
+   * Interest deleted turns it off at once. */
+  interestSeen?: boolean;
   /** Whether `mem/lessons` was written by Self-review and not removed. */
   written: boolean;
   proposal?: Proposal | undefined;

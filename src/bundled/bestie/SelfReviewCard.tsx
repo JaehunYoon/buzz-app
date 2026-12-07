@@ -32,11 +32,13 @@ export function SelfReviewCard({
   const result =
     proposal.state === "applied"
       ? "Applied to Bestie's instructions."
-      : proposal.state === "conflict"
-        ? "Bestie's instructions changed since this was suggested, so nothing was applied."
-        : proposal.state === "unknown" || proposal.state === "applying"
-          ? "Sent. Buzz is waiting to learn whether the relay saved it, and won't send it again."
-          : undefined;
+      : proposal.state === "superseded"
+        ? "Applied to Bestie's instructions, which have changed again since."
+        : proposal.state === "conflict"
+          ? "Bestie's instructions changed since this was suggested, so nothing was applied."
+          : proposal.state === "unknown" || proposal.state === "applying"
+            ? "Sent. Buzz is waiting to learn whether the relay saved it, and won't send it again."
+            : undefined;
   return (
     <section
       aria-label="Suggested rule from Self-review"

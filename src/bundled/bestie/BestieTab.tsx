@@ -53,7 +53,7 @@ import {
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 import type { SelfReviewHost } from "./self-review-host";
-import { SelfReviewStatus } from "./SelfReviewStatus";
+import { SelfReviewStatus, useSelfReview } from "./SelfReviewStatus";
 
 /** The agents a tab saves to, and finds to know which are remote. */
 type TabAgents = FeatureAgents & Pick<Agents, "find">;
@@ -369,6 +369,7 @@ function FeatureSwitch({
   selfReview?: SelfReviewHost;
 }) {
   const [error, setError] = useState<string>();
+  useSelfReview(selfReview);
   const problem = cannotEdit(agents, agent, feature);
   if (problem)
     return <PreferenceRow title={feature.title} subtitle={problem} />;
@@ -400,7 +401,12 @@ function FeatureSwitch({
   const staleTimer = !!marker && !!agent.attention[watchSlug(marker.id)];
   const required = FEATURES.find(({ id }) => id === feature.requires);
   const blocked = !!required && !featureOn(agent, required);
-  const checked = featureOn(agent, feature);
+  // Self-review runs only once turned on in this version: an Interest an
+  // earlier build of it left reads as off until then.
+  const enabled = !marker || !!selfReview?.enabled(agent);
+  const saved = featureOn(agent, feature);
+  const checked = saved && enabled;
+  const earlier = !!marker && saved && !enabled;
   const formerCheckIn = former && !!(feature.timer || marker);
   const run = async (task: () => Promise<void>) => {
     setSaving(true);
@@ -432,9 +438,16 @@ function FeatureSwitch({
         const why = await selfReview.unavailable(agent);
         if (why) throw new Error(why);
       }
+      // Off is recorded first, so nothing runs while its Interest goes; On
+      // last, once its Interest is saved.
+      if (!on && marker) await selfReview?.disable(agent.key);
       await saveFeature(agents, agent, feature, on, {
         ...(channel && { channel }),
       });
+      if (on && marker) {
+        if (!selfReview) throw new Error("Self-review isn't running here.");
+        await selfReview.enable(agent.key);
+      }
     });
   const alert = error && (
     <p role="alert" className="buzz-field-error">
@@ -514,21 +527,28 @@ function FeatureSwitch({
       {/* A timer or Interest left without the rest, as when undoing a failed
           On failed too, or one was deleted in Attention: Remove takes it
           away. */}
-      {checked && marker && selfReview && !former && (
-        <SelfReviewStatus
-          host={selfReview}
-          agent={agent}
-          saving={saving}
-          setSaving={setSaving}
-        />
-      )}
+      {/* Off keeps the note, which every chat still reads, so Remove
+          stays. */}
+      {marker &&
+        selfReview &&
+        !former &&
+        (checked || selfReview.status(agent).written) && (
+          <SelfReviewStatus
+            host={selfReview}
+            agent={agent}
+            saving={saving}
+            setSaving={setSaving}
+          />
+        )}
       {part && !checked && (
         <PreferenceRow
           title={`${feature.title} is partly saved`}
           subtitle={
             staleTimer
               ? `An earlier version's timer is still saved, so it reads as off. Turning ${feature.title} on replaces the timer and keeps its Interest as it is; Remove clears both.`
-              : "Part of it is missing, so it reads as off. Remove clears the rest."
+              : earlier
+                ? `An earlier version's Interest is saved, but ${feature.title} wasn't turned on in this version, so it reads as off and doesn't run. Turning it on keeps the Interest as it is; Remove deletes it.`
+                : "Part of it is missing, so it reads as off. Remove clears the rest."
           }
           trailing={(label) => (
             <Button

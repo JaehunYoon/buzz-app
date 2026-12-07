@@ -171,14 +171,21 @@ are there.
   whose text says the app runs it; there is no timer, so a build without this
   host, such as an older Stable, sees an Interest that nothing wakes. The
   schedule, the claim on each occurrence and the receipts are plugin storage
-  (`buzz.bestie/self-review/<agent>`). Attention's row for the Interest shows
-  the next run, or why it can't run, in place of "No watches yet". Pause or
-  delete the Interest in any build and no review runs. It runs only for this
+  (`buzz.bestie/self-review/<agent>`), with the time the owner turned it on
+  in this version: an Interest saved without that, as an earlier build of it
+  leaves one, reads as off and runs nothing until the owner turns it on here,
+  which keeps that Interest's text and pause. Attention's row for the
+  Interest shows the next run, or why it can't run, in place of "No watches
+  yet". Pause or delete the Interest in any build and no review runs; once
+  this device has seen it saved after the owner's On, or five minutes after
+  On if it never showed, a deleted Interest turns it off here too, and
+  restoring that Interest needs On again. It runs only for this
   community's Bestie, on this device, while Buzz is open, with Remembers you on,
   the Attention plugin on, and Claude with a saved API key or Pi with a
   provider; Codex and Goose can't run it yet, and the switch says so before it
   saves anything. Each occurrence is claimed once across programs sharing this
-  machine's agent store, so it makes at most one paid call, with no tools,
+  machine's agent store, with a new token for each attempt, so it makes at
+  most one paid call, even when its record didn't save after one, with no tools,
   to Bestie's own model. A review missed while Buzz was closed runs once on the
   next open.
 
@@ -188,8 +195,10 @@ are there.
   in Bestie's own work; anyone else's report never counts. The app checks the
   model's answer: at most three lessons changed a night, six kept, 160
   characters each, and `mem/lessons` at most 2,000 bytes, which the agents
-  service refuses beyond. `mem/lessons` holds only the lessons. A lesson you
-  delete from it stays out of later reviews. Off, Pause, the Attention plugin
+  service refuses beyond. `mem/lessons` holds only the lessons. A line you add
+  or change in it, and a heading or introduction you rewrite or take out,
+  stays word for word. A lesson you delete from it stays out of later
+  reviews. Off, Pause, the Attention plugin
   going off, Remembers you going off, another Bestie or another account
   stops a review under way and commits nothing.
 
@@ -197,7 +206,9 @@ are there.
   carries a fixed line linking it (`LESSONS_LINK`), added by the app at turn
   time; nothing is written into `core`. **Remove lessons note** on the Bestie
   tab deletes `mem/lessons`, its suggestion and the line, also when a review is
-  under way.
+  under way, and stays while Self-review is off and the note is kept. Bestie
+  deleting the note with its own memory tools does the same, and its lessons
+  then count as ones the owner took out.
 
   A lesson broken again may become a suggested edit to Bestie's
   instructions, which every community shares; it never edits `core`. The
@@ -206,9 +217,18 @@ are there.
   confirms has only the two of them, and only in that DM. It shows the exact
   edit, with **Apply this edit** and **Dismiss**. Apply saves that edit only
   onto the synced instructions it was made for; if they changed since, it
-  applies nothing. A result the app couldn't confirm is shown as sent, is
-  never sent again, and is settled from the synced instructions. An app
-  without this card shows no suggestion. Off removes the Interest only, so the
+  applies nothing. An added line keeps every byte of the instructions and
+  adds a line break before it only where one is missing. Once the edit is
+  signed, and right before it is sent, the app checks again that the owner
+  is signed in and the DM has only the two of them; if not, nothing is sent
+  and the card waits for the owner's next message there. The app keeps the
+  signed revision before sending it. A result it couldn't confirm, or an
+  Apply a closed program left mid-send, is shown as sent, is never sent
+  again, and is settled only from what the relay shows of that revision:
+  the head, applied; in its history, applied and since changed again;
+  otherwise it stays as sent. An Apply that closed before signing sent
+  nothing and waits for the owner again. An app without this card shows no
+  suggestion. Off stops reviews and removes the Interest only, so the
   lessons stay. Its id is `review.daily`.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin

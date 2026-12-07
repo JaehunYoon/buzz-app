@@ -12,9 +12,9 @@ const when = (secs: number) =>
   });
 
 /** Re-renders whenever Self-review's host changes something. */
-export function useSelfReview(host: SelfReviewHost) {
+export function useSelfReview(host: SelfReviewHost | undefined) {
   const [, changed] = useReducer((count: number) => count + 1, 0);
-  useEffect(() => host.subscribe(changed), [host]);
+  useEffect(() => host?.subscribe(changed), [host]);
 }
 
 /** What Self-review last did and does next, with Remove for the lessons note
@@ -40,7 +40,9 @@ export function SelfReviewStatus({
     ? "Running now."
     : status.next !== undefined
       ? `Next run ${when(status.next)}.`
-      : (status.blocked ?? "");
+      : status.blocked === "Off."
+        ? "Off: no review runs, and the note stays until you remove it."
+        : (status.blocked ?? "");
   const remove = async () => {
     setSaving(true);
     setError(undefined);

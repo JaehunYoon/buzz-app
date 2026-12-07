@@ -718,23 +718,46 @@ it("offers no switch while the agent's instructions can't be read here", () => {
 });
 
 /** Self-review's host as the tab uses it: whether the agent's runtime can
- * run it, its status, and Remove. */
-function reviewHost(unavailable?: string) {
+ * run it, whether the owner turned it on in this version, its status, and
+ * Remove. */
+function reviewHost(
+  unavailable?: string,
+  options: { enabled?: boolean; written?: boolean } = {},
+) {
+  let on = options.enabled ?? false;
+  const listeners = new Set<() => void>();
+  const changed = () => {
+    for (const listener of listeners) listener();
+  };
   const remove = vi.fn(async () => {});
+  const enable = vi.fn(async () => {
+    on = true;
+    changed();
+  });
+  const disable = vi.fn(async () => {
+    on = false;
+    changed();
+  });
   const fake = {
-    subscribe: () => () => {},
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     status: () => ({
       running: false,
       last: { at: 1_796_600_000, outcome: "saved", lessons: 2, incidents: 4 },
       blocked: undefined,
       next: 1_796_700_000,
-      written: true,
+      written: options.written ?? true,
       lessons: 2,
     }),
+    enabled: () => on,
+    enable,
+    disable,
     unavailable: vi.fn(async () => unavailable),
     remove,
   } as unknown as SelfReviewHost;
-  return { fake, remove };
+  return { fake, remove, enable, disable };
 }
 
 it("shows Self-review under Check-ins, after Nightly review, and turns it on as its Interest alone once its runtime can run it", async () => {
@@ -781,6 +804,12 @@ it("shows Self-review under Check-ins, after Nightly review, and turns it on as 
       },
     ],
   ]);
+  // Then the app records that the owner turned it on here, which is what
+  // lets it run.
+  expect(review.enable).toHaveBeenCalledWith(ada.key);
+  expect(review.enable.mock.invocationCallOrder[0]).toBeGreaterThan(
+    save.mock.invocationCallOrder[0] ?? Infinity,
+  );
   // On, it says what it did and does next, and can remove its note.
   rerender(
     <Tab
@@ -817,6 +846,71 @@ it("shows Self-review under Check-ins, after Nightly review, and turns it on as 
       }
     />,
   );
+  expect(
+    screen.getByText("Paused in Attention. Resume it there."),
+  ).toBeVisible();
+  // Off stops it before its Interest goes, and the note it kept can still
+  // be removed.
+  save.mockClear();
+  await user.click(screen.getByRole("switch", { name: "Self-review" }));
+  expect(review.disable).toHaveBeenCalledWith(ada.key);
+  expect(review.disable.mock.invocationCallOrder[0]).toBeLessThan(
+    save.mock.invocationCallOrder[0] ?? -1,
+  );
+  expect(save).toHaveBeenLastCalledWith(ada.key, {
+    attention: { "interest/bestie-self-review": null },
+  });
+  rerender(<Tab agent={agent} />);
+  expect(screen.getByRole("switch", { name: "Self-review" })).not.toBeChecked();
+  review.remove.mockClear();
+  await user.click(screen.getByRole("button", { name: "Remove lessons note" }));
+  expect(review.remove).toHaveBeenCalledTimes(1);
+});
+
+it("reads an earlier version's Interest as off until the owner turns Self-review on here, and keeps that Interest's text and pause when they do", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents, save } = host();
+  const review = reviewHost(undefined, { written: false });
+  const Tab = bestieTab(
+    relay,
+    agents,
+    navigation,
+    settingsCards,
+    review.fake,
+  ).component;
+  const custom = {
+    type: "interest",
+    instructions: "My own review steps.",
+    paused: true,
+  };
+  const agent = {
+    ...ada,
+    config: { instructions: withFeature("Be brief.", memory, true) },
+    configBase: { instructions: "head-1" },
+    attentionEnabled: true,
+    attention: {
+      "interest/bestie-self-review": {
+        slug: "interest/bestie-self-review",
+        modifiedAt: 1,
+        value: custom,
+      },
+    },
+  } as unknown as Agent;
+  render(<Tab agent={agent} />);
+  const self = screen.getByRole("switch", { name: "Self-review" });
+  expect(self).not.toBeChecked();
+  expect(
+    screen.getByText(/An earlier version's Interest is saved/),
+  ).toHaveTextContent("doesn't run");
+  await user.click(self);
+  expect(review.enable).toHaveBeenCalledWith(ada.key);
+  // Its Interest is left exactly as the owner saved it.
+  for (const [, change] of save.mock.calls as [[string, AgentChange]])
+    expect(change.attention?.["interest/bestie-self-review"]).toBeUndefined();
+  expect(
+    await screen.findByRole("switch", { name: "Self-review" }),
+  ).toBeChecked();
   expect(
     screen.getByText("Paused in Attention. Resume it there."),
   ).toBeVisible();

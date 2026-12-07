@@ -261,8 +261,11 @@ export function edited(instructions: string, edit: Proposal["edit"]) {
       .split("\n")
       .map((line) => (line === edit.find ? edit.line : line))
       .join("\n");
-  const kept = instructions.replace(/\s+$/, "");
-  return kept ? `${kept}\n${edit.line}\n` : `${edit.line}\n`;
+  // Every byte of the instructions stays; a line break goes before the new
+  // line only when they don't end with one.
+  return !instructions || instructions.endsWith("\n")
+    ? `${instructions}${edit.line}`
+    : `${instructions}\n${edit.line}`;
 }
 
 export type Checked = Readonly<{
@@ -400,7 +403,7 @@ function suggested(
 }
 
 /** How many lesson texts the owner took out the record keeps. */
-const MAX_DECLINED = 20;
+export const MAX_DECLINED = 20;
 
 /** The record without the lessons the owner took out of `mem/lessons`
  * since Self-review wrote it, which it then keeps as declined. A note the
@@ -422,15 +425,26 @@ export function declining(
   };
 }
 
+/** The heading and introduction Self-review starts a new `mem/lessons`
+ * with. */
+const HEADING = "# Lessons";
+const INTRO = "Kept by Self-review: lessons from my own repeated mistakes.";
+
 /** `mem/lessons` as Self-review writes it: the lessons alone. Lines a person
- * added, which no lesson of the record has, stay first, as they were. */
+ * added or changed, which no lesson of the record has, stay first, as they
+ * were. Over `current`, the note as saved, its stock heading and
+ * introduction stay only where the note still has them word for word: one
+ * the owner edited or took out is theirs. */
 export function lessonsBody(
   lessons: readonly RecordedLesson[],
   kept: readonly string[],
+  current?: string | null,
 ) {
   const lines = [...kept, ...lessons.map(({ text }) => `- ${text}`)];
   if (!lines.length) return null;
-  return `# Lessons\nKept by Self-review: lessons from my own repeated mistakes.\n${lines.join("\n")}\n`;
+  const has = current ? new Set(current.split("\n")) : undefined;
+  const stock = [HEADING, INTRO].filter((line) => !has || has.has(line));
+  return `${[...stock, ...lines].join("\n")}\n`;
 }
 
 /** Lines of the current `mem/lessons` that aren't Self-review's: anything
@@ -442,10 +456,7 @@ export function ownerLines(body: string | undefined, record: SelfReviewRecord) {
     .split("\n")
     .filter(
       (line) =>
-        line.trim() &&
-        line !== "# Lessons" &&
-        !line.startsWith("Kept by Self-review:") &&
-        !ours.has(line),
+        line.trim() && line !== HEADING && line !== INTRO && !ours.has(line),
     );
 }
 
@@ -533,10 +544,10 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       ({ text }) => !declined.has(text),
     );
     const kept = ownerLines(current?.body, record);
-    let body = lessonsBody(lessons, kept);
+    let body = lessonsBody(lessons, kept, current?.body);
     if (body && new TextEncoder().encode(body).length > LESSONS_LIMIT)
       // Over the limit with this night's lessons: keep last night's.
-      body = lessonsBody(now.lessons, kept);
+      body = lessonsBody(now.lessons, kept, current?.body);
     let saved = current?.body ?? null;
     if (body !== saved && (body !== null || record.written)) {
       try {
@@ -552,7 +563,7 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
     let proposal = record.proposal;
     if (
       proposal &&
-      ["pending", "conflict", "applied", "dismissed"].includes(
+      ["pending", "conflict", "applied", "superseded", "dismissed"].includes(
         proposal.state,
       ) &&
       cutoff - proposal.created > PROPOSAL_SECS
@@ -583,7 +594,10 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
     await saveRecord(store, key, {
       ...record,
       cursor: cutoff,
-      lessons: body === lessonsBody(lessons, kept) ? lessons : now.lessons,
+      lessons:
+        body === lessonsBody(lessons, kept, current?.body)
+          ? lessons
+          : now.lessons,
       declined: now.declined,
       watch: checked?.watch ?? record.watch,
       written: saved !== null,

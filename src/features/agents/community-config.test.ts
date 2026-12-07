@@ -84,8 +84,14 @@ function setup(
     event.tags.find(([name]) => name === "d")?.[1] ?? "";
   const room = { id: channel, archived: false, members: [] };
   const views = new Set<ArtifactSyncView & { push(): void }>();
+  // Every revision the relay accepted, oldest first, for a history read.
+  const accepted: RelayEvent[] = [];
   const read: SnapshotRead = async (filters) => {
     const filter = filters[0];
+    if ((filter as { artifact?: string } | undefined)?.artifact === "history")
+      return accepted
+        .filter((event) => d(event) === filter?.["#d"]?.[0])
+        .reverse();
     // The real sync confirms each channel is active with the owner in it.
     if (filter?.kinds?.includes(39000))
       return channelState(filter["#d"]?.[0] ?? "");
@@ -177,6 +183,7 @@ function setup(
           if (prev !== heads.get(d(event))?.id)
             throw new PublishRejected("conflict", "conflict: stale prev");
           heads.set(d(event), event);
+          accepted.push(event);
           for (const view of views) view.push();
         },
       },
@@ -898,6 +905,40 @@ describe("another device's agent", () => {
     });
     expect(f.ensure).not.toHaveBeenCalled();
     expect(f.configs.binding(agent.pubkey)).toBeUndefined();
+  });
+});
+
+describe("a revision this device sent", () => {
+  it("reads as current while it is the head, superseded once history shows it replaced, and unknown without evidence", async () => {
+    const f = setup();
+    await f.configs.attach([agent]);
+    const d = await artifactD("buzz.agent.instructions", channel);
+    const headId = () => f.heads.get(d)?.id ?? null;
+    const first = await f.configs.save(
+      agent,
+      { instructions: "first" },
+      { instructions: headId() },
+    );
+    if (first.instructions?.status !== "saved") throw new Error("not saved");
+    const sent = first.instructions.head.id;
+    expect(await f.configs.instructionsRevision(agent.pubkey, sent)).toBe(
+      "current",
+    );
+    await f.configs.save(
+      agent,
+      { instructions: "second" },
+      { instructions: headId() },
+    );
+    expect(await f.configs.instructionsRevision(agent.pubkey, sent)).toBe(
+      "superseded",
+    );
+    // A revision the relay never accepted proves nothing either way.
+    expect(
+      await f.configs.instructionsRevision(agent.pubkey, "0".repeat(64)),
+    ).toBe("unknown");
+    expect(await f.configs.instructionsRevision("someone-else", sent)).toBe(
+      "unknown",
+    );
   });
 });
 

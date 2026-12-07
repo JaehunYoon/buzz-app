@@ -1590,13 +1590,19 @@ export type SelfReviewAccess = Readonly<{
   /** Writes `mem/lessons` newer than `after`; `null` deletes it. */
   writeLessons(body: string | null, after: number): Promise<void>;
 }>;
-/** How a Self-review instructions edit ended: `saved`; `conflict`, when the
- * head had moved and nothing was saved; `unknown`, when it was sent and
- * whether the relay kept it is not known; `refused`, with nothing sent. */
+/** How a Self-review instructions edit ended: `saved`, as `revision`;
+ * `superseded`, accepted as `revision` and since replaced by another;
+ * `conflict`, when the head had moved and nothing was saved; `unknown`, when
+ * `revision` was sent and whether the relay kept it is not known; `refused`,
+ * with nothing sent. */
 export type InstructionsApplied = Readonly<
-  | { status: "saved" | "conflict" | "unknown"; head?: string }
+  | { status: "saved" | "superseded" | "unknown"; revision?: string }
+  | { status: "conflict"; head?: string }
   | { status: "refused"; message: string }
 >;
+/** What the relay shows of an instructions revision: the head, accepted and
+ * replaced since, or nothing that settles it. */
+export type InstructionsRevision = "current" | "superseded" | "unknown";
 /** The most `mem/lessons` holds, in UTF-8 bytes. */
 export const LESSONS_LIMIT = 2_000;
 /** What an agent's Self-review writes. */
@@ -2137,7 +2143,14 @@ export type Agents = {
     agent: AgentKey,
     base: string,
     instructions: string,
+    beforeSend?: (revision: string) => Promise<void>,
   ): Promise<InstructionsApplied>;
+  /** Bestie's Self-review only: what the relay shows of the agent's
+   * instructions revision `revision`, for an edit whose result was lost. */
+  instructionsRevision?(
+    agent: AgentKey,
+    revision: string,
+  ): Promise<InstructionsRevision>;
   /** Bestie's Self-review only: says how an Interest that the app runs
    * itself, with no timer in Attention, is scheduled for an agent. Call the
    * function it returns when what `describe` says may have changed. */
@@ -2150,6 +2163,11 @@ export type Agents = {
   hostSchedule?(agent: AgentKey, interest: string): string | undefined;
   /** Hears when a host schedule may say something new. */
   subscribeHostSchedules?(listener: () => void): () => void;
+  /** Bestie's Self-review only: hears each memory write an agent makes
+   * through its handle; `body` is null for a deletion. */
+  onRemembered?(
+    listener: (agent: AgentKey, slug: string, body: string | null) => void,
+  ): () => void;
   /** Bestie's Self-review only: hears each mention the runner admits as a
    * turn for an agent, after it is queued. */
   onAdmitted?(
@@ -3860,7 +3878,15 @@ export class AgentsService extends Service implements Agents {
         )?.channelType;
         return kind ? kind === "solo" : undefined;
       },
-      remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
+      remembered: (key, slug, body) => {
+        this.coreMemory.wrote(key, slug, body);
+        for (const listener of this.rememberedListeners)
+          try {
+            listener(key, slug, body);
+          } catch (error) {
+            console.warn("A memory listener failed", error);
+          }
+      },
       admitted: (key, event) => {
         for (const listener of this.admittedListeners)
           try {
@@ -5625,6 +5651,20 @@ export class AgentsService extends Service implements Agents {
   private readonly coreLines = new Set<
     (agent: AgentKey) => string | undefined
   >();
+  private readonly rememberedListeners = new Set<
+    (agent: AgentKey, slug: string, body: string | null) => void
+  >();
+  /** Bestie's Self-review only: hears each memory write an agent makes
+   * through its handle, as `mem_rm` of its lessons note. */
+  onRemembered(
+    listener: (agent: AgentKey, slug: string, body: string | null) => void,
+  ) {
+    this.bestieOnly();
+    this.rememberedListeners.add(listener);
+    const stop = () => void this.rememberedListeners.delete(listener);
+    this.ctx.effect(() => stop);
+    return stop;
+  }
   private readonly admittedListeners = new Set<
     (agent: AgentKey, event: RelayEvent) => void
   >();
@@ -5726,6 +5766,7 @@ export class AgentsService extends Service implements Agents {
     key: AgentKey,
     base: string,
     instructions: string,
+    beforeSend?: (revision: string) => Promise<void>,
   ): Promise<InstructionsApplied> {
     this.bestieOnly();
     const identity = this.liveMember(key);
@@ -5740,27 +5781,56 @@ export class AgentsService extends Service implements Agents {
       };
     if (head !== base) return { status: "conflict", head };
     const config = { ...(current.config as object), instructions };
+    let revision: string | undefined;
     try {
-      await this.saveAs(key, { config, base: { instructions: base } });
-      return { status: "saved" };
+      await this.saveAs(
+        key,
+        { config, base: { instructions: base } },
+        undefined,
+        beforeSend &&
+          (async (side, signed) => {
+            if (side !== "instructions") return;
+            await beforeSend(signed);
+            revision = signed;
+          }),
+      );
+      return { status: "saved", ...(revision && { revision }) };
     } catch (error) {
       const result = (error as { outcomes?: Partial<Record<Side, Saved>> })
         .outcomes?.instructions;
+      const sent = (result && "sent" in result && result.sent) || revision;
       switch (result?.status) {
+        case "saved":
+          return { status: "saved", revision: result.head.id };
         case "conflict":
-        case "superseded":
           return {
             status: "conflict",
             ...(result.head ? { head: result.head.id } : {}),
           };
-        case "unknown":
+        case "superseded":
+          return { status: "superseded", ...(sent && { revision: sent }) };
         case "accepted-unavailable":
-          return { status: "unknown" };
+          return { status: "saved", ...(sent && { revision: sent }) };
+        case "unknown":
+          return { status: "unknown", ...(sent && { revision: sent }) };
         default:
           return { status: "refused", message: message(error) };
       }
     }
   }
+  async instructionsRevision(
+    key: AgentKey,
+    revision: string,
+  ): Promise<InstructionsRevision> {
+    this.bestieOnly();
+    const identity = this.liveMember(key);
+    const live = identity
+      ? this.communityConfigs.get(this.configHome(identity))
+      : undefined;
+    if (!identity || !live) return "unknown";
+    return live.instructionsRevision(identity.pubkey, revision);
+  }
+
   private localCache:
     | {
         identities: readonly AgentIdentity[];
@@ -6836,6 +6906,7 @@ export class AgentsService extends Service implements Agents {
     key: AgentKey,
     change: AgentChange,
     onRevision?: (side: Side, revision: string) => void,
+    beforeSend?: (side: Side, revision: string) => Promise<void>,
   ) {
     const identity = this.liveMember(key);
     // A hosted agent's key is its pubkey.
@@ -6857,6 +6928,8 @@ export class AgentsService extends Service implements Agents {
         change.config as object,
         change.base,
         onRevision,
+        undefined,
+        beforeSend,
       );
     if (!home && change.config !== undefined)
       await this.change(pubkey, (saved) =>
@@ -6902,6 +6975,7 @@ export class AgentsService extends Service implements Agents {
     base: ConfigBase = this.editorConfig(identity, config)?.base ?? {},
     onRevision?: (side: Side, revision: string) => void,
     only?: Side,
+    beforeSend?: (side: Side, revision: string) => Promise<void>,
   ) {
     const live = this.communityConfigs.get(this.configHome(identity));
     const binding = this.configBinding(identity);
@@ -6932,11 +7006,10 @@ export class AgentsService extends Service implements Agents {
       })
     )
       throw new Error(problem);
-    const saved = await live.save(
-      agent,
-      config,
-      only ? { [only]: base[only] } : base,
-    );
+    const opened = only ? { [only]: base[only] } : base;
+    const saved = await (beforeSend
+      ? live.save(agent, config, opened, beforeSend)
+      : live.save(agent, config, opened));
     for (const side of SIDES) {
       const result = saved[side];
       if (result?.status === "saved") onRevision?.(side, result.head.id);

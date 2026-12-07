@@ -2,18 +2,22 @@
 // core line, what Attention shows for its Interest, the unlock of a waiting
 // suggestion, and Apply, Dismiss and Remove. The review itself is
 // `runSelfReview`; nothing here starts an agent turn.
-import { interestPaused } from "../../features/agents/attention";
-import type { Agent, Agents } from "../../features/agents/service";
+import { interestPaused, interestSlug } from "../../features/agents/attention";
+import {
+  type Agent,
+  type Agents,
+  LESSONS_SLUG,
+} from "../../features/agents/service";
 import type { RelayData } from "../../features/relay/service";
 import type { RelayEvent } from "../../features/relay/events";
 import { memory, selfReview } from "./features";
 import { featureOn, instructionsOf } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 import {
-  digest,
   edited,
   Fenced,
   LESSONS_LINK,
+  MAX_DECLINED,
   removeLessons,
   runSelfReview,
   PROPOSAL_SECS,
@@ -41,6 +45,10 @@ const TICK_MS = 60_000;
 const RUN_MS = 5 * 60_000;
 /** How long an occurrence claim is kept. */
 const CLAIM_SECS = 7 * 86_400;
+/** How long a just-enabled Self-review waits for its Interest to show. */
+const ENABLE_SECS = 300;
+/** How often a lost Apply result is looked up again, at most. */
+const SETTLE_MS = 10 * 60_000;
 
 type HostAgents = Pick<
   Agents,
@@ -50,8 +58,10 @@ type HostAgents = Pick<
   | "addCoreLine"
   | "selfReviewAccess"
   | "applyInstructions"
+  | "instructionsRevision"
   | "registerHostSchedule"
   | "onAdmitted"
+  | "onRemembered"
 >;
 type Completion = Readonly<{
   modelChoices(): Promise<
@@ -86,8 +96,6 @@ export function startSelfReview(
 ) {
   const store = agents.storage;
   const bestie = savedBestie(relay);
-  // This program's claim on an occurrence, made when it first claims one.
-  let instance: string | undefined;
   const listeners = new Set<() => void>();
   // Tells Attention its row for Self-review may say something new.
   let scheduleChanged: (() => void) | undefined;
@@ -119,6 +127,8 @@ export function startSelfReview(
     const wait = waiting(agent);
     if (wait || !agent) return wait;
     if (!featureOn(agent, selfReview)) return "Off.";
+    // Saved by an earlier build of it, not turned on in this one.
+    if (readRecord(store, agent.key).enabledAt === undefined) return "Off.";
     if (interestPaused(agent.attention, selfReview.marker?.id ?? ""))
       return "Paused in Attention.";
     if (!agent.attentionEnabled) return "Paused: the Attention plugin is off.";
@@ -156,16 +166,42 @@ export function startSelfReview(
 
   async function schedule(agent: Agent) {
     const key = agent.key;
+    const shown = !!agent.attention[interestSlug(selfReview.marker?.id ?? "")];
+    let record = readRecord(store, key);
+    // Its Interest seen saved since the owner's On: from now its deletion
+    // turns it off at once, and an Interest restored later needs On again.
+    if (record.enabledAt !== undefined && shown && !record.interestSeen)
+      record = await exclusive(key, () =>
+        updateRecord(store, key, (current) =>
+          current.enabledAt === undefined
+            ? current
+            : { ...current, interestSeen: true },
+        ),
+      ).catch(() => record);
+    // Read once that is saved, so it agrees with what `waiting` says now.
     const reason = blocked(agent);
-    const record = readRecord(store, key);
     if (reason) {
       // Turned off, paused or unable to run, it starts from the next 4 AM
       // once it can again. Waiting for the community or the program that
       // holds the agent, its schedule stays: a review missed while Buzz was
       // closed runs once when it opens.
-      if (record.nextDue !== undefined && !waiting(agent))
+      // Its Interest deleted, as Off in another build does, it is off here
+      // too: an Interest saved again later runs nothing until it is turned
+      // on. One just turned on gets a while for its Interest to first show.
+      const gone =
+        record.enabledAt !== undefined &&
+        !shown &&
+        (record.interestSeen || now() - record.enabledAt > ENABLE_SECS);
+      if ((record.nextDue !== undefined || gone) && !waiting(agent))
         await exclusive(key, () =>
-          updateRecord(store, key, ({ nextDue: _, ...rest }) => rest),
+          updateRecord(
+            store,
+            key,
+            ({ nextDue: _, enabledAt, interestSeen, ...rest }) =>
+              gone || enabledAt === undefined
+                ? rest
+                : { ...rest, enabledAt, ...(interestSeen && { interestSeen }) },
+          ),
         );
       running.get(key)?.abort(new Fenced(reason));
       return;
@@ -182,9 +218,10 @@ export function startSelfReview(
     const due = record.nextDue;
     if (now() < due || running.has(key)) return;
     // One run for each occurrence, whichever program claims it first.
-    instance ??= crypto.randomUUID();
-    const claimed =
-      (await store.add(occurrenceKey(key, due), instance)) === instance;
+    // A new token for each attempt: a claim this program made before, whose
+    // review ran but whose record didn't save, is not claimed again.
+    const token = crypto.randomUUID();
+    const claimed = (await store.add(occurrenceKey(key, due), token)) === token;
     const receipt = async (outcome: string) =>
       exclusive(key, () =>
         updateRecord(store, key, (current) => ({
@@ -380,7 +417,7 @@ export function startSelfReview(
       );
     if (!agent || !featureOn(agent, selfReview)) return undefined;
     const record = readRecord(store, agent.key);
-    const proposal = record.proposal && reconciled(agent, record.proposal);
+    const proposal = record.proposal;
     if (
       !proposal ||
       proposal.dm !== channel ||
@@ -393,55 +430,70 @@ export function startSelfReview(
     return { agent, proposal };
   }
 
-  /** An unknown Apply, settled when the synced head shows what the relay
-   * kept: the edit, or another revision. Until then it stays unknown. */
-  function reconciled(agent: Agent, proposal: Proposal): Proposal {
-    if (proposal.state !== "unknown" && proposal.state !== "applying")
-      return proposal;
-    const head = agent.configBase?.instructions;
-    if (typeof head !== "string" || head === proposal.base) return proposal;
-    return {
-      ...proposal,
-      state:
-        proposal.expected !== undefined &&
-        expectedDigests.get(agent.key) === proposal.expected
-          ? "applied"
-          : "conflict",
-    };
-  }
-  // The digest of each agent's instructions as last seen, for `reconciled`.
-  const expectedDigests = new Map<string, string>();
-  const digestInstructions = () => {
-    for (const agent of agents.snapshot().agents) {
-      const text = instructionsOf(agent);
-      void digest(text).then((value) => {
-        if (expectedDigests.get(agent.key) !== value) {
-          expectedDigests.set(agent.key, value);
-          void settle(agent.key);
-        }
-      });
-    }
-  };
-  /** Saves what `reconciled` found for an unknown Apply. */
+  // Suggestions this program is applying now.
+  const inFlight = new Set<string>();
+  // When each agent's lost result was last looked up, and its head then.
+  const lookedUp = new Map<string, { at: number; head: unknown }>();
+  /** Settles an Apply whose result was lost, or that a closed program left
+   * mid-send, from what the relay shows of the revision it signed: the head
+   * is it, or its history has it. Nothing else settles it, so without that
+   * it stays unknown and is never sent again. One that never got as far as
+   * signing sent nothing, and waits for the owner again. */
   async function settle(key: string) {
     const agent = fresh(key);
     const proposal = readRecord(store, key).proposal;
-    if (!agent || !proposal || proposal.state !== "unknown") return;
-    const next = reconciled(agent, proposal);
-    if (next.state === proposal.state) return;
-    await exclusive(key, () =>
-      updateRecord(store, key, (current) =>
-        current.proposal?.id === proposal.id &&
-        current.proposal.state === "unknown"
-          ? { ...current, proposal: next }
-          : current,
-      ),
-    ).catch(() => undefined);
-    notify();
+    if (
+      !agent ||
+      !proposal ||
+      inFlight.has(proposal.id) ||
+      (proposal.state !== "unknown" && proposal.state !== "applying")
+    )
+      return;
+    const update = (next: (current: Proposal) => Proposal) =>
+      exclusive(key, () =>
+        updateRecord(store, key, (current) =>
+          current.proposal?.id === proposal.id &&
+          current.proposal.state === proposal.state &&
+          !inFlight.has(proposal.id)
+            ? { ...current, proposal: next(current.proposal) }
+            : current,
+        ),
+      )
+        .then(notify)
+        .catch((error: unknown) =>
+          console.warn("Self-review's Apply result didn't save", error),
+        );
+    if (proposal.revision === undefined) {
+      if (proposal.state === "applying")
+        await update(({ sentAt: _, ...rest }) => ({
+          ...rest,
+          state: "pending",
+        }));
+      return;
+    }
+    const head = agent.configBase?.instructions;
+    const last = lookedUp.get(key);
+    if (last && last.head === head && Date.now() - last.at < SETTLE_MS) return;
+    lookedUp.set(key, { at: Date.now(), head });
+    const shows = await agents
+      .instructionsRevision?.(key, proposal.revision)
+      .catch(() => "unknown" as const);
+    const state =
+      shows === "current"
+        ? "applied"
+        : shows === "superseded"
+          ? "superseded"
+          : "unknown";
+    if (state !== proposal.state)
+      await update((current) => ({ ...current, state }));
   }
+  const settleAll = () => {
+    for (const agent of agents.snapshot().agents) void settle(agent.key);
+  };
 
   /** Applies the suggestion the owner was shown, `id`, to the synced head it
-   * was made for. Only the owner, signed in, in the DM it unlocked in. */
+   * was made for. Only the owner, signed in, in the DM it unlocked in, as
+   * checked again once the edit is signed, right before it is sent. */
   async function apply(channel: string, id: string) {
     const shown = card(channel);
     if (
@@ -467,39 +519,91 @@ export function startSelfReview(
         return "conflict" as const;
       }
       const text = edited(instructionsOf(latest), proposal.edit);
-      const expected = await digest(text);
-      // Saved before it is sent: a lost acknowledgment leaves it applying,
-      // which settles as the head shows.
+      const { error: _, ...waiting } = proposal;
       await saveRecord(store, key, {
         ...record,
-        proposal: { ...proposal, state: "applying", sentAt: now(), expected },
+        proposal: { ...waiting, state: "applying", sentAt: now() },
       });
-      const outcome = await agents.applyInstructions?.(
-        key,
-        proposal.base,
-        text,
-      );
+      // Whether the DM stopped being private before the send.
+      let left = false;
+      const stillPrivate = () => {
+        const now = fresh(key);
+        if (now && privateDm(now, channel)) return;
+        left = true;
+        throw new Error(
+          "Your DM with Bestie isn't private to you two now, so nothing was sent.",
+        );
+      };
+      inFlight.add(id);
+      let outcome: Awaited<
+        ReturnType<NonNullable<Agents["applyInstructions"]>>
+      >;
+      try {
+        outcome = (await agents
+          .applyInstructions?.(key, proposal.base, text, async (revision) => {
+            stillPrivate();
+            // The revision is kept before it goes: a lost result, or this
+            // program closing, settles from it.
+            const current = await loadRecord(store, key);
+            if (
+              current.proposal?.id !== id ||
+              current.proposal.state !== "applying"
+            )
+              throw new Error("This suggestion is no longer waiting.");
+            await saveRecord(store, key, {
+              ...current,
+              proposal: { ...current.proposal, revision },
+            });
+            stillPrivate();
+          })
+          .catch((error: unknown) => ({
+            status: "refused" as const,
+            message: message(error),
+          }))) ?? { status: "refused", message: "Not available here." };
+      } finally {
+        inFlight.delete(id);
+      }
       const saved = await loadRecord(store, key);
       const sent = saved.proposal?.id === id ? saved.proposal : undefined;
-      if (!sent) return outcome?.status ?? "unknown";
-      const state =
-        outcome?.status === "saved"
-          ? "applied"
-          : outcome?.status === "conflict"
-            ? "conflict"
-            : outcome?.status === "refused"
-              ? "pending"
-              : "unknown";
-      const { error: _, ...rest } = sent;
-      await saveRecord(store, key, {
-        ...saved,
-        proposal: {
-          ...rest,
-          state,
-          ...(outcome?.status === "refused" && { error: outcome.message }),
-        },
-      });
-      return state;
+      if (!sent) return outcome.status;
+      const {
+        error: __,
+        revision: signed,
+        sentAt,
+        unlockedAt,
+        dm,
+        ...rest
+      } = sent;
+      const revision =
+        ("revision" in outcome && outcome.revision) || signed || undefined;
+      const next: Proposal =
+        outcome.status === "refused"
+          ? {
+              // Nothing was sent. If the DM changed, the owner's approval
+              // there goes too, and the card waits for them again.
+              ...rest,
+              ...(!left && unlockedAt !== undefined && { unlockedAt }),
+              ...(!left && dm !== undefined && { dm }),
+              state: "pending",
+              error: outcome.message,
+            }
+          : {
+              ...rest,
+              ...(unlockedAt !== undefined && { unlockedAt }),
+              ...(dm !== undefined && { dm }),
+              ...(sentAt !== undefined && { sentAt }),
+              ...(revision && { revision }),
+              state:
+                outcome.status === "saved"
+                  ? "applied"
+                  : outcome.status === "superseded"
+                    ? "superseded"
+                    : outcome.status === "conflict"
+                      ? "conflict"
+                      : "unknown",
+            };
+      await saveRecord(store, key, { ...saved, proposal: next });
+      return next.state;
     });
     notify();
     return result;
@@ -512,7 +616,9 @@ export function startSelfReview(
     await exclusive(shown.agent.key, () =>
       updateRecord(store, shown.agent.key, (record) =>
         record.proposal?.id === id &&
-        ["pending", "conflict", "applied"].includes(record.proposal.state)
+        ["pending", "conflict", "applied", "superseded"].includes(
+          record.proposal.state,
+        )
           ? { ...record, proposal: { ...record.proposal, state: "dismissed" } }
           : record,
       ),
@@ -554,10 +660,46 @@ export function startSelfReview(
   stops.push(() => clearInterval(timer));
   const stopAdmitted = agents.onAdmitted?.(admitted);
   if (stopAdmitted) stops.push(stopAdmitted);
+  // The note deleted with the memory tools, as by `mem_rm`, is removed as
+  // Remove does it: the fixed link goes from the next turn, with the
+  // suggestion and the lessons it held, and a review under way commits
+  // nothing.
+  const stopRemembered = agents.onRemembered?.((key, slug, body) => {
+    if (slug !== LESSONS_SLUG || body !== null) return;
+    if (!readRecord(store, key).written) return;
+    running.get(key)?.abort(new Fenced("The lessons were removed"));
+    void exclusive(key, () =>
+      updateRecord(store, key, (current) =>
+        current.written
+          ? {
+              ...current,
+              generation: current.generation + 1,
+              // Its lessons count as ones the owner took out: a later review
+              // doesn't bring them back.
+              declined: [
+                ...current.declined,
+                ...current.lessons
+                  .map(({ text }) => text)
+                  .filter((text) => !current.declined.includes(text)),
+              ].slice(-MAX_DECLINED),
+              lessons: [],
+              watch: [],
+              written: false,
+              proposal: undefined,
+            }
+          : current,
+      ),
+    )
+      .then(notify)
+      .catch((error: unknown) =>
+        console.warn("Self-review didn't record the note's removal", error),
+      );
+  });
+  if (stopRemembered) stops.push(stopRemembered);
   stops.push(
     agents.subscribe(() => {
       tick();
-      digestInstructions();
+      settleAll();
       notify();
     }),
   );
@@ -568,7 +710,7 @@ export function startSelfReview(
     }),
   );
   tick();
-  digestInstructions();
+  settleAll();
 
   return {
     subscribe(listener: () => void) {
@@ -595,6 +737,34 @@ export function startSelfReview(
     },
     unavailable,
     remove,
+    /** Whether the owner turned Self-review on in this version. */
+    enabled: (agent: Agent) =>
+      readRecord(store, agent.key).enabledAt !== undefined,
+    /** Records the owner's On, after its Interest saved. */
+    async enable(key: string) {
+      await exclusive(key, () =>
+        updateRecord(store, key, ({ interestSeen: _, ...current }) => ({
+          ...current,
+          enabledAt: now(),
+        })),
+      );
+      notify();
+      // Its next 4 AM shows at once.
+      tick();
+    },
+    /** Records the owner's Off, before its Interest goes: nothing more runs. */
+    async disable(key: string) {
+      running.get(key)?.abort(new Fenced("Off."));
+      await exclusive(key, () =>
+        updateRecord(
+          store,
+          key,
+          ({ enabledAt: _, nextDue: __, interestSeen: ___, ...rest }) => rest,
+        ),
+      );
+      notify();
+      tick();
+    },
     card,
     apply,
     dismiss,

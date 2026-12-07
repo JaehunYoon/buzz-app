@@ -27603,7 +27603,17 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
     save: outcome,
     attach: vi.fn(async () => {}),
     remove: vi.fn(),
+    instructionsRevision: vi.fn(async (_pubkey: string, id: string) =>
+      id === head.id ? "current" : "unknown",
+    ),
   } as never);
+  // A revision is settled from what the relay holds for it.
+  await expect(bestie.instructionsRevision?.(bot, head.id)).resolves.toBe(
+    "current",
+  );
+  await expect(
+    bestie.instructionsRevision?.(bot, "f".repeat(64)),
+  ).resolves.toBe("unknown");
   // The owner edited it since the suggestion: nothing is sent.
   await expect(
     bestie.applyInstructions?.(bot, "an older head", "Be brief.\nNew rule."),
@@ -27628,9 +27638,19 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
       { status: "conflict", head: saved },
       { status: "conflict", head: saved.id },
     ],
-    [{ status: "superseded" }, { status: "conflict" }],
-    [{ status: "accepted-unavailable" }, { status: "unknown" }],
-    [{ status: "unknown" }, { status: "unknown" }],
+    [
+      { status: "superseded", sent: "b".repeat(64) },
+      { status: "superseded", revision: "b".repeat(64) },
+    ],
+    [
+      { status: "accepted-unavailable", sent: "c".repeat(64) },
+      { status: "saved", revision: "c".repeat(64) },
+    ],
+    [
+      { status: "unknown", message: "No answer", sent: "d".repeat(64) },
+      { status: "unknown", revision: "d".repeat(64) },
+    ],
+    [{ status: "unknown", message: "No answer" }, { status: "unknown" }],
     [
       { status: "refused", refusal: "offline", message: "Offline" },
       { status: "refused", message: expect.any(String) },
@@ -27641,6 +27661,54 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
       bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
     ).resolves.toEqual(expected);
   }
+  // The caller hears the signed revision before it goes out, and keeps it
+  // when the answer is lost; when the caller refuses, nothing is sent.
+  const signed = "e".repeat(64);
+  const heard: string[] = [];
+  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
+    await beforeSend("instructions", signed);
+    return {
+      instructions: { status: "unknown", message: "No answer", sent: signed },
+    };
+  });
+  await expect(
+    bestie.applyInstructions?.(
+      bot,
+      head.id,
+      "Be brief.\nNew rule.",
+      async (r) => {
+        heard.push(r);
+      },
+    ),
+  ).resolves.toEqual({ status: "unknown", revision: signed });
+  expect(heard).toEqual([signed]);
+  const delivered = vi.fn();
+  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
+    try {
+      await beforeSend("instructions", signed);
+    } catch (error) {
+      return {
+        instructions: {
+          status: "refused",
+          refusal: "unknown",
+          message: String(error),
+        },
+      };
+    }
+    delivered();
+    return { instructions: { status: "saved", head: saved } };
+  });
+  await expect(
+    bestie.applyInstructions?.(
+      bot,
+      head.id,
+      "Be brief.\nNew rule.",
+      async () => {
+        throw new Error("The DM isn't private now");
+      },
+    ),
+  ).resolves.toEqual({ status: "refused", message: expect.any(String) });
+  expect(delivered).not.toHaveBeenCalled();
   // Another plugin can't.
   await expect(
     f.plugin.agents.applyInstructions?.(bot, head.id, "x"),
