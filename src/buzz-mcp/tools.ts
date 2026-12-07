@@ -279,7 +279,12 @@ export const TOOLS: readonly Tool[] = [
     { channel: str, thread: str, text: str },
     ["channel", "text"],
   ),
-  tool("edit", "Edit your message.", { id: str, text: str }, ["id", "text"]),
+  tool(
+    "edit",
+    "Edit your message: text replaces it whole, or find and replace change one part of its current text, read when the edit runs. find must appear exactly once and is matched literally, whitespace included; replace may be empty. It is not atomic: an edit published at the same time can be lost.",
+    { id: str, text: str, find: str, replace: str },
+    ["id"],
+  ),
   tool(
     "delete",
     "Delete one of your own messages: only the message with this id, never another author's.",
@@ -871,11 +876,33 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const target = await tools.event(id);
     const channel = tag(target, "h");
     if (!channel) throw new Error(`${id} is not a channel message.`);
-    const content = required(args, "text");
-    await checkCodeBlocks(content);
+    // Models that fill every optional field send "" for the ones they skip.
+    // Only "" is left out: whitespace can be what find means to match, and
+    // an empty replace deletes what find matched.
+    const given = Object.fromEntries(
+      Object.entries(args).filter(
+        ([key, value]) => !(value === "" && (key === "text" || key === "find")),
+      ),
+    );
+    const find = typeof given.find === "string" ? given.find : undefined;
+    if (find !== undefined && given.text !== undefined)
+      throw new Error("Pass text, or find and replace, not both.");
+    if (find !== undefined && typeof given.replace !== "string")
+      throw new Error("find needs replace.");
+    if (
+      find === undefined &&
+      typeof given.replace === "string" &&
+      given.replace
+    )
+      throw new Error("replace needs find.");
     if (!tools.client.effectiveEdit)
       throw new Error("This host cannot obtain effective edit state.");
     const effective = await tools.client.effectiveEdit(id, channel);
+    const content =
+      find !== undefined
+        ? replaceOnce(effective.content, find, given.replace as string)
+        : required(given, "text");
+    await checkCodeBlocks(content);
     const after = (effective.created_at + 1) * 1000;
     if (after - Date.now() > 5000)
       throw new Error(
@@ -3397,6 +3424,18 @@ function rootOf(event: BuzzEvent) {
   const root = tags.find((t) => t[3] === "root");
   const reply = tags.find((t) => t[3] === "reply");
   return ((root && reply ? root : reply)?.[1] ?? event.id) as string;
+}
+
+/** `current` with its one occurrence of `find` replaced. */
+function replaceOnce(current: string, find: string, replace: string) {
+  const at = current.indexOf(find);
+  if (at < 0)
+    throw new Error("find does not appear in the message's current text.");
+  if (current.indexOf(find, at + 1) >= 0)
+    throw new Error(
+      "find appears more than once; include more of the text around it.",
+    );
+  return current.slice(0, at) + replace + current.slice(at + find.length);
 }
 
 /** Messages oldest first, each showing its author's latest edit, with the

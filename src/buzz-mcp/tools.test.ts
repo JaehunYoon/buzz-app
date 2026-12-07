@@ -1082,6 +1082,62 @@ it("refuses to edit when the host cannot obtain effective attachment state", asy
   expect(published).toEqual([]);
 });
 
+it("edits one part of a message's current text with find and replace", async () => {
+  const message = event({
+    id: root,
+    pubkey: me,
+    content: "PR is up: #12. CI is running.",
+    tags: [
+      ["h", "chan"],
+      ["imeta", "url https://relay/media/a.png"],
+    ],
+  });
+  const { client, published } = fake([message]);
+  const edit = (args: Record<string, unknown>) =>
+    callTool(client, { channel: "chan" }, "edit", { id: root, ...args });
+  // Models that fill every optional field send "" for the ones they skip.
+  await edit({ text: "", find: " CI is running.", replace: "" });
+  await edit({ find: "#12", replace: "[#12](https://example.test/12)" });
+  expect(published.map((p) => [p.content, p.tags])).toEqual([
+    [
+      "PR is up: #12.",
+      [
+        ["h", "chan"],
+        ["e", root],
+        ["imeta", "url https://relay/media/a.png"],
+      ],
+    ],
+    // The fixture's effective text stays the original.
+    [
+      "PR is up: [#12](https://example.test/12). CI is running.",
+      [
+        ["h", "chan"],
+        ["e", root],
+        ["imeta", "url https://relay/media/a.png"],
+      ],
+    ],
+  ]);
+  await expect(edit({ find: "#13", replace: "x" })).rejects.toThrow(
+    "does not appear",
+  );
+  await expect(edit({ find: "is", replace: "x" })).rejects.toThrow(
+    "more than once",
+  );
+  // Whitespace is matched, not read as left out.
+  await expect(edit({ find: "  ", replace: " " })).rejects.toThrow(
+    "does not appear",
+  );
+  await edit({ find: ". ", replace: ".\n\n" });
+  expect(published[2]?.content).toBe("PR is up: #12.\n\nCI is running.");
+  published.pop();
+  await expect(edit({ find: "#12" })).rejects.toThrow("find needs replace");
+  await expect(edit({ replace: "x" })).rejects.toThrow("replace needs find");
+  await expect(
+    edit({ text: "whole", find: "#12", replace: "x" }),
+  ).rejects.toThrow("not both");
+  expect(published).toHaveLength(2);
+});
+
 it("tags the community emoji a message or edit uses, as the composer does", async () => {
   const stamp = "https://relay/media/stamp.png";
   const emojiSet = (pubkey: string, created_at: number, entries: string[][]) =>
