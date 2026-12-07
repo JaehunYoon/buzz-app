@@ -2332,11 +2332,14 @@ async fn a_sign_in_that_expires_during_its_check_has_expired() {
     assert_eq!(ending.failure, None);
 }
 
-/// A saved sign-in that still can't be checked, for the same reason, is
-/// one entry, however often it is checked again; once it is restored, the
-/// next time it can't be checked is a new entry.
+/// A saved sign-in that still can't be checked is one entry, however often
+/// it is checked again. A restore between two runs of checks that can't
+/// finish isn't an ending, so the second run adds nothing to the saved list
+/// (`endings::save`), and Settings shows that list.
 #[tokio::test]
 async fn a_saved_sign_in_that_still_cant_be_checked_is_one_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
     let store = Arc::new(Memory::default());
     let session = record();
     *store.raw.lock().unwrap() = Some(session.raw.clone());
@@ -2349,26 +2352,18 @@ async fn a_saved_sign_in_that_still_cant_be_checked_is_one_entry() {
     let (base, server) =
         adapter_with_status([unavailable(), unavailable(), vec![restored], unavailable()].concat())
             .await;
-    let owner = at_adapter(store, base);
+    let owner = marked(store, base, &marker);
     let restore = || async {
         owner.state().restore_retry_at = None;
         owner.restore().await
     };
     restore().await;
     restore().await;
-    assert_eq!(owner.snapshot().endings.len(), 1);
+    assert_eq!(saved_reasons(&marker), [endings::Reason::NotConfirmed]);
     assert!(restore().await.status == Status::SignedIn);
-    {
-        let mut state = owner.state();
-        state.restored = false;
-    }
-    restore().await;
-    let reasons: Vec<_> = owner
-        .snapshot()
-        .endings
-        .iter()
-        .map(|ending| ending.reason)
-        .collect();
-    assert_eq!(reasons, [endings::Reason::NotConfirmed; 2]);
+    owner.state().restored = false;
+    assert!(restore().await.status == Status::Unavailable);
     server.await.unwrap();
+    assert_eq!(saved_reasons(&marker), [endings::Reason::NotConfirmed]);
+    assert_eq!(shown_reasons(&owner), [endings::Reason::NotConfirmed]);
 }
