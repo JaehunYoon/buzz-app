@@ -246,6 +246,7 @@ describe("saved wakes", () => {
       f.emit({
         events: [
           event("while-writing", {
+            pubkey: viewer,
             tags: [
               ["h", channel],
               ["p", bot],
@@ -634,6 +635,7 @@ describe("saved wakes", () => {
       next.emit({
         events: [
           event("after-custody-returns", {
+            pubkey: viewer,
             tags: [
               ["h", channel],
               ["p", bot],
@@ -691,6 +693,7 @@ describe("saved wakes", () => {
         next.emit({
           events: [
             event("during-wake-recovery", {
+              pubkey: viewer,
               tags: [
                 ["h", channel],
                 ["p", bot],
@@ -975,6 +978,7 @@ describe("saved wakes", () => {
       f.emit({
         events: [
           event("while-wake-save-stalls", {
+            pubkey: viewer,
             tags: [
               ["h", channel],
               ["p", bot],
@@ -2413,6 +2417,7 @@ describe("saved wakes", () => {
       f.emit({
         events: [
           event("while-compacting", {
+            pubkey: viewer,
             tags: [
               ["h", channel],
               ["p", bot],
@@ -3384,6 +3389,7 @@ describe("saved timer occurrences", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(started).toHaveBeenCalledOnce();
     const mention = event("while-saving", {
+      pubkey: viewer,
       tags: [
         ["h", channel],
         ["p", bot],
