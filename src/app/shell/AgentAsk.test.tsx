@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -50,6 +50,13 @@ it("switches between recent chats and agents in the same panel", async () => {
   const list = {
     status: "ready",
     channels: [
+      ...Array.from({ length: 5 }, (_, index) => ({
+        id: `recent-${index}`,
+        name: `Recent chat ${index + 1}`,
+        channelType: "solo",
+        private: true,
+        lastActivityAt: 100 - index,
+      })),
       {
         id: "first-chat",
         name: "First chat",
@@ -77,6 +84,12 @@ it("switches between recent chats and agents in the same panel", async () => {
     data: {
       sections: [{ id: "workspace", name: "Project workspace" }],
       assignments: {
+        ...Object.fromEntries(
+          Array.from({ length: 5 }, (_, index) => [
+            `recent-${index}`,
+            askWorkspaceId(first.pubkey),
+          ]),
+        ),
         "first-chat": askWorkspaceId(first.pubkey),
         "archived-chat": askWorkspaceId(first.pubkey),
         "second-chat": askWorkspaceId(second.pubkey),
@@ -136,8 +149,16 @@ it("switches between recent chats and agents in the same panel", async () => {
   const user = userEvent.setup();
   render(<AgentAsk session={session} navigation={navigation} />);
   await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+  expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+  for (let index = 1; index <= 5; index++)
+    expect(
+      screen.getByRole("button", { name: `Recent chat ${index}` }),
+    ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "See all" }));
   expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "See fewer" }));
+  expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
 
   await user.type(
     screen.getByRole("textbox", { name: "Message First agent" }),
@@ -179,7 +200,9 @@ it("switches between recent chats and agents in the same panel", async () => {
   });
   await user.click(picker);
   expect(screen.queryByRole("button", { name: "First agent" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Second agent" })).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Second agent" })).toBeVisible(),
+  );
   expect(
     screen.getByRole("textbox", { name: "Message First agent" }),
   ).toHaveValue("Keep this draft");
@@ -194,6 +217,7 @@ it("switches between recent chats and agents in the same panel", async () => {
   await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
 
   expect(screen.queryByRole("region", { name: "Your agents" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "See all" })).toBeNull();
   expect(
     screen.getByRole("textbox", { name: "Message Second agent" }),
   ).toHaveValue("Keep this draft");

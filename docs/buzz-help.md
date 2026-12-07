@@ -252,7 +252,9 @@ if that desktop app is up and running.
   keeps its chats and does not change the recipient of your current draft.
   Write follow-ups in the compact composer below the messages. Each new
   question moves into view, with the answer underneath.
-  Ask chats stay in the agent’s dropdown.
+  Ask shows the five most recent unarchived chats for the selected agent;
+  **See all** shows the rest. New Ask chats archive after seven days without
+  messages. Archived chats disappear from both lists.
   Drag the agent avatar beside Search onto a message, thread title, sidebar
   channel or chat, or a link to attach a named context pill in Ask.
   Use the pill’s Remove button to detach it; it sends as a normal link.

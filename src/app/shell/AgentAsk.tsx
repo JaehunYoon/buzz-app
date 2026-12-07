@@ -536,6 +536,7 @@ function AgentAskContent({
       selectedAgents === undefined || selectedAgents.includes(agent.pubkey),
   );
   const [agentQuery, setAgentQuery] = useState("");
+  const [showAllChats, setShowAllChats] = useState(false);
   const agentSearch = useRef<HTMLElement>(null);
   const editList = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -783,7 +784,10 @@ function AgentAskContent({
                                 )
                               }
                               disabled={busy}
-                              onClick={() => pickAgent(agent.pubkey)}
+                              onClick={() => {
+                                setShowAllChats(false);
+                                pickAgent(agent.pubkey);
+                              }}
                             />
                           );
                         })}
@@ -820,25 +824,45 @@ function AgentAskContent({
                   <AskListFade
                     key="chats"
                     aria-label="Suggested chats"
-                    className="grid min-h-0 min-w-0 auto-rows-max overflow-y-auto overscroll-contain pe-3 pb-3"
+                    className="flex min-h-0 min-w-0 flex-col pe-3 pb-3"
                   >
-                    {chats.map((chat) => (
-                      <NavigationItem
-                        key={chat.id}
-                        data-ask-option=""
-                        variant="search"
-                        label={<span className="text-label">{chat.name}</span>}
-                        icon={
-                          <ChatCircleIcon
-                            size={16}
-                            className="text-subtle"
-                            aria-hidden="true"
+                    <div className="grid min-h-0 overflow-y-auto overscroll-contain">
+                      {(showAllChats ? chats : chats.slice(0, 5)).map(
+                        (chat) => (
+                          <NavigationItem
+                            key={chat.id}
+                            data-ask-option=""
+                            variant="search"
+                            label={
+                              <span className="text-label">{chat.name}</span>
+                            }
+                            icon={
+                              <ChatCircleIcon
+                                size={16}
+                                className="text-subtle"
+                                aria-hidden="true"
+                              />
+                            }
+                            disabled={busy}
+                            onClick={() => showChat(chat)}
                           />
-                        }
-                        disabled={busy}
-                        onClick={() => showChat(chat)}
-                      />
-                    ))}
+                        ),
+                      )}
+                    </div>
+                    {chats.length > 5 && (
+                      <div className="shrink-0 px-3 pt-2">
+                        <Button
+                          data-ask-option=""
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          aria-expanded={showAllChats}
+                          onClick={() => setShowAllChats((current) => !current)}
+                        >
+                          {showAllChats ? "See fewer" : "See all"}
+                        </Button>
+                      </div>
+                    )}
                   </AskListFade>
                 )
               )}

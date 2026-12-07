@@ -2519,7 +2519,7 @@ it("a routed first send leaves the chat's follow-up draft empty", async () => {
   });
 });
 
-it("a compact draft starts an ongoing chat for its selected agent and files it only after confirmation", async () => {
+it("a compact draft starts a seven-day chat for its selected agent and files it only after confirmation", async () => {
   const { session, channelWrites, messages } = setup();
   let confirm!: () => void;
   channelWrites.ready = new Promise<void>((resolve) => {
@@ -2561,7 +2561,7 @@ it("a compact draft starts an ongoing chat for its selected agent and files it o
   expect(channelWrites.create.mock.calls[0]).toEqual([
     id,
     expect.stringContaining("Start here"),
-    undefined,
+    604_800,
     false,
     [recipient.pubkey],
   ]);
