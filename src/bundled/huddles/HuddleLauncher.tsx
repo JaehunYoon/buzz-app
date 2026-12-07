@@ -50,6 +50,7 @@ type Props = Pick<ChannelLauncherProps, "available" | "openMembers"> & {
   huddles: Huddles;
   showWindow(): Promise<void>;
   menu?: HuddleMenuPrompts["open"];
+  contextMenuFocus?: (() => HTMLElement | null) | undefined;
   prompt?: {
     room?: string;
     returnFocus?: HTMLElement | undefined;
@@ -118,6 +119,7 @@ export function SoloHuddleMenu({
   session,
   channelId,
   root,
+  contextMenuFocus,
   prompts,
   agents,
   relay,
@@ -127,6 +129,7 @@ export function SoloHuddleMenu({
   Pick<Props, "relay" | "huddles" | "showWindow" | "agents"> & {
     prompts: HuddleMenuPrompts;
     root?: string;
+    contextMenuFocus?: (() => HTMLElement | null) | undefined;
   }) {
   const connection = useRelayConnection(relay);
   const list = useSyncExternalStore(
@@ -159,6 +162,7 @@ export function SoloHuddleMenu({
   return (
     <HuddleLauncher
       menu={prompts.open}
+      contextMenuFocus={contextMenuFocus}
       {...(agents && { agents })}
       context={context}
       relay={relay}
@@ -366,9 +370,10 @@ export function HuddleLauncher(props: Props) {
                   `[aria-haspopup="menu"][aria-controls="${CSS.escape(menu.id)}"]`,
                 )) ||
               (menu?.hasAttribute("data-context-menu") &&
-                document.querySelector<HTMLElement>(
-                  `[data-solo-destination-id="${CSS.escape(context.channelId)}"]`,
-                )) ||
+                (props.contextMenuFocus?.() ??
+                  document.querySelector<HTMLElement>(
+                    `[data-solo-destination-id="${CSS.escape(context.channelId)}"]`,
+                  ))) ||
               undefined;
             select({
               context,

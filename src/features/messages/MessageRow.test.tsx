@@ -3851,11 +3851,19 @@ it("lets a menu action in a list's shared menu open targets as its row", async (
       component: ({
         canOpen,
         open,
+        contextMenuFocus,
       }: {
         canOpen(target: string): boolean;
         open(target: string): boolean;
+        contextMenuFocus?(): HTMLElement | null;
       }) => (
-        <button type="button" onClick={() => open("buzz://target")}>
+        <button
+          type="button"
+          onClick={() => {
+            contextMenuFocus?.()?.focus();
+            open("buzz://target");
+          }}
+        >
           {canOpen("buzz://target") ? "Open target" : "Target unavailable"}
         </button>
       ),
@@ -3905,6 +3913,9 @@ it("lets a menu action in a list's shared menu open targets as its row", async (
     );
     fireEvent.contextMenu(screen.getByText("Root"));
     fireEvent.click(await screen.findByRole("button", { name: "Open target" }));
+    expect(
+      screen.getByText("Root").closest("[data-highlight-surface]"),
+    ).toHaveFocus();
     expect(onOpenLink).toHaveBeenCalledWith("buzz://target", {
       rootId: "thread",
     });

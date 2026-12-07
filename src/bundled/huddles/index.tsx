@@ -148,9 +148,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
           (type === "dm" && !!message.threadRootId))
       );
     },
-    component: ({ session, message }) => (
+    component: ({ session, message, contextMenuFocus }) => (
       <SoloHuddleMenu
         session={session}
+        contextMenuFocus={contextMenuFocus}
         agents={ctx.agents}
         channelId={message.channelId}
         root={message.threadRootId ?? message.id}

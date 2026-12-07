@@ -351,6 +351,8 @@ export type MessageAction = Readonly<{
     TargetOpener & {
       message: ChannelMessage;
       session: RelaySession;
+      /** Focus target for a dialog opened from the message context menu. */
+      contextMenuFocus?(): HTMLElement | null;
       close(): void;
     }
   >;
