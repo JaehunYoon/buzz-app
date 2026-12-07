@@ -49,6 +49,8 @@ import {
 import { DraftMentionRoster } from "./draft-mention-roster";
 import {
   allowsOutsideMentions,
+  directMessageAddsAgents,
+  FixedDirectMessage,
   outsideMentionReferences,
   pickedAgents,
   mentionAdmission,
@@ -775,6 +777,7 @@ function Composer({
     };
   }, []);
   const mentionRoster = useContext(DraftMentionRoster)?.recipients;
+  const fixedDm = useContext(FixedDirectMessage);
   // A pending mention settles after later renders; admit it against the roster then.
   const currentRoster = useRef(mentionRoster);
   currentRoster.current = mentionRoster;
@@ -1350,6 +1353,7 @@ function Composer({
 
   const caret = useRef<number | undefined>(undefined);
   const input = useRef<ComposerInputElement>(null);
+  const typedThroughRelease = useRef(false);
   // Typing continues across a release, which remounts this composer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: A hold and its release each mount their own composer.
   useLayoutEffect(() => {
@@ -1359,7 +1363,13 @@ function Composer({
     // Focus that moved on while the target loaded stays where it went.
     const resting =
       !document.activeElement || document.activeElement === document.body;
-    if (typingThroughRelease.delete(key) && editor && resting) {
+    const carried = typingThroughRelease.delete(key) && resting;
+    // Effect replay recreates the editor at its start; the focused editor
+    // keeps this release's caret after the draft.
+    const replayed =
+      typedThroughRelease.current && !!editor?.contains(document.activeElement);
+    if (editor && (carried || replayed)) {
+      typedThroughRelease.current = true;
       editor.focus();
       editor.setSelectionRange(editor.value.length, editor.value.length);
     }
@@ -1700,8 +1710,9 @@ function Composer({
     );
   }
   /** A DM or Solo chat adds no people, so the draft shows who it only names:
-   * a DM's outside keys (a New message's recipients are its roster), and a
-   * Solo chat's references. An edit adds no recipients at all. */
+   * a DM's outside keys the strip doesn't speak for (a New message's
+   * recipients are its roster), and a Solo chat's references. An edit adds no
+   * recipients at all. */
   const place = mentionChannel(session, channelId);
   const namedOnly = editing.target
     ? []
@@ -1709,6 +1720,7 @@ function Composer({
       ? value.recipients.filter(
           (person) =>
             person.pubkey !== session.viewer &&
+            !outside.covered.includes(person.pubkey) &&
             !(
               mentionRoster?.map((member) => member.pubkey) ?? place.members
             )?.includes(person.pubkey),
@@ -2651,6 +2663,7 @@ function Composer({
             pubkey: recipient.pubkey,
             name: recipient.name,
             ...(entry.explicit ? { explicit: true as const } : {}),
+            ...(recipient.agent === true ? { agent: true as const } : {}),
           }
         : null;
     const name = valueRef.current.pending?.find((chip) => chip.id === id)?.name;
@@ -3815,13 +3828,22 @@ function Composer({
           const elsewhere = new Map(
             (agents?.joinable() ?? []).map((agent) => [agent.pubkey, agent]),
           );
-          const bring = captured.recipients.flatMap((person) => {
+          // One entry per person, however often the draft names them.
+          const named = [
+            ...new Map(
+              captured.recipients.map((person) => [person.pubkey, person]),
+            ).values(),
+          ];
+          const bring = named.flatMap((person) => {
             const agent = elsewhere.get(person.pubkey);
             return agent && !channel.members?.includes(person.pubkey)
               ? [agent]
               : [];
           });
-          if (bring.length && channel.channelType !== "dm") {
+          const dm = channel.channelType === "dm";
+          const addsAgents =
+            dm && directMessageAddsAgents(session, channel, fixedDm);
+          if (bring.length && (!dm || addsAgents)) {
             setSending(true);
             setError(undefined);
             const brought = await bringing.prepare(
@@ -3832,19 +3854,15 @@ function Composer({
             if (brought === null) return;
             added = brought;
           }
-          const missing = captured.recipients.filter(
+          const missing = named.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
               !added.includes(person.pubkey),
           );
-          if (missing.length && channel?.channelType === "dm") {
-            // Nobody can be added to a DM, so there is no choice to offer:
-            // outside people become references without a prompt.
-            references = missing.map((person) => person.pubkey);
-            recipients = recipients.filter((key) => !references.includes(key));
-          } else if (missing.length) {
+          if (missing.length) {
             // The draft carries the decision: the viewer's own agents and
             // the people switched on join first, everyone else is a reference.
+            // In a DM only agents have a switch.
             setSending(true);
             setError(undefined);
             const decision = await outside.prepare(
@@ -3855,8 +3873,8 @@ function Composer({
             references = decision.references;
             announceAdded = decision.announce;
             releaseAdded = decision.release;
-            recipients = recipients.filter((key) => !references.includes(key));
           }
+          recipients = recipients.filter((key) => !references.includes(key));
         }
       }
       attempt.signal.throwIfAborted();
@@ -4400,6 +4418,7 @@ function Composer({
       {!cached && !submission && (
         <TypingIndicator
           audience="humans"
+          presented={presented}
           session={session}
           channelId={channelId}
           threadRootId={threadRootId}
@@ -4806,7 +4825,10 @@ function Composer({
                 emoji={emojiCatalog.entries}
                 muted={
                   outsidePlace !== "channel"
-                    ? namedOnly.map((person) => person.pubkey)
+                    ? [
+                        ...namedOnly.map((person) => person.pubkey),
+                        ...(editing.target || submission ? [] : outside.muted),
+                      ]
                     : editing.target || submission
                       ? undefined
                       : outside.muted

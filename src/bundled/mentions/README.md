@@ -78,10 +78,10 @@ archived and not read-only, the choice set is:
 1. the channel's members;
 2. the agents that the client offers for mention in this channel. The desktop
    offers the viewer's own agents of this community in a stream or forum where
-   the viewer can add members, and in a DM, which adds no one: there they are
-   outside choices that are named but not notified;
+   the viewer can add members, and in a DM;
 3. the viewer's own agents from their other communities, which the client can
-   bring into this one (section 7); and
+   bring into this one (section 7), in a stream or forum where the viewer can
+   add members and in a DM that adds agents; and
 4. people and agents found by a community directory search for the current query.
 
 Solo chats MUST NOT add agents from other communities. A Solo chat composer
@@ -350,9 +350,9 @@ for the pending name already settles the directory for every query extending
 it (section 6), so no search is waiting and the Space that completes the
 longer name selects it: `@mira Exam` returned to prose, then `ple ` selects
 `Mira Example`. In a
-DM, or in a Solo chat when the person is not one of the viewer's agents, a
-pending name that resolves to someone outside the destination returns to
-prose, since the chooser's "Will not be notified" row was never shown. Sending while
+DM when the person is not an agent the DM adds (section 7), or in a Solo chat
+when the person is not one of the viewer's agents, a pending name that
+resolves to someone outside the destination returns to prose, since the chooser's "Will not be notified" row was never shown. Sending while
 a mention is pending waits for it, through such an extension; if a mention the
 send waited for returns to prose, the client MUST NOT send in that same action,
 since the user saw the name held and would notify no one: it keeps the draft,
@@ -470,12 +470,23 @@ A sent message marks each key named only by a reference, so readers can tell
 it notified nobody. A thread reply's copy in the channel is not marked: it
 carries every name as a reference, including the people the reply notified.
 
-A DM has fixed participants, so there is no choice to make. The client MUST NOT
-ask. It sends outside keys in a DM as references, which do not notify them. The
-chooser row says so before the user picks the person. The draft says so too:
-the person's chip is muted, and a notice above the composer names them. The
-notice has no control, because nothing can be decided. A New message's composer
-does the same for anyone who is not one of its recipients.
+In a DM, only agents can be added from a tag, in place, as its Access dialog
+does. Each outside agent gets the same row and switch. Switched on, the row
+reads "*name* will be added to this DM when you send. It will see the DM's full
+history." The viewer's own agents take the switch too, because a DM add can't
+be undone. The agents switched on are added together: the relay adds all of
+them or none, and refuses the add if anyone named is a person. Where the DM
+adds no one, such as the relay's moderation DM, a relay that doesn't add agents
+in place, or a DM the viewer isn't in, the row says "You can't add members
+here" and has no switch.
+
+The client MUST NOT offer to add outside people in a DM: who joins a DM, and
+with which history, is chosen in its Access dialog. It sends them as
+references, which do not notify them. The chooser row says so before the user
+picks the person. The draft says so too: the person's chip is muted, and a
+notice above the composer names them. The notice has no control, because
+nothing can be decided. A New message's composer does the same for anyone who
+is not one of its recipients.
 
 A Solo chat MUST NOT ask either, in any Solo chat composer. A composer that
 invites agents adds the viewer's available agents that the draft names. Every

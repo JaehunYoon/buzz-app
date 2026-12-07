@@ -103,12 +103,11 @@ export function savedConversation(
   return { ...kept, sessions: [...new Set(ids)].slice(0, SAVED_SESSIONS) };
 }
 
-/** The value held work saved with the conversation's newest session:
- * none when nothing was saved or what was is another session's, and
- * "malformed" when what is stored can't be read. */
-export function association(
+/** The session id and value held work saved on `saved`, or `"malformed"`
+ * when what is stored can't be read. */
+export function boundSession(
   saved: SavedConversation | undefined,
-): Readonly<{ value: unknown }> | "malformed" | undefined {
+): Readonly<{ session: string; value: unknown }> | "malformed" | undefined {
   if (!saved || !("binding" in saved)) return undefined;
   const { binding } = saved;
   if (!binding || typeof binding !== "object" || Array.isArray(binding))
@@ -116,14 +115,30 @@ export function association(
   const keys = Object.keys(binding);
   if (keys.length !== 2 || !("session" in binding) || !("value" in binding))
     return "malformed";
-  const { session, value } = binding;
+  const { session, value } = binding as {
+    session: unknown;
+    value: unknown;
+  };
   if (
     typeof session !== "string" ||
     !session ||
     session.length > SESSION_ID_LIMIT
   )
     return "malformed";
-  return session === saved.sessions?.[0] ? { value } : undefined;
+  return { session, value };
+}
+
+/** The value held work saved with the conversation's newest session:
+ * none when nothing was saved or what was is another session's, and
+ * "malformed" when what is stored can't be read. */
+export function association(
+  saved: SavedConversation | undefined,
+): Readonly<{ value: unknown }> | "malformed" | undefined {
+  const bound = boundSession(saved);
+  if (!bound || bound === "malformed") return bound;
+  return bound.session === saved?.sessions?.[0]
+    ? { value: bound.value }
+    : undefined;
 }
 /** A saved `covered`; an older record's bare second covers no ids. */
 function markOf(covered: Mark | number | undefined): Mark {

@@ -94,6 +94,9 @@ export type FakeSession = Readonly<{
   cwd: string;
   updatedAt: string;
   conversation: readonly Record<string, unknown>[];
+  /** When its last message was, by which `session/list` orders; its
+   * `updatedAt` when not given. */
+  lastMessageAt?: string;
   /** The tags it was opened with, which `session/list` filters by. */
   tags?: Readonly<Record<string, string>>;
 }>;
@@ -553,24 +556,28 @@ export function fakeSpawn(
           const tags = (params._meta as { tags?: Record<string, string> })
             ?.tags;
           // A session carries every tag asked for, as goose's index filters.
-          const listed = (options.history ?? []).filter(
-            (session) =>
-              session.cwd === params.cwd &&
-              Object.entries(tags ?? {}).every(
-                ([key, value]) => session.tags?.[key] === value,
-              ),
-          );
+          // Newest last message first, as goose orders its listing.
+          const last = (session: FakeSession) =>
+            session.lastMessageAt ?? session.updatedAt;
+          const listed = (options.history ?? [])
+            .filter(
+              (session) =>
+                session.cwd === params.cwd &&
+                Object.entries(tags ?? {}).every(
+                  ([key, value]) => session.tags?.[key] === value,
+                ),
+            )
+            .sort((a, b) => last(b).localeCompare(last(a)));
           const from = Number(params.cursor ?? 0);
           const to = from + (options.page ?? listed.length);
           return reply(id, {
-            sessions: listed
-              .slice(from, to)
-              .map(({ sessionId, title, cwd, updatedAt }) => ({
-                sessionId,
-                title,
-                cwd,
-                updatedAt,
-              })),
+            sessions: listed.slice(from, to).map((session) => ({
+              sessionId: session.sessionId,
+              title: session.title,
+              cwd: session.cwd,
+              updatedAt: session.updatedAt,
+              _meta: { lastMessageAt: last(session) },
+            })),
             nextCursor: to < listed.length ? String(to) : null,
           });
         }

@@ -1,7 +1,10 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowSquareOutIcon } from "../../shared/design-system/icons/index";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
-import { DiffViewer, scrollParent } from "../diffs/DiffViewer";
+import {
+  LazyDiffViewer as DiffViewer,
+  scrollParent,
+} from "../diffs/LazyDiffViewer";
 import { parsePatch } from "../diffs/parse";
 import type { GitHubDiff } from "./gh";
 import { readable } from "./object";

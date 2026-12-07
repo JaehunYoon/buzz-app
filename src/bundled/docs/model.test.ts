@@ -8,6 +8,7 @@ import {
 import { signed } from "../../features/relay/testing";
 import {
   DocConflict,
+  DOC_KIND,
   docTag,
   docTemplate,
   docUrl,
@@ -576,6 +577,10 @@ describe("channel orchestration", () => {
     for (let index = 0; index < 101; index++)
       f.seed(`Plan ${index}`, "Text", false);
     const page = await f.workspace.list();
+    const headReads = f.queries
+      .flat()
+      .filter((filter) => filter.kinds?.includes(DOC_KIND));
+    expect(headReads.map((filter) => filter.limit)).toEqual(Array(10).fill(10));
     expect(page.docs).toHaveLength(100);
     expect(page.more).toBe(true);
     const next = await f.workspace.list(page.cursor);

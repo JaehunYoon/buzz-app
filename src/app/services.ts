@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArtifactStorageService } from "../features/artifact-storage/service";
 import { provideArtifactStoreSync } from "../features/relay/artifact-store-sync";
 import { createAdminAccess } from "../bundled/admin-access";
@@ -23,6 +24,7 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
+import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   bindDeepLinks,
   createRejectedLinks,
@@ -39,7 +41,7 @@ import { ShortcutsService } from "../features/shortcuts/service";
 import { DecisionsService } from "../features/decisions/service";
 import { SpeechService } from "../features/speech/service";
 import { AgentsService } from "../features/agents/service";
-import { deviceSettings } from "./device-settings";
+import { deviceSettings, provideDeviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
 import { ConversationService } from "../features/conversation/service";
 import { createAppearance } from "../shared/theme/service";
@@ -125,8 +127,7 @@ export function createServices() {
   const pluginInstallCore = createPluginInstallCore({
     plugins,
     requests: pluginInstallRequests,
-    openPlugins: () =>
-      navigation.open({ version: 1, kind: "settings", section: "plugins" }),
+    openPlugins: () => openPluginsForRequest(navigation),
   });
   createPluginInstallerService(ctx, { core: pluginInstallCore });
   const sidebarScope = new SidebarScopeService(ctx);
@@ -136,6 +137,8 @@ export function createServices() {
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
   ctx.provide("ui", pluginUi);
+  const settings = deviceSettings(appearance);
+  provideDeviceSettings(ctx, settings);
   const accountActions = new AccountActionsService(ctx);
   const conversation = new ConversationService(ctx);
   const settingsCards = new SettingsCardsService(ctx);
@@ -153,7 +156,13 @@ export function createServices() {
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
   );
-  const seen = new SeenService(ctx, communities);
+  const seen = new SeenService(
+    ctx,
+    communities,
+    isTauri()
+      ? (viewer, marks) => invoke<string[]>("seen_merge", { viewer, marks })
+      : undefined,
+  );
   new ToursService(ctx, seen, identity);
   ctx.provide("communityReader", {
     snapshot: communities.snapshot,
@@ -193,7 +202,7 @@ export function createServices() {
     localActivity,
     decisions,
     undefined,
-    deviceSettings(appearance),
+    settings,
   );
   ctx.effect(() =>
     localAgents.bind({

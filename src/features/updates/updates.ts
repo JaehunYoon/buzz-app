@@ -16,8 +16,18 @@ export type UpdateStatus =
   | { state: "unavailable" }
   | { state: "available"; version: string }
   | { state: "downloading" }
-  | { state: "installing" | "ready"; version: string; isOlder: boolean }
+  | { state: "ready"; version: string; isOlder: boolean }
+  // `version` is the release the current step works on: the shown one while
+  // checking and installing, a newer one while it downloads.
+  | {
+      state: "installing";
+      version: string;
+      isOlder: boolean;
+      step: InstallStep;
+    }
   | { state: "error"; message: string };
+
+export type InstallStep = "checking" | "downloading" | "installing";
 
 /** The subset of the Tauri updater handle this owner uses. */
 export type UpdateHandle = {
@@ -120,6 +130,9 @@ const isUpdaterUnavailable = (message: string) =>
   message.includes("plugin updater not found") ||
   message.includes("not initialized");
 
+export const MOVE_TO_APPLICATIONS =
+  "Buzz can't update itself where it's running. Quit Buzz, move it to your Applications folder, and open it from there.";
+
 /** App-wide update lifecycle: background checks, download, install and relaunch. */
 export function createUpdates(
   platform: UpdatePlatform = tauriPlatform,
@@ -195,7 +208,11 @@ export function createUpdates(
       return;
     installInFlight = true;
     try {
-      setStatus({ ...shown, state: "installing" });
+      setStatus({
+        ...shown,
+        state: "installing",
+        step: shown.isOlder ? "installing" : "checking",
+      });
       // Background checks pause while an update is ready. A replacement needs
       // its own install action so the version on the button stays accurate.
       if (!shown.isOlder) {
@@ -205,10 +222,19 @@ export function createUpdates(
           : platform.check(undefined)
         ).catch(() => null);
         if (latest && !("blocked" in latest)) {
-          const downloaded =
+          const newer =
             !disposed &&
             !latest.isOlder &&
-            compareVersions(latest.version, current.version) > 0 &&
+            compareVersions(latest.version, current.version) > 0;
+          if (newer)
+            setStatus({
+              state: "installing",
+              version: latest.version,
+              isOlder: false,
+              step: "downloading",
+            });
+          const downloaded =
+            newer &&
             (await latest
               .download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS })
               .then(
@@ -225,12 +251,28 @@ export function createUpdates(
         }
       }
       if (disposed) return;
+      if (status.state !== "installing" || status.step !== "installing")
+        setStatus({
+          state: "installing",
+          version: current.version,
+          isOlder: current.isOlder === true,
+          step: "installing",
+        });
       await current.install();
       update = null;
       await platform.relaunch();
     } catch (err) {
       noticeRecovery = true;
-      setStatus({ state: "error", message: toErrorMessage(err) });
+      const message = toErrorMessage(err);
+      // The updater replaces the app where it runs, which a macOS disk image or
+      // translocated copy refuses as a read-only file system (EROFS).
+      setStatus({
+        state: "error",
+        message:
+          /Mac/.test(navigator.platform) && message.includes("os error 30")
+            ? MOVE_TO_APPLICATIONS
+            : message,
+      });
     } finally {
       installInFlight = false;
       if (disposed) await closeUpdate();

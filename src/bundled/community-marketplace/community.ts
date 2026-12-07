@@ -265,6 +265,7 @@ const KNOWN_GRANTS = new Set([
   "managedFiles",
   "publicImages",
   "publicPages",
+  "deviceSettingWrites",
 ]);
 // Author-written text ends up in markdown the page renders, so only plain name characters survive.
 const plain = (value: string) =>
@@ -307,6 +308,9 @@ function hostOf(raw: unknown): Listing["host"] | null {
     ...(host.managedFiles ? ["Save temporary files"] : []),
     ...(host.publicImages ? ["Load images from any public website"] : []),
     ...(host.publicPages ? ["Read link previews from any public website"] : []),
+    ...(host.deviceSettingWrites
+      ? ["Change Buzz settings on this device"]
+      : []),
     ...Object.keys(host)
       .filter((key) => !KNOWN_GRANTS.has(key) && declared(host[key]))
       .map((key) => `Unrecognized access: ${plain(key)}`),

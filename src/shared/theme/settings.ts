@@ -9,12 +9,14 @@ import {
   MESSAGE_AVATAR_SIZES,
   type MessageAvatarSize,
   type MessageDensity,
+  type MessageWidth,
 } from "./service";
 
 /** Appearance as device settings, through the one live `appearance`. */
 export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
   const live = () => !appearance.isDisposed();
   const now = () => appearance.snapshot();
+  const subscribe = (listener: () => void) => appearance.subscribe(listener);
   return [
     {
       key: "appearance.mode",
@@ -23,6 +25,7 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       read: () => ({ value: now().preference, unsaved: now().error }),
       write: (value) => appearance.setMode(value as ColorModePreference),
       live,
+      subscribe,
     },
     {
       key: "appearance.interface_size",
@@ -39,6 +42,7 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       }),
       write: (value) => appearance.setFontScale((value as number) / 100),
       live,
+      subscribe,
     },
     {
       key: "appearance.accent",
@@ -47,6 +51,7 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       read: () => ({ value: now().accent, unsaved: now().accentError }),
       write: (value) => appearance.setAccent(value as Accent),
       live,
+      subscribe,
     },
     {
       key: "appearance.vibe",
@@ -55,6 +60,19 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       read: () => ({ value: now().contrast, unsaved: now().contrastError }),
       write: (value) => appearance.setContrast(value as Contrast),
       live,
+      subscribe,
+    },
+    {
+      key: "appearance.message_width",
+      description: "How wide messages and the composer may grow.",
+      schema: { type: "string", enum: ["narrow", "wide"] },
+      read: () => ({
+        value: now().messageWidth,
+        unsaved: now().messageWidthError,
+      }),
+      write: (value) => appearance.setMessageWidth(value as MessageWidth),
+      live,
+      subscribe,
     },
     {
       key: "conversations.message_density",
@@ -63,6 +81,7 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       read: () => ({ value: now().density, unsaved: now().densityError }),
       write: (value) => appearance.setDensity(value as MessageDensity),
       live,
+      subscribe,
     },
     {
       key: "conversations.emoji_size",
@@ -72,6 +91,7 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       read: () => ({ value: now().emojiSize, unsaved: now().emojiSizeError }),
       write: (value) => appearance.setEmojiSize(value as EmojiSize),
       live,
+      subscribe,
     },
     {
       key: "conversations.profile_picture_size",
@@ -83,6 +103,7 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       }),
       write: (value) => appearance.setAvatarSize(value as MessageAvatarSize),
       live,
+      subscribe,
     },
   ];
 }

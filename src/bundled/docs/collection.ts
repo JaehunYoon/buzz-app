@@ -10,6 +10,7 @@ import { isTransientFailure, readErrorKind } from "../../features/relay/errors";
 import { retryRead } from "../../features/relay/read-retry";
 import {
   DOC_KIND,
+  DOC_BODY_PAGE,
   DOC_PAGE,
   docKey,
   docTag,
@@ -394,8 +395,8 @@ export function useTrashTitles(
     const controller = new AbortController();
     const read = async () => {
       const next = new Map(titles);
-      for (let offset = 0; offset < pending.length; offset += DOC_PAGE) {
-        const batch = pending.slice(offset, offset + DOC_PAGE);
+      for (let offset = 0; offset < pending.length; offset += DOC_BODY_PAGE) {
+        const batch = pending.slice(offset, offset + DOC_BODY_PAGE);
         const events = await workspace.read(
           [
             {

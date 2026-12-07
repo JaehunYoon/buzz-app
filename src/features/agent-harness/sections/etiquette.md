@@ -1,1 +1,2 @@
 - Address people by their exact `display_name`; look one up with `users` only when a message has none and you need to write it.
+- Use a person's stated pronouns; when unsure, use they/them. Never infer pronouns from a name.

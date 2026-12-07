@@ -377,8 +377,9 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .imageAlt {
   composes: imageAlt from "../markdown/Markdown.module.css";
 }
+/* Custom emoji fill the line box so multi-line grids tile without gaps. */
 .text[data-single-emoji] {
-  --inline-emoji-size: var(--size-emoji-display);
+  --inline-emoji-size: var(--size-emoji-line);
   min-height: var(--size-emoji-line);
   margin-top: var(--space-1);
   font-size: var(--size-emoji-display);
@@ -2276,13 +2277,69 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
    disclosure, or an agent's activity on the reply, whose avatar is not the
    reply's. */
 .replyItem {
-  anchor-scope: --reply-avatar;
+  anchor-scope: --reply-avatar, --reply-edge;
 }
 :where(.replyItem) .messageAvatar:not([data-message-activity] *),
 :where(.replyItem .audienceLine) > .audienceAvatar:first-child {
   anchor-name: --reply-avatar;
 }
-@supports (anchor-name: --reply-avatar) {
+/* What a reply shows beside its avatar, which a hook from the other side
+   stops short of: a message's bubble, or an agents line. The outermost box
+   counts, so agents lines inside a bubble leave the edge to the bubble. An
+   agents line that is open, or shows its time, spans its whole entry.
+   A link preview or attachment under the bubble can be narrower than the
+   payload, which media stretches to the row's width. The last of each takes
+   the same name, and the last name in tree order wins, so the hook meets the
+   box that ends the row, at the avatar's height.
+   Several files, and a grid of images, fill their box from the start and can
+   leave its end empty. A reply on the start side meets its hook at that end,
+   so there the last file or tile takes the name too. A reply on the end side
+   meets its hook at the start, where the box and its content begin together.
+   A relayed line has no avatar for the hook to turn at, so its open body is
+   left out and the row shows only the line, open or closed. */
+:where(.replyItem)
+  .messageContent
+  > :is(.messagePayload, .messageBubble):not(
+    [data-message-activity] *,
+    .messageBubble *,
+    .audienceRow *,
+    .relayedRow *
+  ),
+:where(.replyItem)
+  .messageContent
+  > .messagePayload:not(
+    [data-message-activity] *,
+    .messageBubble *,
+    .audienceRow *,
+    .relayedRow *
+  )
+  > :is([data-link-previews], .messageAttachments)
+  > :last-child,
+:where(.replyItem)
+  .messageContent
+  > .messagePayload:not(
+    [data-message-activity] *,
+    .messageBubble *,
+    .audienceRow *,
+    .relayedRow *,
+    [data-viewer-message] *
+  )
+  > .messageAttachments
+  > :last-child
+  :is(.fileGroup > :last-child, .imageGrid > :last-child),
+:where(.replyItem)
+  .audienceEntry:not(:has(> .audienceTime, > .audiencePanel))
+  > .audienceLine:not([data-message-activity] *, .messageBubble *),
+:where(.replyItem)
+  .audienceEntry:has(> .audienceTime, > .audiencePanel):not(
+    [data-message-activity] *,
+    .messageBubble *
+  ) {
+  anchor-name: --reply-edge;
+}
+/* Both properties, here and below: without the scope, every hook would find
+   the last reply's anchors in the whole thread. */
+@supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
   .replyBranchPanel > ol > .replyItem::before {
     inset-block-end: anchor(
       --reply-avatar center,
@@ -2448,7 +2505,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   border-end-start-radius: 0;
   border-end-end-radius: var(--radius-control);
 }
-@supports (anchor-name: --reply-avatar) {
+@supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
   .replyBranch:has(
       > .replyBranchMessage > [data-message-id] > [data-viewer-message]
     )
@@ -2469,37 +2526,114 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   border-inline-end: 1px solid var(--border-message-thread);
 }
 
-/* A reply on the other side of the branch has its avatar out of reach, so the
-   line runs straight past the whole reply instead of hooking toward an empty
-   edge. */
-.replyBranch:not(
-    :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
-  )
-  > .replyBranchPanel
-  > ol
-  > .replyItem:has(
-    > .replyBranch
-      > .replyBranchMessage
-      > [data-message-id]
-      > [data-viewer-message]
-  )::before,
-.replyBranch:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  )
-  > .replyBranchPanel
-  > ol
-  > .replyItem:not(
-    :has(
+/* A reply on the other side of the branch has its avatar out of reach behind
+   its bubble, so the hook curves in at the avatar's height and stops short of
+   the bubble's near edge. */
+@supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
+  .replyBranch:not(
+      :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
+    )
+    > .replyBranchPanel
+    > ol
+    > .replyItem:has(
       > .replyBranch
         > .replyBranchMessage
         > [data-message-id]
         > [data-viewer-message]
+    )::before,
+  .replyBranch:has(
+      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
     )
-  )::before {
-  inset-block-end: 0;
-  border-block-end: 0;
-  border-end-start-radius: 0;
-  border-end-end-radius: 0;
+    > .replyBranchPanel
+    > ol
+    > .replyItem:not(
+      :has(
+        > .replyBranch
+          > .replyBranchMessage
+          > [data-message-id]
+          > [data-viewer-message]
+      )
+    )::before {
+    /* The inset that leaves the hook no width, so a row with no bubble to
+       find shows only the line. */
+    --reply-hook-closed: calc(
+      100% +
+      var(--reply-indent) -
+      var(--reply-spine-offset) -
+      var(--space-1) -
+      1px
+    );
+  }
+  .replyBranch:not(
+      :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
+    )
+    > .replyBranchPanel
+    > ol
+    > .replyItem:has(
+      > .replyBranch
+        > .replyBranchMessage
+        > [data-message-id]
+        > [data-viewer-message]
+    )::before {
+    inset-inline-end: calc(
+      anchor(--reply-edge start, var(--reply-hook-closed)) +
+      var(--space-1)
+    );
+  }
+  .replyBranch:has(
+      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
+    )
+    > .replyBranchPanel
+    > ol
+    > .replyItem:not(
+      :has(
+        > .replyBranch
+          > .replyBranchMessage
+          > [data-message-id]
+          > [data-viewer-message]
+      )
+    )::before {
+    inset-inline-start: calc(
+      anchor(--reply-edge end, var(--reply-hook-closed)) +
+      var(--space-1)
+    );
+  }
+}
+/* Browsers without scoped anchor positioning cannot find the bubble, so the
+   line runs straight past the whole reply. */
+@supports not (
+    (anchor-name: --reply-avatar) and
+    (anchor-scope: --reply-avatar)
+  ) {
+  .replyBranch:not(
+      :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
+    )
+    > .replyBranchPanel
+    > ol
+    > .replyItem:has(
+      > .replyBranch
+        > .replyBranchMessage
+        > [data-message-id]
+        > [data-viewer-message]
+    )::before,
+  .replyBranch:has(
+      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
+    )
+    > .replyBranchPanel
+    > ol
+    > .replyItem:not(
+      :has(
+        > .replyBranch
+          > .replyBranchMessage
+          > [data-message-id]
+          > [data-viewer-message]
+      )
+    )::before {
+    inset-block-end: 0;
+    border-block-end: 0;
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
 }
 
 /* Bound visual indentation without limiting reply ancestry. */

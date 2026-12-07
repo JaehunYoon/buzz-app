@@ -336,6 +336,19 @@ it("shows no public page access when it isn't declared", () => {
     }),
   ).toBeNull();
 });
+it("discloses device setting writes only when declared, and counts adding them as more access", () => {
+  const writes = (deviceSettingWrites: boolean): PluginManifest => ({
+    ...manifest(false),
+    host: { deviceSettingWrites },
+  });
+  const label = { name: /Change Buzz settings on this device/ };
+  render(<PluginAccessReview manifest={writes(false)} />);
+  expect(screen.queryByRole("button", label)).toBeNull();
+  cleanup();
+  render(<PluginAccessReview manifest={writes(true)} />);
+  expect(screen.getByRole("button", label)).toBeVisible();
+  expect(pluginAccessIncreases(writes(true), writes(false))).toBe(true);
+});
 it.each([
   [false, true, "Added"],
   [true, false, "Removed"],
