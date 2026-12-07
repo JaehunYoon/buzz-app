@@ -377,7 +377,8 @@ export function createTabs({
     };
     const configChanged = JSON.stringify(edited) !== JSON.stringify(saved);
     const changed = configChanged || Boolean(settingsHost?.pendingSave);
-    const found = [...problems(edited), ...rowProblems(rows)];
+    // One duplicate can break both checks, so each message shows once.
+    const found = [...new Set([...problems(edited), ...rowProblems(rows)])];
     // Until then the field counts as saved, so stored problems show at once.
     const counted = (part: Part) => submitted || left.has(part);
     const shown = {
@@ -389,8 +390,10 @@ export function createTabs({
     };
     const errorIn = (part: Part) =>
       [
-        ...problemsIn(shown, part),
-        ...(part === "env" && counted("env") ? rowProblems(rows) : []),
+        ...new Set([
+          ...problemsIn(shown, part),
+          ...(part === "env" && counted("env") ? rowProblems(rows) : []),
+        ]),
       ].join(" ");
     const launchChanged =
       JSON.stringify([

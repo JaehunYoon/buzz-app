@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   adopt,
   approve,
@@ -52,6 +52,8 @@ describe("problems", () => {
     ["~\\bin\\acp.exe", "can't start with `~/` or `~\\`"],
     ["~/bin/acp", "can't start with `~/` or `~\\`"],
     ["C:tool.exe", "Use a program name or its full path"],
+    ['"C:\\Program Files\\Harness\\acp.exe"', "Remove the quotes"],
+    ['"C:\\Tools\\acp.exe"', "Remove the quotes"],
   ])("rejects the command %j", (command, message) => {
     expect(problems({ ...base, command })[0]).toContain(message);
   });
@@ -85,6 +87,18 @@ describe("problems", () => {
     expect(problems({ ...base, workspace })).toContain(
       "The workspace must be an absolute path or start with `~/`.",
     );
+  });
+
+  it("rejects a workspace with no drive on Windows only", () => {
+    const bad = "The workspace must be an absolute path or start with `~/`.";
+    expect(problems({ ...base, workspace: "/work" })).not.toContain(bad);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      expect(problems({ ...base, workspace: "/work" })).toContain(bad);
+      expect(problems({ ...base, workspace: "C:\\work" })).not.toContain(bad);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it.each([["acp", ""], ["a\nb"]])("rejects the args %j", (...args) => {

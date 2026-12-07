@@ -1506,13 +1506,14 @@ fn a_chosen_program_is_found_on_the_path_the_child_gets() {
     let env = |name: &str, value: Option<&str>| {
         HashMap::from([(name.to_string(), value.map(str::to_string))])
     };
-    assert_eq!(child_path(&HashMap::new(), host), "host");
-    assert_eq!(child_path(&env("PATH", Some("mine")), host), "mine");
+    let path = |environment| child_path(&environment, host).unwrap();
+    assert_eq!(path(HashMap::new()), "host");
+    assert_eq!(path(env("PATH", Some("mine"))), "mine");
     // A removed PATH leaves nothing to search.
-    assert_eq!(child_path(&env("PATH", None), host), "");
+    assert_eq!(path(env("PATH", None)), "");
     // Windows spells it `Path`, and its names ignore case.
     assert_eq!(
-        child_path(&env("Path", Some("mine")), host),
+        path(env("Path", Some("mine"))),
         if cfg!(windows) { "mine" } else { "host" }
     );
 }
@@ -1529,6 +1530,13 @@ fn only_the_bundled_revision_runs_a_chosen_process() {
             .chosen
     );
     assert!(declared_process(&manager, "buzz.acp", "installed", "harness").is_err());
+    // An install can't declare one, so check the backup directly.
+    let process = declared_process(&manager, "buzz.acp", "bundled", "harness").unwrap();
+    assert_eq!(
+        bundled_chooser(process.clone(), "installed").unwrap_err(),
+        "Only a bundled plugin can run a program its caller names"
+    );
+    assert!(bundled_chooser(process, "bundled").is_ok());
 }
 
 #[test]
@@ -1597,6 +1605,49 @@ fn a_chosen_spawn_runs_its_first_argument_from_the_childs_path() {
         let refused = spawn("installed", Channel::new(|_| Ok(()))).await;
         // No grant exists at any other revision of a bundled plugin.
         assert_eq!(refused.unwrap_err(), "Plugin is not installed");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_spawn_never_runs_a_file_only_in_its_working_folder() {
+    tauri::async_runtime::block_on(async {
+        let f = crate::host_files::managed_tests::Fixture::new(false, false);
+        f.manager.change("enable", "buzz.acp").unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        crate::test_executable::write_executable(
+            &workspace.path().join("cwd-only-tool"),
+            "#!/bin/sh\necho ran\n",
+        );
+        // An empty entry, and a removed PATH, would otherwise mean the
+        // working folder or the system's default PATH.
+        for path in [Some(":".to_string()), None] {
+            let refused = plugin_host_process_spawn(
+                f.app.handle().clone(),
+                f.app.state(),
+                f.app.state(),
+                "buzz.acp".into(),
+                "bundled".into(),
+                "harness".into(),
+                vec!["cwd-only-tool".into()],
+                Some(workspace.path().to_string_lossy().into_owned()),
+                Some(HashMap::from([("PATH".into(), path.clone())])),
+                Channel::new(|_| Ok(())),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(
+                refused.unwrap_err(),
+                "Could not start cwd-only-tool: not found on its PATH",
+                "{path:?}"
+            );
+        }
     });
 }
 
@@ -1680,6 +1731,44 @@ fn a_chosen_program_with_a_folder_runs_from_the_process_directory() {
     for (command, expected) in cases {
         assert_eq!(program(command, Some(cwd)), expected, "{command}");
     }
-    // Without a working folder the command is left as written.
-    assert_eq!(program("bin/tool", None), "bin/tool");
+    // Without a working folder there is nothing to start it from.
+    assert_eq!(
+        chosen(declared.clone(), vec!["bin/tool".into()], None).unwrap_err(),
+        "A program with a folder needs a working folder"
+    );
+    assert_eq!(program("opencode", None), "opencode");
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_a_chosen_program_never_runs_from_buzzs_own_folder() {
+    let declared: HostProcess = serde_json::from_value(
+        serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
+    )
+    .unwrap();
+    // A drive with no root after it means that drive's current folder.
+    for program in [r"C:bin\tool.exe", "C:tool", "C:tool.exe"] {
+        assert_eq!(
+            chosen(declared.clone(), vec![program.into()], Some(r"C:\work")).unwrap_err(),
+            "Use a program name or its full path",
+            "{program}"
+        );
+    }
+    assert!(chosen(declared, vec![r"bin\tool.exe".into()], None).is_err());
+    // A name with a drive in it is never looked for in a PATH folder.
+    let bin = tempfile::tempdir().unwrap();
+    std::fs::write(bin.path().join("tool.exe"), "").unwrap();
+    assert_eq!(
+        crate::host_command::resolve_chosen("C:tool.exe", bin.path().as_os_str()),
+        Some(PathBuf::from("C:tool.exe"))
+    );
+    // Either of two spellings could win, so neither does.
+    let both = HashMap::from([
+        ("PATH".to_string(), Some("one".to_string())),
+        ("Path".to_string(), Some("two".to_string())),
+    ]);
+    assert_eq!(
+        child_path(&both, OsStr::new("host")).unwrap_err(),
+        "PATH is set more than once"
+    );
 }

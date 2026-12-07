@@ -211,10 +211,10 @@ function hostDeclarations(
     ),
     ...(manifest.host?.processes ?? []).map((process) => ({
       key: `process:${process.id}`,
-      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""}${process.chosen ? " (any program you confirm)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
+      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""}${process.chosen ? " (any program the plugin names)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
       title: `Process ${process.id}:`,
       label: process.chosen
-        ? "Start any program you confirm"
+        ? "Start any program the plugin names"
         : `Start ${process.program}`,
       hint: "Can start a background process with additional arguments, using your account’s full access.",
       icon: TerminalWindowIcon,
@@ -223,7 +223,8 @@ function hostDeclarations(
           {process.chosen ? (
             <p className="mb-0 mt-1">
               Starts a program the plugin names, by name on PATH or by its path,
-              with any arguments.
+              with any arguments and standard input, using your account’s full
+              access.
             </p>
           ) : (
             <ProgramDetails

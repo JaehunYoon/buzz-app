@@ -91,6 +91,9 @@ const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/;
 /** The forms the native host accepts for a process directory: an absolute
  * path, or one under the home folder written `~/…` or `~\…`. */
 const DIRECTORY = new RegExp(`${ABSOLUTE.source}|^(~$|~[\\\\/])`);
+/** Whether this device runs Windows, where a path starting `/` has no drive. */
+const onWindows = () =>
+  globalThis.navigator?.platform.startsWith("Win") ?? false;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Names reserved for the agent's identity; the host strips inherited ones but
  * lets a caller set them, so a harness must never get them from settings. */
@@ -111,12 +114,19 @@ export function problems(value: Config): string[] {
     );
   else if (/^[A-Za-z]:(?![\\/])/.test(command))
     found.push("Use a program name or its full path.");
+  else if (/^"|"$/.test(command))
+    found.push(
+      "Remove the quotes around the command; it runs without a shell.",
+    );
   else if (!ABSOLUTE.test(command) && /\s/.test(command))
     found.push(
       "The command can't contain spaces. Put arguments under Arguments.",
     );
   if (!workspace.trim()) found.push("Choose a workspace.");
-  else if (!DIRECTORY.test(workspace))
+  else if (
+    !DIRECTORY.test(workspace) ||
+    (onWindows() && workspace.startsWith("/"))
+  )
     found.push("The workspace must be an absolute path or start with `~/`.");
   if (args.some((arg) => arg === "" || arg.includes("\n")))
     found.push("Arguments can't be empty or span lines.");

@@ -174,6 +174,24 @@ it("shows one error when PATH and Path are both set", async () => {
   expect(saves).toHaveLength(0);
 });
 
+it("shows the PATH error once with rows Path, PATH and PATH", async () => {
+  mount();
+  for (const [row, name] of [
+    [3, "Path"],
+    [4, "PATH"],
+  ] as const) {
+    await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: `Name of variable ${row}` }),
+      name,
+    );
+  }
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    /^`PATH` is set more than once\.$/,
+  );
+});
+
 it("keeps a failed confirmation in the dialog, where it can be retried", async () => {
   const { saves } = mount(undefined, start, 1);
   await userEvent.click(

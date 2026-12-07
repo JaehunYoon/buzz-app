@@ -503,30 +503,50 @@ fn compose_path(
 const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
 /// Where a program its caller named runs from, or `None` when it isn't found.
-/// As `resolve_program`, except that on Windows a name with no folder, with an
-/// extension or not, is searched for only on `path`: never on Buzz's own PATH,
-/// app folder or working folder, as Windows would search a bare name.
+/// A path runs as written. A bare name, with an extension or not on Windows,
+/// is searched for only in the non-empty entries of `path`: never on Buzz's
+/// own PATH, app folder or working folder, as the OS would search it.
 pub(crate) fn resolve_chosen(program: &str, path: &OsStr) -> Option<PathBuf> {
-    #[cfg(windows)]
-    if !program.contains(['/', '\\']) {
-        let lower = program.to_ascii_lowercase();
-        let names: Vec<String> = if WINDOWS_EXTENSIONS
-            .iter()
-            .any(|extension| lower.ends_with(&format!(".{extension}")))
-        {
-            vec![program.to_owned()]
-        } else {
-            WINDOWS_EXTENSIONS
-                .iter()
-                .map(|extension| format!("{program}.{extension}"))
-                .collect()
-        };
-        return std::env::split_paths(path)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-            .find(|path| std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()));
+    let folders: &[char] = if cfg!(windows) {
+        &['/', '\\', ':']
+    } else {
+        &['/']
+    };
+    if program.contains(folders) {
+        return Some(PathBuf::from(program));
     }
-    Some(resolve_program(program, path))
+    #[cfg(windows)]
+    let names: Vec<String> = if WINDOWS_EXTENSIONS.iter().any(|extension| {
+        program
+            .to_ascii_lowercase()
+            .ends_with(&format!(".{extension}"))
+    }) {
+        vec![program.to_owned()]
+    } else {
+        WINDOWS_EXTENSIONS
+            .iter()
+            .map(|extension| format!("{program}.{extension}"))
+            .collect()
+    };
+    #[cfg(not(windows))]
+    let names = [program];
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|path| runnable(path))
+}
+
+/// A file the OS can run: on Unix, one with an execute bit.
+fn runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        let executable = metadata.permissions().mode() & 0o111 != 0;
+        #[cfg(not(unix))]
+        let executable = true;
+        metadata.is_file() && executable
+    })
 }
 
 pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf {
@@ -535,9 +555,7 @@ pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf 
     if !program.contains('/') {
         use std::os::unix::fs::PermissionsExt;
 
-        // An empty entry would mean Buzz's own working folder.
         if let Some(executable) = std::env::split_paths(effective_path)
-            .filter(|dir| !dir.as_os_str().is_empty())
             .map(|path| path.join(program))
             .find(|path| {
                 std::fs::metadata(path).is_ok_and(|metadata| {
@@ -1204,16 +1222,6 @@ mod tests {
             super::resolve_program("./tool", path),
             PathBuf::from("./tool")
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_empty_path_entry_is_never_the_working_folder() {
-        let cwd = std::env::current_dir().unwrap();
-        crate::test_executable::write_executable(&cwd.join("cwd-only-tool"), "");
-        let found = super::resolve_program("cwd-only-tool", std::ffi::OsStr::new(":"));
-        fs::remove_file(cwd.join("cwd-only-tool")).unwrap();
-        assert_eq!(found, PathBuf::from("cwd-only-tool"));
     }
 
     #[tokio::test]

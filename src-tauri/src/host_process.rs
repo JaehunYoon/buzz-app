@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -479,7 +479,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     let descriptor = at_home(declared.clone())?;
     // A chosen program is found the way `env` would: on the PATH it starts with.
     let launch_path = if declared.chosen {
-        child_path(&environment, &path)
+        child_path(&environment, &path)?
     } else {
         path.clone()
     };
@@ -813,17 +813,22 @@ fn chosen(
         .split_first()
         .filter(|(program, _)| !program.is_empty())
         .ok_or("Name the program to start")?;
+    let path = Path::new(program);
+    // `C:tool` would run from Buzz's own folder on drive C.
+    if !path.has_root() && matches!(path.components().next(), Some(Component::Prefix(_))) {
+        return Err("Use a program name or its full path".into());
+    }
     // A path with a folder that isn't absolute starts from the child's
     // working folder on every OS, never from Buzz's own.
     let folders: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
-    let program = match cwd {
-        Some(cwd) if program.contains(folders) && !Path::new(program).is_absolute() => {
-            expand_home(cwd)?
-                .join(program)
-                .to_string_lossy()
-                .into_owned()
-        }
-        _ => program.clone(),
+    let program = if program.contains(folders) && !path.is_absolute() {
+        let cwd = cwd.ok_or("A program with a folder needs a working folder")?;
+        expand_home(cwd)?
+            .join(program)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        program.clone()
     };
     Ok((
         HostProcess {
@@ -836,7 +841,11 @@ fn chosen(
 
 /// The PATH a process gets from `set_environment`: its caller's, which on
 /// Windows may be spelled `Path`, else the host's `path`. A removed one is empty.
-fn child_path(environment: &HashMap<String, Option<String>>, path: &OsStr) -> OsString {
+/// Two spellings at once are refused, since either could win.
+fn child_path(
+    environment: &HashMap<String, Option<String>>,
+    path: &OsStr,
+) -> Result<OsString, String> {
     let named = |name: &str| {
         if cfg!(windows) {
             name.eq_ignore_ascii_case("PATH")
@@ -844,10 +853,11 @@ fn child_path(environment: &HashMap<String, Option<String>>, path: &OsStr) -> Os
             name == "PATH"
         }
     };
-    // The last spelling applied wins, as in `set_environment`.
-    match environment.iter().filter(|(name, _)| named(name)).last() {
-        Some((_, value)) => value.as_deref().unwrap_or_default().into(),
-        None => path.to_owned(),
+    let mut found = environment.iter().filter(|(name, _)| named(name));
+    match (found.next(), found.next()) {
+        (Some(_), Some(_)) => Err("PATH is set more than once".into()),
+        (Some((_, value)), None) => Ok(value.as_deref().unwrap_or_default().into()),
+        (None, _) => Ok(path.to_owned()),
     }
 }
 
@@ -1299,6 +1309,12 @@ pub(crate) fn declared_process(
     if process.managed.is_some() && revision != "bundled" {
         return Err("Only a bundled plugin can run a managed copy".into());
     }
+    bundled_chooser(process, revision)
+}
+
+/// Only a bundled plugin's process may run a program its caller names. An
+/// install refuses such a manifest, so this backs that check up.
+fn bundled_chooser(process: HostProcess, revision: &str) -> Result<HostProcess, String> {
     if process.chosen && revision != "bundled" {
         return Err("Only a bundled plugin can run a program its caller names".into());
     }
