@@ -5954,6 +5954,30 @@ it("removes a row whose saved record can't be decoded without saying it was gone
   expect(h.send).not.toHaveBeenCalled();
 });
 
+it("keeps a row it can't read when the outbox holds its send, and says the Remove came too late", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const garbled = "{not a queued message";
+  localStorage.setItem(key, garbled);
+  // The outbox still holds the send this row's record would have named.
+  Object.assign(h.session, {
+    outbox: {
+      ...h.session.outbox,
+      recovery: async () => ({ event: { id: "sent" } }),
+    },
+  });
+  h.queue.remove(id);
+  await vi.waitFor(() =>
+    expect(h.queue.notices().get("chat")?.removals).toEqual([
+      expect.objectContaining({ outcome: "sent" }),
+    ]),
+  );
+  expect(localStorage.getItem(key)).toBe(garbled);
+  expect(h.queue.snapshot().map((row) => row.id)).toEqual([id]);
+});
+
 describe("with both release switches off", () => {
   // As this build ships: it reads every record, and writes none that the
   // current Stable build can't read.

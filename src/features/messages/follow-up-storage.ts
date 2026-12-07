@@ -187,10 +187,11 @@ export function followUpStorage(scope: string) {
       if (!valid(saved) || saved.id !== id) return "unreadable";
       return saved.sending === true ? "sending" : "queued";
     },
+    /** A row this build can't read may already be handed off, so it counts
+     * as sending; a failed read throws rather than saying "not sending". */
     isSending(id: string) {
-      return (
-        readView<SavedFollowUp | null>(scope, key(id), null)?.sending === true
-      );
+      const state = this.state(id);
+      return state === "sending" || state === "unreadable";
     },
     save(value: SavedFollowUp) {
       if (!writeView(scope, key(value.id), value))
