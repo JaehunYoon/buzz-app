@@ -925,6 +925,7 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            extensions={extensions}
           />
         )}
         <ForwardedMessage
@@ -950,6 +951,7 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            extensions={extensions}
             canOpenLink={canOpenLink}
           />
         </ForwardedMessage>

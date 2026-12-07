@@ -41,6 +41,7 @@ import {
 } from "../profiles/target";
 import { renderToStaticMarkup } from "react-dom/server";
 import { foldMessages } from "../relay/fold";
+import { emojiMatches } from "../relay/emoji";
 import { eventDto } from "../relay/events";
 import { createProfileDirectory } from "../relay/profile-directory";
 import {
@@ -6309,6 +6310,84 @@ it.each([true, false])(
     }
   },
 );
+
+it("draws inline renderers, such as custom emoji, in a forward's note and quote", () => {
+  const empty: never[] = [];
+  // Mirrors the bundled emoji renderer: each section reads its own row's emoji.
+  const inline = [
+    {
+      key: "emoji:custom",
+      pluginId: "emoji",
+      revision: "1",
+      id: "custom",
+      title: "Custom emoji",
+      matches: (content: {
+        text: string;
+        message: { emoji?: readonly { shortcode: string; url: string }[] };
+      }) => [...emojiMatches(content.text, content.message.emoji ?? [])],
+      component: ({
+        text,
+        content,
+      }: {
+        text: string;
+        content: {
+          message: { emoji?: readonly { shortcode: string; url: string }[] };
+        };
+      }) => {
+        const emoji = content.message.emoji?.find(
+          (entry) => `:${entry.shortcode}:` === text,
+        );
+        return emoji ? <img alt={text} src={emoji.url} /> : text;
+      },
+    },
+  ];
+  const note = "look :party: and :wave:";
+  const snapshot = {
+    id: "a".repeat(64),
+    channelId: "source",
+    authorId: "b".repeat(64),
+    authorName: "Original Author",
+    createdAt: 1,
+    content: "quoted :ship: and :wave:",
+    emoji: [
+      { shortcode: "ship", url: "https://emoji.test/ship.png" },
+      { shortcode: "wave", url: "https://emoji.test/quote-wave.png" },
+    ],
+  };
+  const view = renderMessage({
+    row: {
+      ...row,
+      content: `${note}\n\nForwarded message from Original Author\n\n> ${snapshot.content}`,
+      emoji: [
+        { shortcode: "party", url: "https://emoji.test/party.png" },
+        { shortcode: "wave", url: "https://emoji.test/note-wave.png" },
+      ],
+      forward: { note, snapshot },
+    },
+    extensions: {
+      tools: { snapshot: () => empty, subscribe: () => () => {} },
+      inline: { snapshot: () => inline as never, subscribe: () => () => {} },
+    },
+  });
+  try {
+    const images = [...view.container.querySelectorAll("img")].map((image) => [
+      image.alt,
+      image.getAttribute("src"),
+    ]);
+    expect(images).toEqual(
+      expect.arrayContaining([
+        [":party:", "https://emoji.test/party.png"],
+        [":wave:", "https://emoji.test/note-wave.png"],
+        [":ship:", "https://emoji.test/ship.png"],
+        [":wave:", "https://emoji.test/quote-wave.png"],
+      ]),
+    );
+    expect(view.container).not.toHaveTextContent(":party:");
+    expect(view.container).not.toHaveTextContent(":ship:");
+  } finally {
+    view.unmount();
+  }
+});
 
 it.each([true, false])(
   "keeps an emoji forward note in a normal bubble with timestamp=%s",
