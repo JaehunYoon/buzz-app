@@ -3482,6 +3482,7 @@ it("leaves no receipt for a standalone community turn Pi withdrew", async () => 
     prompt: async () => "Check",
   } as unknown as StandaloneTurn);
   expect(f.host.requests("deliver")).toHaveLength(1);
+  expect(f.host.requests("deliver")[0]?.params.standalone).toBe(true);
   expect(f.host.requests("wait")).toEqual([]);
   expect(dropWake).toHaveBeenCalledWith("refused");
   expect(received).not.toHaveBeenCalled();

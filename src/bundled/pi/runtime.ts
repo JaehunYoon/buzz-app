@@ -1336,7 +1336,12 @@ export class PiRuntime {
             : {}),
           ...turn,
           ...(community
-            ? { key: COMMUNITY_SESSION, at: Date.now() / 1000, context: {} }
+            ? {
+                key: COMMUNITY_SESSION,
+                at: Date.now() / 1000,
+                context: {},
+                standalone: true,
+              }
             : {}),
         },
       );

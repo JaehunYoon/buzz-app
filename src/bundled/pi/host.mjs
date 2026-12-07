@@ -2831,6 +2831,7 @@ export function serve({
       reply,
       notice,
       refresh,
+      standalone,
       gatewayTurn,
       ...turn
     }) {
@@ -2926,11 +2927,14 @@ export function serve({
           // and its prompt is not built again, so notes it would take stay
           // for the next turn. Its run, continuing, reads the memory and
           // messages it was given.
-          const held = await opened.storage.submissionByRequest(
-            conversation.id,
-            turn.request,
-            context,
-          );
+          const held = await opened.storage
+            .submissionByRequest(conversation.id, turn.request, context)
+            .catch((error) => {
+              // Standalone turns have fresh request IDs; addressed retries may
+              // be looking up a submission Pi already accepted.
+              if (standalone) throw new PreflightRefusal(error);
+              throw error;
+            });
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);

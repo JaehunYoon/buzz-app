@@ -447,6 +447,17 @@ for (let index = 0; index < 110; index++) await answer("M" + index, "more");
 // only its markers, not the history before them.
 const probe = await openNodeSqliteStorage(data + "/probe.sqlite");
 const storage = Object.getPrototypeOf(probe);
+const submissionByRequest = storage.submissionByRequest;
+storage.submissionByRequest = async function (conversation, request, ...rest) {
+  if (
+    (failSetupRead === "submission-lookup" && request === "SETUP_RETRY_submission-lookup") ||
+    (failSetupRead === "submission-lookup-existing" && request === "SOURCE_A")
+  ) {
+    failSetupRead = undefined;
+    throw new Error("Submission lookup failed");
+  }
+  return submissionByRequest.call(this, conversation, request, ...rest);
+};
 await probe.close();
 const scan = storage.scanEntries;
 let read = 0;
@@ -538,9 +549,9 @@ failPlaces = true;
 out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
 out.addressedRefusal.submissions = refusedSubmissions;
 out.communitySetupRetries = [];
-for (const failure of ["conversation", "places", "places-read", "conversation-read", "observe"]) {
+for (const failure of ["conversation", "places", "places-read", "conversation-read", "observe", "submission-lookup"]) {
   const request = "SETUP_RETRY_" + failure;
-  const input = { ...turn(request, "retry community setup"), key: "@community/" + failure };
+  const input = { ...turn(request, "retry community setup"), key: "@community/" + failure, standalone: true };
   if (failure === "conversation-read") {
     faux.setResponses([fauxAssistantMessage("First community turn")]);
     const seeded = await pi.rpc("deliver", { ...input, request: "SEED_CONVERSATION" });
@@ -726,6 +737,8 @@ await pi.rpc("open", { agent, tools });
 faux.setResponses([fauxAssistantMessage("Source A")]);
 const sourceA = await pi.rpc("deliver", { ...turn("SOURCE_A", "source A"), key: "@community", at: 100, context: { channel: "source-a" } });
 await pi.rpc("wait", { agent, submission: sourceA.submission });
+failSetupRead = "submission-lookup-existing";
+out.existingLookupFailure = await pi.rpc("deliver", { ...turn("SOURCE_A", "source A"), key: "@community", at: 100, context: { channel: "source-a" } }).catch(error => ({ code: error.code, message: error.message }));
 const sourceGate = held();
 faux.setResponses([async (_context, options) => { await abortable(sourceGate.gate, options?.signal); return fauxAssistantMessage("Source B"); }]);
 out.sourceFailure = await pi.rpc("deliver", { ...turn("SOURCE_B", "source B"), key: "@community", at: 200, context: { channel: "source-b", root: "private-root" } }).catch(error => ({ code: error.code, message: error.message }));
@@ -999,12 +1012,16 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         ["places-read", "Places read failed"],
         ["conversation-read", "Conversation read failed"],
         ["observe", "Conversation watch failed"],
+        ["submission-lookup", "Submission lookup failed"],
       ].map(([failure, message]) => ({
         refused: { code: "preflight", message, calls: 0, submissions: [] },
         calls: 1,
         submissions: [`SETUP_RETRY_${failure}`],
       })),
     );
+    expect(out.existingLookupFailure).toEqual({
+      message: "Submission lookup failed",
+    });
     expect(out.sourceFailure).toEqual({
       message: "Host stopped after acceptance",
     });

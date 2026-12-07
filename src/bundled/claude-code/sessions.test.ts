@@ -1152,6 +1152,25 @@ it("refuses a claimed one-off prompt stopped during attribution", async () => {
   expect(result).toEqual({ ok: true, undelivered: true });
 });
 
+it("reports non-delivery when a one-off deadline expires during attribution", async () => {
+  const { pool, claudes } = sessions();
+  const stop = new AbortController();
+  const result = await pool.runOnce(
+    "timer/a",
+    () => "claimed reminder",
+    stop.signal,
+    async () => {
+      stop.abort(new Error("The turn ran past its deadline"));
+    },
+  );
+  expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
+  expect(result).toEqual({
+    ok: false,
+    error: "The turn ran past its deadline",
+    undelivered: true,
+  });
+});
+
 it("asks a one-off turn for its prompt only once its process is ready", async () => {
   let release!: () => void;
   const launched = new Promise<void>((resolve) => {
