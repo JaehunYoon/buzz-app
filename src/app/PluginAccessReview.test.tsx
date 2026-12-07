@@ -38,6 +38,30 @@ it("discloses native file access in the shared installed/import review", async (
   );
 });
 
+it("discloses file writes and the private folders they manage", async () => {
+  const writes: PluginManifest = {
+    ...manifest(true),
+    host: { files: true, fileWrites: true, privateFolders: ["codex-home"] },
+  };
+  render(<PluginAccessReview manifest={writes} />);
+  fireEvent.click(screen.getByRole("button", { name: /Change your files/ }));
+  await waitFor(() =>
+    expect(screen.getByText(/never writes through a link/)).toBeVisible(),
+  );
+  expect(screen.getByText("codex-home")).toBeVisible();
+  expect(pluginAccessIncreases(writes, manifest(true))).toBe(true);
+  expect(
+    pluginAccessIncreases(
+      {
+        ...writes,
+        host: { ...writes.host, privateFolders: ["codex-home", "x"] },
+      },
+      writes,
+    ),
+  ).toBe(true);
+  expect(pluginAccessIncreases(writes, writes)).toBe(false);
+});
+
 it.each([
   [false, true, "Added"],
   [true, false, "Removed"],
@@ -328,6 +352,73 @@ it.each([
       within(
         screen.getByRole("region", { name: `${change} declarations` }),
       ).getByRole("button", { name: /Contact any public website for images/ }),
+    ).toBeVisible();
+  },
+);
+
+const copy = (
+  managed?: NonNullable<
+    NonNullable<
+      NonNullable<PluginManifest["host"]>["processes"]
+    >[number]["managed"]
+  >,
+  origins = ["https://downloads.example"],
+): PluginManifest => ({
+  ...manifest(false),
+  host: {
+    networkOrigins: origins,
+    processes: [{ id: "tool", program: "tool", ...(managed && { managed }) }],
+  },
+});
+it("shows a managed copy's folder, entry and download origins", async () => {
+  render(
+    <PluginAccessReview
+      manifest={copy({
+        dir: "tool",
+        entry: "bin/tool",
+        envPresence: ["KEY"],
+        envFolders: ["TOOL_HOME"],
+      })}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Start tool/ }));
+  await waitFor(() =>
+    expect(screen.getByText("tool/<version>/bin/tool")).toBeVisible(),
+  );
+  expect(
+    screen.getAllByText("https://downloads.example")[0],
+  ).toBeInTheDocument();
+  expect(screen.getByText("KEY")).toBeVisible();
+  expect(screen.getByText("TOOL_HOME")).toBeVisible();
+});
+it.each([
+  ["adding", undefined, { dir: "tool" }, undefined],
+  ["changing", { dir: "tool" }, { dir: "tool", entry: "other" }, undefined],
+  [
+    "adding a folder variable to",
+    { dir: "tool" },
+    { dir: "tool", envFolders: ["TOOL_HOME"] },
+    undefined,
+  ],
+  [
+    "widening the origins of",
+    { dir: "tool" },
+    { dir: "tool" },
+    ["https://other.example"],
+  ],
+] as const)(
+  "counts %s a managed copy as changed access",
+  (_, before, after, origins) => {
+    render(
+      <PluginAccessReview
+        manifest={copy(after, origins && [...origins])}
+        previousManifest={copy(before)}
+      />,
+    );
+    expect(
+      within(
+        screen.getByRole("region", { name: "Changed declarations" }),
+      ).getByRole("button", { name: /Start tool/ }),
     ).toBeVisible();
   },
 );

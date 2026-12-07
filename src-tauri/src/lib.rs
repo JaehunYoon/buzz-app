@@ -18,6 +18,7 @@ mod pairing;
 mod qr;
 #[cfg(unix)]
 mod quit_signal;
+mod seen;
 mod sharing;
 use browser::{
     browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
@@ -49,7 +50,9 @@ mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod managed;
 mod mesh_compute;
+mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod native_mcp;
@@ -75,6 +78,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -157,7 +161,7 @@ use host_process::{
     plugin_host_process_tool_credential, plugin_host_process_write, HostProcesses,
 };
 use host_request::{
-    plugin_host_call_context, plugin_host_read_page, plugin_host_request,
+    plugin_host_call_context, plugin_host_post_bytes, plugin_host_read_page, plugin_host_request,
     plugin_host_request_bytes, plugin_host_upload, plugin_host_upload_bytes_once, HostCalls,
 };
 use notifications::{notification_show, Notifications};
@@ -844,6 +848,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_agent_resolve,
         relay_agent_log_proof,
         relay_archive,
+        seen::seen_merge,
         relay_agent_observer,
         relay_agent_memories_read,
         relay_agent_library,
@@ -888,12 +893,33 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_call_context,
         plugin_host_request,
         plugin_host_request_bytes,
+        plugin_host_post_bytes,
         plugin_host_read_page,
         plugin_host_upload_bytes_once,
         plugin_host_save_bytes,
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
+        managed::plugin_host_managed_install,
+        managed::plugin_host_managed_current,
+        managed::plugin_host_managed_use,
+        managed::plugin_host_managed_lock,
+        managed::plugin_host_managed_unlock,
+        host_files::transcripts::plugin_host_list_files,
+        host_files::transcripts::plugin_host_stat,
+        host_files::writes::plugin_host_write_file,
+        host_files::writes::plugin_host_copy_file,
+        host_files::writes::plugin_host_remove_file,
+        host_files::writes::plugin_host_delete_private,
+        host_files::writes::plugin_host_link,
+        host_files::plugin_host_read_link,
+        host_files::plugin_host_list_entries,
+        host_files::transcripts::plugin_host_read_file_page,
+        private_folder::plugin_host_platform,
+        private_folder::plugin_host_private_folder,
+        host_process::plugin_host_env_present,
+        host_process::plugin_host_env_folder,
+        host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
         plugin_host_process_write,
@@ -967,6 +993,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         notifications::macos::notification_permission_state,
         #[cfg(target_os = "macos")]
         notifications::macos::request_notification_access,
+        #[cfg(target_os = "macos")]
+        notifications::macos::open_notification_settings,
         deep_link_take,
         deep_link_watch,
         dock_permission,
@@ -1045,6 +1073,7 @@ pub fn run() {
         .unwrap_or_else(|message| sign_out::exit_with(&message));
     let identity = IdentityHost::default();
     let identifier = context.config().identifier.clone();
+    let buzz_version = context.package_info().version.to_string();
     let builder = tauri::Builder::default();
     let builder = if !tauri::is_dev() {
         // Single instance comes first, as its documentation requires. Its deep-link
@@ -1340,6 +1369,7 @@ pub fn run() {
         .manage(Terminals::default())
         .manage(HostCalls::default())
         .manage(HostProcesses::default())
+        .manage(managed::ManagedLocks::default())
         .manage(host_files::ManagedFiles::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
@@ -1349,9 +1379,18 @@ pub fn run() {
         .manage(DeepLinks::default())
         // Plugin storage lives in this identifier's app data, so development
         // builds keep theirs apart from the installed app.
-        .manage(PluginManager(Manager::from_env(
-            dirs::data_dir().map(|dir| dir.join(&identifier)),
-        )))
+        .manage(PluginManager(
+            Manager::from_env(dirs::data_dir().map(|dir| dir.join(&identifier)))
+                // Dev and debug builds report tauri.conf.json's version, not the
+                // release they become, so they check no plugin's minBuzzVersion.
+                .map(|manager| {
+                    if tauri::is_dev() || cfg!(debug_assertions) {
+                        manager
+                    } else {
+                        manager.with_buzz_version(&buzz_version)
+                    }
+                }),
+        ))
         .invoke_handler({
             let application_commands = commands::<tauri::Wry>();
             let browser_commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -1395,6 +1434,7 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<managed::ManagedLocks>().page_load();
                 webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
                 webview.state::<HostForward>().stop_all();
@@ -1408,6 +1448,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            // The plugin updates its cached geometry here, for its next file save.
+            window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1431,6 +1473,8 @@ pub fn run() {
                 deep_links::focus_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                // The window-state plugin has just saved; record the scale it measured at.
+                window_state::save_scale(app);
                 shut_down(app);
                 #[cfg(target_os = "macos")]
                 relaunch::on_exit(app);

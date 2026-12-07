@@ -5,7 +5,8 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { eventMentions, searchText } from "../../app/shell/useSearchMessages";
 import { LinkContentContext } from "../conversation/LinkLabelContext";
-import { messagePreview, plainText } from "../notifications/content";
+import { plainText } from "../markdown/plain-text";
+import { messagePreview } from "../notifications/content";
 import { profileTarget } from "../profiles/target";
 import type { Profile } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
@@ -157,6 +158,38 @@ it("does not chip a name the message does not mention, or an edited body", () =>
   const edited = preview("hey @tomb", { mentions: [tomb], edited: true });
   expect(chips(edited)).toEqual([]);
   expect(edited).toHaveTextContent("hey @tomb");
+});
+
+it("does not chip a body that its conversation shows as text past the table budget", () => {
+  const table = (columns: number) =>
+    `|${"h|".repeat(columns)}\n|${"-|".repeat(columns)}\n${"|x|\n".repeat(60)}`;
+  // GFM pads the 60 one-cell rows to the header's 200 columns: 12,200 cells.
+  const over = preview(`hey @tomb\n\n${table(200)}`, { mentions: [tomb] });
+  expect(chips(over)).toEqual([]);
+  expect(over).toHaveTextContent("hey @tomb");
+  expect(
+    chips(preview(`hey @tomb\n\n${table(16)}`, { mentions: [tomb] })),
+  ).toEqual(["tomb"]);
+});
+
+it("does not chip a body that its conversation shows as text past the depth limit", () => {
+  // A footnote whose one line opens 5,000 list items.
+  const deep = preview(`hey @tomb\n\n[^1]: ${"- ".repeat(5_000)}x`, {
+    mentions: [tomb],
+  });
+  expect(chips(deep)).toEqual([]);
+  expect(deep).toHaveTextContent("hey @tomb");
+});
+
+it("does not chip a body whose inline parse costs more than a preview pays", () => {
+  // GFM reads the title as footnote text, and each `*` and `_` scans back
+  // through it.
+  const footnote = (n: number) =>
+    `hey @tomb\n\n[^1]\n\n[^1]: x "${"*a_ ".repeat(n)}"`;
+  const over = preview(footnote(4_000), { mentions: [tomb] });
+  expect(chips(over)).toEqual([]);
+  expect(over).toHaveTextContent("hey @tomb");
+  expect(chips(preview(footnote(100), { mentions: [tomb] }))).toEqual(["tomb"]);
 });
 
 it("keeps a mention a search snippet cuts beside as a chip", () => {

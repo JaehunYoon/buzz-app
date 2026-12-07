@@ -1066,6 +1066,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "border-drop-line",
+        variable: "--border-drop-line",
+        pointsAt: "border-focus light / border-focus dark",
+        use: "Where a dragged item will land, in lists, cards and tabs. Drawn size-drop-line thick with pill ends.",
+        status: "core",
+      },
+      {
         token: "border-floating-control",
         variable: "--border-floating-control",
         pointsAt: "border-prominent light / neutral-9 dark",
@@ -2248,6 +2255,12 @@ export const MOTION = [
     use: "A tab indicator or released panel settling into place.",
   },
   {
+    token: "duration-showcase",
+    variable: "--duration-showcase",
+    value: "960ms",
+    use: "A one-time change performed for the person to watch, such as the tour trimming cards.",
+  },
+  {
     token: "easing-state",
     variable: "--easing-state",
     value: "ease",
@@ -2265,7 +2278,12 @@ export const ELEVATION = [
   {
     token: "shadow-panel",
     variable: "--shadow-panel",
-    use: "Workspace panels and floating surfaces: translucent contour and subtle lift; a quiet light rim in dark mode.",
+    use: "Workspace panels and in-layout floating surfaces: translucent contour and subtle lift; a quiet light rim in dark mode.",
+  },
+  {
+    token: "shadow-popover",
+    variable: "--shadow-popover",
+    use: "Popovers, menus, selects and preview cards: the panel contour plus a deeper drop, so they read as above the panels.",
   },
   {
     token: "shadow-xs",
@@ -2276,6 +2294,11 @@ export const ELEVATION = [
     token: "shadow-sm",
     variable: "--shadow-sm",
     use: "Ordinary elevation for bordered dialogs, tooltips, and raised controls.",
+  },
+  {
+    token: "shadow-overlay",
+    variable: "--shadow-overlay",
+    use: "A surface floating over the whole app, such as a tour: a deep ambient shadow in light mode; the quiet light rim in dark mode.",
   },
 ];
 
