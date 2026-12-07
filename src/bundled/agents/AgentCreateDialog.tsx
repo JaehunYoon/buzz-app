@@ -3,6 +3,7 @@ import {
   type AriaAttributes,
   type ReactElement,
   type Ref,
+  type SetStateAction,
   useEffect,
   useId,
   useLayoutEffect,
@@ -449,7 +450,19 @@ export function AgentCreateDialog({
   const [dirty, setDirty] = useState(Boolean(update));
   const [pending, setPending] = useState(false);
   const [showRemoteIntro, setShowRemoteIntro] = useState(false);
-  const [error, setError] = useState<unknown>("");
+  // The alert's text and, for a failed create, the value thrown: a type's
+  // SetupErrorAction knows its own failures by identity. `error` stays the
+  // text, so callers set and compare it as a string.
+  const [failure, setFailure] = useState<{ text: string; thrown?: unknown }>({
+    text: "",
+  });
+  const error = failure.text;
+  const setError = (next: SetStateAction<string>) =>
+    setFailure((shown) => {
+      const text = typeof next === "function" ? next(shown.text) : next;
+      // Keeping the text keeps what was thrown with it.
+      return text === shown.text ? shown : { text };
+    });
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [configurationReady, setConfigurationReady] = useState(false);
   const avatarRef = useRef<AvatarPrepare>(null);
@@ -670,7 +683,7 @@ export function AgentCreateDialog({
     } catch (reason) {
       setPending(false);
       if (settings) throw reason;
-      setError(reason);
+      setFailure({ text: message(reason), thrown: reason });
     }
   };
   const saveSettings: AgentViewProps["save"] = (config) =>
@@ -714,19 +727,19 @@ export function AgentCreateDialog({
     />
   );
   const SetupErrorAction = type?.SetupErrorAction;
-  const errorMessage = !!error && (
+  const errorMessage = error && (
     <p
-      key={message(error)}
+      key={error}
       ref={reveal}
       role="alert"
       className="m-0 text-body-sm text-danger"
     >
-      {message(error)}
+      {error}
       {SetupErrorAction && (
         <>
           {" "}
           {/* Settings opens in place of the dialog, not over it. */}
-          <SetupErrorAction error={error} close={close} />
+          <SetupErrorAction error={failure.thrown ?? error} close={close} />
         </>
       )}
     </p>
