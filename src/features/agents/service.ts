@@ -2280,6 +2280,10 @@ export type Agents = {
    * one, with the same key, name, type and settings; its attention and
    * conversations here are its own. */
   join(agent: AgentKey): Promise<Ported>;
+  /** Signs the agent in to the selected community, by publishing its profile
+   * there as it, unless that is done. Until it signs in there, the relay does
+   * not know whose agent it is. */
+  ensure(pubkey: string): Promise<void>;
   /** Takes the agent out of its community, as Delete does, and keeps it in
    * its others. Refused for its last one, which only Delete leaves. */
   leave(agent: AgentKey): Promise<void>;
@@ -8146,6 +8150,16 @@ export class AgentsService extends Service implements Agents {
     } finally {
       this.reclaiming.delete(target);
     }
+  }
+  async ensure(pubkey: string): Promise<void> {
+    const native = this.native;
+    if (!native) throw new Error("Agents run only in the desktop app");
+    const { origin } = this.selectedBinding();
+    const member = this.liveRows(pubkey).find(
+      (row) => originOf(row.relay) === origin,
+    );
+    if (!member) throw new Error("That agent is not in this community");
+    await native.publishProfile(member);
   }
   leave(key: AgentKey): Promise<void> {
     const running = this.leaving.get(key);

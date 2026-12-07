@@ -78,8 +78,12 @@ if that desktop app is up and running.
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. Calls, canvases
-  and apps always open as tabs on the right.
+  side pane, not as a sheet, and a sheet already open stays. A link in a
+  conversation to a thread in another channel opens that thread over the
+  conversation you are in. The channel's name at the top of a thread shown
+  outside its channel goes to that channel at the thread's first message,
+  with the thread closed. Calls, canvases and apps always open as tabs on the
+  right.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
@@ -163,9 +167,10 @@ if that desktop app is up and running.
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Your own agents join a channel when you mention them, with Undo.
   Anyone else who isn't in the channel shows a row above the composer: they
-  won't be notified unless you switch on **Add when I send**. A DM or Solo chat
-  adds no people: someone outside it is named but not notified, and the
-  composer says so.
+  won't be notified unless you switch on **Add when I send**. In a DM, agents
+  can be added in place the same way, but people can't. An agent you add sees
+  the DM's full history. A DM adds no people, and neither does a Solo chat:
+  someone outside it is named but not notified, and the composer says so.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
@@ -325,6 +330,9 @@ if that desktop app is up and running.
   goes with the account or workspace (OAuth sign-in, or a credential from a
   workspace with access). Goose agents on a direct Anthropic API key will need
   Goose support for short-lived credentials after 2026-12-15.
+- If Codex downloads but its setup test finds an expired or rejected sign-in,
+  choose **Sign in** in the setup dialog. Buzz signs in with the downloaded
+  copy and tests it again before using it.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
@@ -542,6 +550,9 @@ computer running Buzz, then select **Retry upload**.
 
 - **Buzz couldn't open** or **Buzz stopped working**: **Reload** or **Restart
   Buzz**. Messages and settings are safe.
+- **Buzz needs a newer version of macOS**: the Mac's web engine is older than
+  Safari 17.4. Install every update in Software Update, including Safari on
+  macOS 12 or 13, then reopen Buzz.
 - **Having trouble connecting**: Buzz keeps retrying, and saved conversations
   stay readable meanwhile.
 - **Refused by a community**: the notice says what to do, such as sign in,

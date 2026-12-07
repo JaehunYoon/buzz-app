@@ -273,6 +273,7 @@ it("offers outside agents in the Solo chat mention picker while ordinary channel
   expect(select).toHaveBeenCalledWith({
     pubkey: test.key,
     name: "Outside agent",
+    agent: true,
   });
   view.unmount();
   test.library.dispose();
@@ -420,7 +421,7 @@ it.each(["completion", "picker"] as const)(
       if (surface === "completion") {
         await waitFor(() => expect(item(remote.pubkey)?.detail).toBe("Remote"));
         expect(item(remote.pubkey)?.edit).toEqual({
-          mention: { pubkey: remote.pubkey, name: remote.name },
+          mention: { pubkey: remote.pubkey, name: remote.name, agent: true },
         });
         expect(item(local.pubkey)?.detail).toBe("Adds to channel");
         await waitFor(() =>
@@ -457,6 +458,7 @@ it.each(["completion", "picker"] as const)(
         expect(select).toHaveBeenCalledWith({
           pubkey: remote.pubkey,
           name: remote.name,
+          agent: true,
         });
       }
     } finally {
@@ -1277,6 +1279,7 @@ it("navigates namesakes with arrows and selects the highlighted exact identity w
   expect(select).toHaveBeenCalledExactlyOnceWith({
     pubkey: test.key,
     name: "Outside agent",
+    agent: true,
   });
   expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   test.library.dispose();
@@ -1328,6 +1331,7 @@ it("keeps focus on the highlighted row after Tab, for arrows and pointer", async
   expect(select).toHaveBeenCalledExactlyOnceWith({
     pubkey: test.key,
     name: "Outside agent",
+    agent: true,
   });
   test.library.dispose();
 });
@@ -1445,6 +1449,7 @@ it("Solo picker discloses history access before selection", async () => {
     expect(select).toHaveBeenCalledWith({
       pubkey: test.key,
       name: "Outside agent",
+      agent: true,
     });
   } finally {
     view.unmount();
@@ -1475,7 +1480,9 @@ it.each([true, false, null])(
         expect.objectContaining({
           id: test.key,
           detail: parent ? "Adds to channel" : "Adds to chat",
-          edit: { mention: { pubkey: test.key, name: "Outside agent" } },
+          edit: {
+            mention: { pubkey: test.key, name: "Outside agent", agent: true },
+          },
         }),
       ]),
     );
@@ -1845,7 +1852,11 @@ it.each(["picker", "completion"] as const)(
       }
       menu.unmount();
       if (!selected) throw new Error("No selected recipient");
-      expect(selected).toEqual({ pubkey: test.key, name: "Legacy Mic" });
+      expect(selected).toEqual({
+        pubkey: test.key,
+        name: "Legacy Mic",
+        agent: true,
+      });
       const draft = followupDraft([selected]);
       const send = vi.fn<Outbox["send"]>(() => "sent");
       const messages = createMessages(
@@ -2099,7 +2110,11 @@ it("prioritizes the viewer-owned namesake in both menus and selects the exact ow
     own.compareDocumentPosition(wes) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   await user.click(wes);
-  expect(select).toHaveBeenCalledWith({ pubkey: test.key, name: "Honey" });
+  expect(select).toHaveBeenCalledWith({
+    pubkey: test.key,
+    name: "Honey",
+    agent: true,
+  });
   view.unmount();
   names.dispose();
   library.dispose();
@@ -2235,7 +2250,11 @@ it("keeps an outside namesake discoverable and qualifies the actual choice set",
   ).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^Larry/ })).toHaveLength(2);
   await user.click(outsideButton);
-  expect(select).toHaveBeenCalledWith({ pubkey: outside, name: "Larry" });
+  expect(select).toHaveBeenCalledWith({
+    pubkey: outside,
+    name: "Larry",
+    agent: true,
+  });
   view.unmount();
   names.dispose();
   library.dispose();
@@ -4424,7 +4443,7 @@ it("saved teams resolve exact keys, block automatic Space and revoke a changed c
     await waitFor(() =>
       expect(h.choice()?.edit.mentions).toEqual([
         { pubkey: h.member, name: "Member" },
-        { pubkey: h.key, name: "Outside agent" },
+        { pubkey: h.key, name: "Outside agent", agent: true },
       ]),
     );
     expect(h.result()?.spaceId).toBeUndefined();
@@ -5180,7 +5199,11 @@ it("Space holds an agent's name while an invite scope's inventory loads, and the
       new AbortController().signal,
     );
     await act(async () => release());
-    await expect(pending).resolves.toEqual({ pubkey: test.key, name: "Aaron" });
+    await expect(pending).resolves.toEqual({
+      pubkey: test.key,
+      name: "Aaron",
+      agent: true,
+    });
     // The resolver joined the read in flight rather than starting another.
     expect(read).toHaveBeenCalledOnce();
     await waitFor(() => expect(result().spaceId).toBe(test.key));
@@ -5410,6 +5433,35 @@ it("the resolver returns a DM outsider to prose rather than promise a notificati
     h.dispose();
   }
 });
+it("the resolver keeps an outside agent's chip in a DM that adds agents, but not in Bestie's", async () => {
+  const h = spaceFixture("Member", {}, { dm: true, query: "outside agent" });
+  // The viewer is in a DM on a relay that adds agents to it in place.
+  Object.assign(h.session, {
+    viewer: h.member,
+    directMessages: {
+      ...h.session.directMessages,
+      available: true,
+      agentsInPlace: true,
+      add: vi.fn(),
+    },
+  });
+  const typed = (fixed?: string) =>
+    resolveSpaceMention(
+      h.session,
+      { channelId: "parent", selected: [], fixed },
+      "outside agent",
+      new AbortController().signal,
+    );
+  try {
+    // Nobody outside answers the directory, so only local rows name it.
+    h.people.mockImplementation(async () => ({ people: [], hasMore: false }));
+    expect(outcomeOf(await typed())).toMatchObject({ name: "Outside agent" });
+    // Bestie's chat adds no one when tagged, so the name stays prose.
+    expect(await typed("parent")).toBeNull();
+  } finally {
+    h.dispose();
+  }
+});
 it("the resolver returns a Solo chat outsider to prose but still selects the viewer's agent", async () => {
   const h = spaceFixture("Member", {}, { solo: true });
   const solo = (name: string) =>
@@ -5433,6 +5485,7 @@ it("the resolver returns a Solo chat outsider to prose but still selects the vie
     expect(outcomeOf(await solo("Outside agent"))).toEqual({
       pubkey: h.key,
       name: "Outside agent",
+      agent: true,
     });
   } finally {
     h.dispose();

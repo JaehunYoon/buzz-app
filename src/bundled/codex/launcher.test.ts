@@ -429,6 +429,12 @@ describe("on macOS and Linux", () => {
     expect(fake.text(`${SHARED}/auth.json`)).toBe(auth);
   });
 
+  it("signs in with the release it is given", async () => {
+    const fake = fakeHost();
+    await new CodexLauncher(fake.host).login(() => {}, undefined, "0.2.0");
+    expect(fake.spawned.at(-1)?.options.version).toBe("0.2.0");
+  });
+
   it("makes a review wait for a sign-in in progress", async () => {
     let finish = () => {};
     const done = new Promise<void>((resolve) => {

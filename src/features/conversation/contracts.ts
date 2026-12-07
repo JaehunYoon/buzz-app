@@ -4,6 +4,7 @@ import type { Contribution, MatchOrder } from "../../plugins/contributions";
 import type { VoiceRecording } from "../relay/voice-media";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import type { PageNavigation } from "../navigation/service";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
 import type { Panels } from "../panels/service";
@@ -56,11 +57,18 @@ export type ComposerToolProps = Readonly<{
   insertText(text: string): boolean;
   /** Atomically insert display text and explicit notification intent at the caret.
    * Prose never resolves to identities. Membership is checked by session delivery.
-   * Like insertText, this command is revoked with the tool/destination lifetime. */
-  insertMention(recipient: Readonly<{ pubkey: string; name: string }>): boolean;
+   * Like insertText, this command is revoked with the tool/destination lifetime.
+   * `agent` says the chooser offered the recipient as an agent. */
+  insertMention(
+    recipient: Readonly<{ pubkey: string; name: string; agent?: true }>,
+  ): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
   insertMentions(
-    recipients: readonly Readonly<{ pubkey: string; name: string }>[],
+    recipients: readonly Readonly<{
+      pubkey: string;
+      name: string;
+      agent?: true;
+    }>[],
   ): boolean;
   /** Replace all selected mentions in one undoable edit, preserving prose and focus.
    * An empty selection clears mentions. Rejected while editing a sent message. */
@@ -650,6 +658,16 @@ export type WorkspaceSlots = Readonly<{
   aside?: true;
   replyHold?: true;
 }>;
+/** The ordinary Solo New chat editor in a plugin-owned page. */
+export type NewChatProps = Readonly<{
+  visit: PageNavigation;
+  initialWorkspaceId?: string | undefined;
+  initialAgentPubkey?: string | undefined;
+  onCreated(result: {
+    channelId: string;
+    requestedWorkspaceId?: string | undefined;
+  }): void;
+}>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
   id: string;
@@ -733,4 +751,9 @@ export type PageTabsProps = {
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */
   visits?: boolean | undefined;
+  /** The page's visit. While given, the tab in view, a chat or thread the
+   * viewer can read, is published as `conversationFocus` until the visit
+   * ends or another page, Settings for one, covers it. Without it the tabs
+   * publish nothing, as the host can't tell when the page leaves view. */
+  navigation?: PageNavigation | undefined;
 };

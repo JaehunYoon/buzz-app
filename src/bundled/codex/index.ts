@@ -47,7 +47,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     spawn,
     (input) => ctx.host.request(input),
     releases,
-    launcher && ((onOutput, signal) => launcher.login(onOutput, signal)),
+    launcher &&
+      ((onOutput, signal, version) =>
+        launcher.login(onOutput, signal, version)),
   );
   const start =
     spawn ??

@@ -6815,6 +6815,24 @@ describe("an agent in several communities", () => {
     ]);
   });
 
+  it("signs a joined agent in to the community it joined, not its home", async () => {
+    const { service, native, select } = await joined();
+    native.publishProfile.mockClear();
+    await service.ensure(bot);
+    expect(native.publishProfile).toHaveBeenCalledOnce();
+    expect(native.publishProfile.mock.calls[0]?.[0]).toMatchObject({
+      pubkey: bot,
+      relay: "wss://other.example.test",
+    });
+    select("https://relay.example.test");
+    native.publishProfile.mockClear();
+    await service.ensure(bot);
+    expect(native.publishProfile.mock.calls[0]?.[0]).toMatchObject({
+      pubkey: bot,
+      relay: "wss://relay.example.test",
+    });
+  });
+
   describe("with config channels", () => {
     const home = "https://relay.example.test";
     const instructions = (community: string): Subject => ({

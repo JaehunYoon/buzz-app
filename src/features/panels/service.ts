@@ -121,9 +121,13 @@ export type Panel = Readonly<{
 }>;
 export type RegisteredPanel = Contribution<Panel>;
 export type PanelOpening = {
+  /** The conversation it was opened in, where the panel acts. */
   channelId: string;
   /** Thread root of the message the opening link was in. */
   rootId?: string;
+  /** The conversation its tab is beside, and its visit addresses, when that
+   * is not the one it was opened in; see `panelBeside`. */
+  beside?: string;
   panel: RegisteredPanel;
   target: string;
   channelContext?: ChannelPanelContext;
@@ -138,6 +142,24 @@ export const panelOpening = (
   const panel = panels.resolve(target);
   return panel && { channelId, ...(rootId && { rootId }), panel, target };
 };
+/** `opening` as a tab beside `channelId`'s conversation, the one on screen.
+ * A panel opened in a thread of another conversation, read inline over this
+ * one, keeps the reader here: its tab, and the visit that addresses it,
+ * belong to the conversation it is beside. It still acts where it was
+ * opened, in that thread. */
+export const panelBeside = (
+  opening: PanelOpening,
+  channelId: string,
+): PanelOpening => {
+  const { beside: _beside, ...origin } = opening;
+  return origin.channelId === channelId
+    ? origin
+    : { ...origin, beside: channelId };
+};
+/** The conversation `opening`'s tab is beside. */
+export const panelSide = (
+  opening: Pick<PanelOpening, "channelId" | "beside">,
+) => opening.beside ?? opening.channelId;
 /** A target to open beside a conversation, as if the viewer clicked a link
  * to it there. */
 export type PanelOpenRequest = Readonly<{

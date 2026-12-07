@@ -169,6 +169,7 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
+import { dmIdentity } from "../../features/identity-names/participant-order";
 import {
   unreadsFirst,
   useSidebarUnreadsFirst,
@@ -2656,14 +2657,29 @@ export function ChannelInventory({
                                 rowMenuMatches && !rowMenu.triggerId;
                               const rowActionsOpen =
                                 rowMenuMatches && !!rowMenu.triggerId;
+                              // Primitives, so memoized rows still compare equal.
+                              const identity =
+                                channel.channelType === "dm"
+                                  ? dmIdentity(
+                                      channel.participants ?? [],
+                                      dmProfiles,
+                                    )
+                                  : undefined;
                               return (
                                 <ChannelSidebarItem
+                                  dmFace={
+                                    identity && "face" in identity
+                                      ? identity.face
+                                      : undefined
+                                  }
+                                  dmCount={
+                                    identity && "count" in identity
+                                      ? identity.count
+                                      : undefined
+                                  }
                                   profile={
-                                    channel.channelType === "dm" &&
-                                    channel.participants?.length === 1
-                                      ? dmProfiles.get(
-                                          channel.participants[0] ?? "",
-                                        )
+                                    identity && "face" in identity
+                                      ? dmProfiles.get(identity.face)
                                       : undefined
                                   }
                                   key={channel.id}

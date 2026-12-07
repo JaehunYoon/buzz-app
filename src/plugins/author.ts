@@ -116,6 +116,7 @@ export type {
   DocumentEditorSelection,
 } from "../features/messages/DocumentEditor";
 export type {
+  NewChatProps,
   ConversationWorkspaceProps,
   WorkspaceSlots,
   WorkspaceAsideWidth,

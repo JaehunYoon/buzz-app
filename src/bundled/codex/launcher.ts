@@ -399,9 +399,10 @@ export class CodexLauncher {
   async login(
     onOutput: (text: string) => void,
     signal?: AbortSignal,
+    version?: string,
   ): Promise<number | null> {
     try {
-      return await this.signIn(onOutput, signal);
+      return await this.signIn(onOutput, signal, version);
     } catch (error) {
       onOutput(`${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
@@ -462,9 +463,10 @@ export class CodexLauncher {
   private async signIn(
     err: (text: string) => void,
     signal: AbortSignal | undefined,
+    pinned: string | undefined,
   ): Promise<number | null> {
     const { home, shared } = await this.prepare();
-    const version = await this.host.managed.current("codex");
+    const version = pinned ?? (await this.host.managed.current("codex"));
     if (!version) {
       err("Codex is not installed\n");
       return 127;
