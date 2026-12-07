@@ -93,6 +93,7 @@ function createQueue(session: RelaySession) {
           if (existing.interrupted && !saved.sending) {
             existing.interrupted = false;
             existing.restored = true;
+            delete existing.error;
           }
           return existing;
         }

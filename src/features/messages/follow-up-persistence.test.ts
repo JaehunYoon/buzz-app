@@ -687,12 +687,18 @@ it("waits for another window holding the row, then recovers it", async () => {
 it("shows another window's recovery without a reload", async () => {
   const { restarted, id } = await interruptedRow();
   cleanup.push(restarted.queue.subscribe(() => {}));
+  // This window's refused Send left its reason on the row.
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.error).toBeTruthy(),
+  );
   followUpStorage(scope).sending(id, false);
   window.dispatchEvent(new StorageEvent("storage"));
   await vi.waitFor(() =>
     expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
   );
   expect(restarted.queue.snapshot()[0]?.restored).toBe(true);
+  expect(restarted.queue.snapshot()[0]?.error).toBeUndefined();
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
