@@ -161,7 +161,7 @@ it("keeps a joined private Guest channel in recents without calling it public or
   }
 });
 
-it("lists official channels the viewer hasn't joined when search opens", async () => {
+it("can retry an initial Official discovery failure and list unjoined channels", async () => {
   const relay = keypair(),
     viewer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -185,12 +185,20 @@ it("lists official channels the viewer hasn't joined when search opens", async (
       ["l", "official"],
     ]),
   ];
+  let officialUnavailable = true;
+  let officialEmpty = true;
   const owner = createRelaySession({
     ...wire.transport,
-    query: async (filters) =>
-      discovery.filter((event) =>
+    query: async (filters) => {
+      if (filters.some((filter) => filter["#l"]?.includes("official"))) {
+        if (officialUnavailable)
+          throw new ReadError("unavailable", "Official channels unavailable");
+        if (officialEmpty) return [];
+      }
+      return discovery.filter((event) =>
         filters.some((filter) => matchFilter(filter as Filter, event)),
-      ),
+      );
+    },
   });
   try {
     render(
@@ -204,10 +212,36 @@ it("lists official channels the viewer hasn't joined when search opens", async (
         openConversation={() => {}}
       />,
     );
-    // Like the joined kinds, it is a filter beside the opening groups.
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: /^Official channels/ }));
+    const user = userEvent.setup();
+    const retry = await screen.findByRole("button", {
+      name: "Retry Official channels",
+    });
+    expect(
+      screen.getByText("Official channels couldn’t be loaded."),
+    ).toBeVisible();
+    officialUnavailable = false;
+    await user.click(retry);
+    await waitFor(() =>
+      expect(owner.session.channels.officialChannels?.()).toMatchObject({
+        status: "complete",
+        channels: [],
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry Official channels" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Official channels/ }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: /^Recents/ })).toBeVisible();
+
+    officialEmpty = false;
+    await act(async () => {
+      await owner.clearCache();
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /^Official channels/ }),
+    );
     const official = screen.getByRole("group", { name: "Official channels" });
     expect(
       within(official)
