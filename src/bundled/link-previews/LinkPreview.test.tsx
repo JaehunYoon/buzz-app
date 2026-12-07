@@ -102,9 +102,7 @@ it("draws no thumbnail for an image that can't be read, and never takes alt text
   );
   await screen.findByRole("link", { name: /No picture/ });
   await vi.waitFor(() => expect(failing.image).toHaveBeenCalled());
-  await vi.waitFor(() =>
-    expect(container.querySelector("a > span + span")).toBeNull(),
-  );
+  await vi.waitFor(() => expect(container.querySelector("img")).toBeNull());
   const shown = loader({
     url: "https://example.com/b",
     title: "Picture",

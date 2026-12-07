@@ -1,12 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import {
-  type CSSProperties,
-  useEffect,
-  useLayoutEffect,
-  useState,
-} from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
-import { XIcon } from "../../shared/design-system/icons";
+import { GlobeIcon, XIcon } from "../../shared/design-system/icons";
 import { ContentCard } from "../../shared/design-system/ui/ContentCard";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -14,18 +9,24 @@ import { type Loader, type Page, THUMBNAIL_REM } from "./loader";
 import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
 
+/** The card's leading tile: the page's picture once it loads, and the site
+ * mark until then or when there is none, so the tile never appears or goes. */
 function Media({
   loader,
   image,
-  onShown,
 }: {
   loader: Loader;
-  image: string;
-  onShown: (shown: boolean) => void;
+  image?: string | undefined;
 }) {
-  const [src, setSrc] = useState(() => loader.peekImage(image));
+  const [src, setSrc] = useState(() =>
+    image ? loader.peekImage(image) : null,
+  );
   const [broken, setBroken] = useState(false);
   useEffect(() => {
+    if (!image) {
+      setSrc(null);
+      return;
+    }
     let live = true;
     setBroken(false);
     setSrc(loader.peekImage(image));
@@ -36,21 +37,17 @@ function Media({
       lease.release();
     };
   }, [loader, image]);
-  const shown = src !== null && !broken;
-  useLayoutEffect(() => {
-    onShown(shown);
-    return () => onShown(false);
-  }, [shown, onShown]);
-  if (!shown) return null;
   return (
     <span className={styles.media}>
-      {src && (
+      {src && !broken ? (
         <img
           src={src}
           alt=""
           decoding="async"
           onError={() => setBroken(true)}
         />
+      ) : (
+        <GlobeIcon size={20} aria-hidden="true" />
       )}
     </span>
   );
@@ -65,9 +62,6 @@ export function LinkPreview({
   loader,
 }: DraftLinkPreviewProps & { loader: Loader }) {
   const notify = useToastNotification();
-  // The remove control wears glass over a thumbnail and sits quiet on the
-  // card's own surface otherwise.
-  const [thumbnail, setThumbnail] = useState(false);
   const [page, setPage] = useState<Page | null | undefined>(() =>
     loader.peek(url),
   );
@@ -87,11 +81,7 @@ export function LinkPreview({
       ? page.siteName
       : undefined;
   return (
-    <span
-      className={styles.frame}
-      data-dismissible={dismiss ? "" : undefined}
-      data-thumbnail={thumbnail ? "" : undefined}
-    >
+    <span className={styles.frame} data-dismissible={dismiss ? "" : undefined}>
       <ContentCard
         href={url}
         target="_blank"
@@ -118,7 +108,15 @@ export function LinkPreview({
           className={styles.layout}
           style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
         >
+          <Media key={page?.image} loader={loader} image={page?.image} />
           <span className={styles.body}>
+            {page ? (
+              <span className={styles.title}>{page.title}</span>
+            ) : (
+              <span className={`${styles.title} ${styles.fallback}`}>
+                {bareUrl(url)}
+              </span>
+            )}
             <span className={styles.site}>
               {siteName && (
                 <span className={styles.siteName}>
@@ -128,20 +126,10 @@ export function LinkPreview({
               )}
               <Domain domain={domain} />
             </span>
-            {page ? (
-              <span className={styles.title}>{page.title}</span>
-            ) : (
-              <span className={`${styles.title} ${styles.fallback}`}>
-                {bareUrl(url)}
-              </span>
-            )}
             {page?.description && (
               <span className={styles.description}>{page.description}</span>
             )}
           </span>
-          {page?.image && (
-            <Media loader={loader} image={page.image} onShown={setThumbnail} />
-          )}
         </span>
       </ContentCard>
       {dismiss && (
@@ -149,7 +137,7 @@ export function LinkPreview({
           <IconButton
             size="xs"
             shape="round"
-            variant={thumbnail ? "media" : "glyph"}
+            variant="glyph"
             type="button"
             aria-label={`Remove preview of ${domain}`}
             title="Remove preview"

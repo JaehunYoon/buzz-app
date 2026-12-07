@@ -1,6 +1,7 @@
 /* The shared card owns surface, edge, hover and focus; this lays out its
- * content. Site, one title line and two description lines. `--preview-media`
- * comes from `THUMBNAIL_REM`, which images are resampled to. */
+ * content: a leading tile, then title, site and one description line, centred
+ * so a page with only a title still sits balanced. `--preview-media` comes
+ * from `THUMBNAIL_REM`, which images are resampled to. */
 .layout {
   display: flex;
   align-items: stretch;
@@ -10,7 +11,7 @@
 }
 .body {
   display: grid;
-  align-content: start;
+  align-content: center;
   gap: var(--space-half);
   min-width: 0;
   flex: 1;
@@ -84,7 +85,7 @@
   line-height: var(--text-body-sm--line-height);
   letter-spacing: var(--text-body-sm--letter-spacing);
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   overflow-wrap: anywhere;
 }
 .title.fallback {
@@ -97,17 +98,17 @@
   width: var(--preview-media);
   height: var(--preview-media);
   /* Concentric with the card: its corner less the padding between them. */
+  display: grid;
+  place-items: center;
   border-radius: var(--content-card-inner-radius);
-  background: var(--affordance-subtle-hover);
+  background: var(--affordance-subtle);
+  color: var(--text-subtle);
 }
-/* On a narrow card the thumbnail would take a third of the width, so the
- * text keeps the room. The card's height doesn't change. */
-@container link-preview (max-width: 20rem) {
+/* On a very tight card the tile would crowd out the domain, so the text
+ * keeps the room. The card's height doesn't change. */
+@container link-preview (max-width: 16rem) {
   .media {
     display: none;
-  }
-  .frame[data-dismissible] .site {
-    padding-right: var(--space-4);
   }
 }
 .media img {
@@ -134,8 +135,8 @@
     opacity: 0;
   }
 }
-/* Over a card with no thumbnail the control reaches into the first line, which
- * holds the real domain, so that line stops short of it. */
-.frame[data-dismissible]:not([data-thumbnail]) .site {
+/* The remove control sits over the title line, so the title stops short of
+ * it and the domain line keeps its full width. */
+.frame[data-dismissible] .title {
   padding-right: var(--space-4);
 }

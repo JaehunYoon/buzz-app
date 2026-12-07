@@ -20,7 +20,7 @@ const KEEP_IMAGES = 60;
 const MAX_IMAGE_BYTES = 4_000_000;
 /** The thumbnail's side on the card. Images are resampled to it, at the
  * screen's density, so a kept image costs the same whatever the page served. */
-export const THUMBNAIL_REM = 5;
+export const THUMBNAIL_REM = 3.75;
 const IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
