@@ -1578,6 +1578,29 @@ export type AgentUpdateRequest = AgentUpdate &
     /** Its type when requested, shown as what the review changes from. */
     agentType: string;
   }>;
+/** What Bestie's Self-review may do as an agent: read as it, and write only
+ * `mem/lessons`, at most `LESSONS_LIMIT` bytes. */
+export type SelfReviewAccess = Readonly<{
+  query(filters: readonly object[]): Promise<RelayEvent[]>;
+  /** A strong read of `mem/lessons`: its body and `created_at`, `null` when
+   * there is none. Rejects when the read was partial. */
+  lessons(
+    signal: AbortSignal,
+  ): Promise<Readonly<{ body: string; createdAt: number }> | null>;
+  /** Writes `mem/lessons` newer than `after`; `null` deletes it. */
+  writeLessons(body: string | null, after: number): Promise<void>;
+}>;
+/** How a Self-review instructions edit ended: `saved`; `conflict`, when the
+ * head had moved and nothing was saved; `unknown`, when it was sent and
+ * whether the relay kept it is not known; `refused`, with nothing sent. */
+export type InstructionsApplied = Readonly<
+  | { status: "saved" | "conflict" | "unknown"; head?: string }
+  | { status: "refused"; message: string }
+>;
+/** The most `mem/lessons` holds, in UTF-8 bytes. */
+export const LESSONS_LIMIT = 2_000;
+/** What an agent's Self-review writes. */
+export const LESSONS_SLUG = "mem/lessons";
 /** What `agent_read` shows of one of the owner's agents. Instructions are
  * null for a type that has none. An agent hosted or on another device shows
  * its synced instructions when the owner can read them here, and otherwise
@@ -2100,6 +2123,38 @@ export type Agents = {
     agent: AgentKey,
     signal?: AbortSignal,
   ): Promise<string | null | undefined>;
+  /** Bestie's Self-review only. Adds a fixed line to the core memory `core`
+   * gives the agent's turns while `line` returns it; nothing is written to
+   * core. */
+  addCoreLine?(line: (agent: AgentKey) => string | undefined): void;
+  /** Bestie's Self-review only: reads as the agent and writes its one
+   * lessons entry, while this copy of the app holds the agent. */
+  selfReviewAccess?(agent: AgentKey): SelfReviewAccess | undefined;
+  /** Bestie's Self-review only: saves `instructions` as the next revision of
+   * the synced head `base`, which the relay refuses once another revision
+   * replaced it. */
+  applyInstructions?(
+    agent: AgentKey,
+    base: string,
+    instructions: string,
+  ): Promise<InstructionsApplied>;
+  /** Bestie's Self-review only: says how an Interest that the app runs
+   * itself, with no timer in Attention, is scheduled for an agent. Call the
+   * function it returns when what `describe` says may have changed. */
+  registerHostSchedule?(
+    interest: string,
+    describe: (agent: AgentKey) => string | undefined,
+  ): () => void;
+  /** How the app itself runs the agent's Interest `interest`, for Attention
+   * to show in place of its timers; undefined for an ordinary Interest. */
+  hostSchedule?(agent: AgentKey, interest: string): string | undefined;
+  /** Hears when a host schedule may say something new. */
+  subscribeHostSchedules?(listener: () => void): () => void;
+  /** Bestie's Self-review only: hears each mention the runner admits as a
+   * turn for an agent, after it is queued. */
+  onAdmitted?(
+    listener: (agent: AgentKey, event: RelayEvent) => void,
+  ): () => void;
   /** Where agent types keep what they save for an agent, such as its
    * sessions. Every program that runs this machine's agents shares it, so
    * keep each agent's state under its own `key`, which is its membership's
@@ -3806,6 +3861,14 @@ export class AgentsService extends Service implements Agents {
         return kind ? kind === "solo" : undefined;
       },
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
+      admitted: (key, event) => {
+        for (const listener of this.admittedListeners)
+          try {
+            listener(key, event);
+          } catch (error) {
+            console.warn("An admission listener failed", error);
+          }
+      },
       woke: (key, object, events) => {
         const at = Math.floor(Date.now() / 1000);
         this.history(
@@ -5541,8 +5604,163 @@ export class AgentsService extends Service implements Agents {
   }
   conversationReads = (key: AgentKey): AgentReads | undefined =>
     this.inbox(key)?.reads ?? ownerReads(this.relay(key), pubkeyOf(key));
-  core = (key: AgentKey, signal?: AbortSignal) =>
-    this.coreMemory.core(key, signal);
+  core = async (key: AgentKey, signal?: AbortSignal) => {
+    const core = await this.coreMemory.core(key, signal);
+    // Lines a plugin adds follow the agent's own, unless core has them
+    // already, as when the agent copied one into it.
+    const lines = [...this.coreLines].flatMap((line) => {
+      try {
+        const text = line(key)?.trim();
+        return text && !core?.split("\n").some((each) => each.trim() === text)
+          ? [text]
+          : [];
+      } catch (error) {
+        console.warn("A core line failed", error);
+        return [];
+      }
+    });
+    if (!lines.length || core === undefined) return core;
+    return [core?.trimEnd(), ...lines].filter(Boolean).join("\n");
+  };
+  private readonly coreLines = new Set<
+    (agent: AgentKey) => string | undefined
+  >();
+  private readonly admittedListeners = new Set<
+    (agent: AgentKey, event: RelayEvent) => void
+  >();
+  /** Self-review's host access is Bestie's alone. */
+  private bestieOnly() {
+    if (this.ctx.pluginOwner?.id !== "buzz.bestie")
+      throw new Error("Only Bestie's Self-review uses this");
+  }
+  addCoreLine(line: (agent: AgentKey) => string | undefined) {
+    this.bestieOnly();
+    if (typeof line !== "function")
+      throw new Error("A core line is a function");
+    this.coreLines.add(line);
+    this.ctx.effect(() => () => {
+      this.coreLines.delete(line);
+    });
+  }
+  private readonly hostSchedules = new Map<
+    string,
+    (agent: AgentKey) => string | undefined
+  >();
+  registerHostSchedule(
+    interest: string,
+    describe: (agent: AgentKey) => string | undefined,
+  ) {
+    this.bestieOnly();
+    if (typeof describe !== "function" || !interest)
+      throw new Error("A host schedule needs an Interest and a description");
+    this.hostSchedules.set(interest, describe);
+    const changed = () => {
+      for (const listener of this.hostScheduleListeners) listener();
+    };
+    this.ctx.effect(() => () => {
+      if (this.hostSchedules.get(interest) === describe) {
+        this.hostSchedules.delete(interest);
+        changed();
+      }
+    });
+    changed();
+    return () => {
+      if (this.hostSchedules.get(interest) === describe) changed();
+    };
+  }
+  private readonly hostScheduleListeners = new Set<() => void>();
+  subscribeHostSchedules = (listener: () => void) => {
+    this.hostScheduleListeners.add(listener);
+    return () => void this.hostScheduleListeners.delete(listener);
+  };
+  hostSchedule(agent: AgentKey, interest: string) {
+    try {
+      return this.hostSchedules.get(interest)?.(agent);
+    } catch (error) {
+      console.warn("A host schedule failed", error);
+      return undefined;
+    }
+  }
+  onAdmitted(listener: (agent: AgentKey, event: RelayEvent) => void) {
+    this.bestieOnly();
+    this.admittedListeners.add(listener);
+    const stop = () => {
+      this.admittedListeners.delete(listener);
+    };
+    this.ctx.effect(() => stop);
+    return stop;
+  }
+  selfReviewAccess(key: AgentKey): SelfReviewAccess | undefined {
+    this.bestieOnly();
+    // Held by this copy of the app, whatever plugin runs its type.
+    const handle = this.runners.handle(key);
+    if (!handle) return undefined;
+    const reads = () => this.conversationReads(key);
+    return Object.freeze({
+      query: (filters: readonly object[]) => handle.query(filters),
+      lessons: async (signal: AbortSignal) => {
+        const source = reads();
+        if (!source) throw new Error("Buzz is not connected");
+        const { entries, partial } = await source.memoryListing(
+          signal,
+          LESSONS_SLUG,
+          true,
+        );
+        const found = entries.find((entry) => entry.slug === LESSONS_SLUG);
+        if (!found && partial)
+          throw new Error(`Memory ${LESSONS_SLUG} could not be read`);
+        return found ? { body: found.body, createdAt: found.createdAt } : null;
+      },
+      writeLessons: async (body: string | null, after: number) => {
+        if (
+          body !== null &&
+          (typeof body !== "string" ||
+            new TextEncoder().encode(body).length > LESSONS_LIMIT)
+        )
+          throw new Error(`${LESSONS_SLUG} is over ${LESSONS_LIMIT} bytes`);
+        await handle.remember(LESSONS_SLUG, body, after);
+      },
+    });
+  }
+  async applyInstructions(
+    key: AgentKey,
+    base: string,
+    instructions: string,
+  ): Promise<InstructionsApplied> {
+    this.bestieOnly();
+    const identity = this.liveMember(key);
+    if (!identity)
+      return { status: "refused", message: "The agent isn't on this device" };
+    const current = this.view(identity, this.recordOf(identity));
+    const head = current.configBase?.instructions;
+    if (typeof head !== "string")
+      return {
+        status: "refused",
+        message: "Its instructions aren't synced here yet",
+      };
+    if (head !== base) return { status: "conflict", head };
+    const config = { ...(current.config as object), instructions };
+    try {
+      await this.saveAs(key, { config, base: { instructions: base } });
+      return { status: "saved" };
+    } catch (error) {
+      const result = (error as { outcomes?: Partial<Record<Side, Saved>> })
+        .outcomes?.instructions;
+      switch (result?.status) {
+        case "conflict":
+        case "superseded":
+          return {
+            status: "conflict",
+            ...(result.head ? { head: result.head.id } : {}),
+          };
+        case "unknown":
+        case "accepted-unavailable":
+          return { status: "unknown" };
+        default:
+          return { status: "refused", message: message(error) };
+      }
+    }
+  }
   private localCache:
     | {
         identities: readonly AgentIdentity[];
@@ -6729,7 +6947,10 @@ export class AgentsService extends Service implements Agents {
     // Not bound here yet, or not opened by the editor: nothing was sent.
     if (edited.some((side) => !saved[side]))
       failures.push("This agent's config isn't synced here yet; try again");
-    if (failures.length) throw new Error(failures.join(" "));
+    // Each side's outcome goes with the error, for a caller that tells a
+    // refusal from an unknown result.
+    if (failures.length)
+      throw Object.assign(new Error(failures.join(" ")), { outcomes: saved });
   }
   /** Saved now, an edit would land in the local copy being moved and never
    * be sent, so it stays in its editor until the move is confirmed. */

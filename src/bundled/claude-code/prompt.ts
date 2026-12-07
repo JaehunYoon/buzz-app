@@ -35,11 +35,6 @@ export const CONTEXT_LIMIT = 12;
 const section = (tag: string, body: string, attributes = "") =>
   `<${tag}${attributes}>\n${body.trim()}\n</${tag}>`;
 
-/** The identity's sentence naming the agent's owner, by the pubkey the app
- * holds for them: the only way a turn knows a message is theirs. */
-export const ownerLine = (owner?: string) =>
-  owner ? ` Your owner's pubkey is ${owner}.` : "";
-
 export function systemPrompt(
   input: Readonly<{
     scope: Scope;
@@ -47,10 +42,8 @@ export function systemPrompt(
     /** The agent's workspace, absolute, when `cwd` is a folder of the
      * conversation's own instead. */
     workspace?: string;
-    /** Who the agent is, so it can name itself and the session viewer can
-     * too, and whose it is: its owner's pubkey, as this app holds it, which a
-     * message's claimed owner or display name can't give. */
-    agent?: Readonly<{ name: string; pubkey: string; owner?: string }>;
+    /** Who the agent is, so it can name itself and the session viewer can too. */
+    agent?: Readonly<{ name: string; pubkey: string }>;
     instructions?: string;
     /** Device-local repository location, supplied by the owning runtime. */
     repositories?: string;
@@ -74,7 +67,7 @@ export function systemPrompt(
     input.agent
       ? section(
           "identity",
-          `You are ${input.agent.name} (pubkey ${input.agent.pubkey}).${ownerLine(input.agent.owner)}`,
+          `You are ${input.agent.name} (pubkey ${input.agent.pubkey}).`,
         )
       : "",
     section("base", base.text),

@@ -26,6 +26,8 @@ import {
   rememberNewBestie,
   stopFormerCheckIns,
 } from "./former";
+import { SelfReviewCard } from "./SelfReviewCard";
+import { type SelfReviewHost, startSelfReview } from "./self-review-host";
 
 export const inject = [
   "pages",
@@ -35,13 +37,53 @@ export const inject = [
   "conversation",
   "panels",
   "settingsCards",
+  "agentProtection",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
+  // Self-review stops with the plugin: a review under way commits nothing.
+  const lifetime = new AbortController();
+  ctx.effect(() => () => lifetime.abort());
+  // Bestie works without Self-review: if it can't start, the tab says so and
+  // won't turn it on.
+  let selfReview: SelfReviewHost | undefined;
+  try {
+    selfReview = startSelfReview(
+      ctx.relay,
+      ctx.agents,
+      ctx.agentProtection,
+      lifetime.signal,
+    );
+  } catch (error) {
+    lifetime.abort();
+    console.warn("Self-review didn't start", error);
+  }
+  if (selfReview) {
+    const host = selfReview;
+    ctx.conversation.registerAccessory({
+      id: "self-review",
+      title: "Self-review suggestion",
+      component: ({ channelId }) => (
+        <SelfReviewCard host={host} channelId={channelId} />
+      ),
+    });
+  }
   ctx.agents.registerTab(
-    bestieTab(ctx.relay, ctx.agents, ctx.navigation, ctx.settingsCards),
+    bestieTab(
+      ctx.relay,
+      ctx.agents,
+      ctx.navigation,
+      ctx.settingsCards,
+      selfReview,
+    ),
   );
   ctx.agents.registerTab(
-    formerBestieTab(ctx.relay, ctx.agents, ctx.navigation, ctx.settingsCards),
+    formerBestieTab(
+      ctx.relay,
+      ctx.agents,
+      ctx.navigation,
+      ctx.settingsCards,
+      selfReview,
+    ),
   );
   // Whoever is Bestie, on any device, only it checks in.
   ctx.effect(() => stopFormerCheckIns(ctx.relay, ctx.agents));

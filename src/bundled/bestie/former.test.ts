@@ -334,17 +334,16 @@ it("upgrades the Bestie's stock version 2 Remembers you without a check-in, and 
   }
 });
 
-it("stops a former Bestie's Self-review, its Interest and timer alone, and leaves its memory", async () => {
+it("stops a former Bestie's Self-review, which has an Interest and no timer, and leaves its memory", async () => {
   const { relay, settle } = community();
   const dora = agent("d", remembering, {
     "interest/bestie-self-review": {
       value: {
         type: "interest",
-        instructions: selfReview.timer?.interest ?? "",
+        instructions: selfReview.marker?.interest ?? "",
         paused: true,
       },
     },
-    "watch/bestie-self-review": { value: { type: "timer", channel: DM } },
   });
   const { agents, save, notify } = host([dora, bea]);
   const stop = stopFormerCheckIns(relay, agents);
@@ -354,10 +353,7 @@ it("stops a former Bestie's Self-review, its Interest and timer alone, and leave
     [
       dora.key,
       {
-        attention: {
-          "interest/bestie-self-review": null,
-          "watch/bestie-self-review": null,
-        },
+        attention: { "interest/bestie-self-review": null },
       },
     ],
   ]);

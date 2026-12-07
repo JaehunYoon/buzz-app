@@ -25,6 +25,7 @@ export { heading, describe } from "./presentation";
 import "./AttentionPage.css";
 
 const button = { variant: "ghost" as const, size: "sm" as const };
+const noSchedules = () => () => {};
 /** The watches of an Interest that this app skipped, such as ones over the
  * limit. They still belong to it. */
 const skippedWatches = (agent: Agent, id: string) =>
@@ -242,6 +243,10 @@ export function createAttentionComponents({
   }) {
     const id = object.slug.slice("interest/".length);
     const interest = object.value;
+    const hostSchedule = React.useSyncExternalStore(
+      agents.subscribeHostSchedules ?? noSchedules,
+      () => agents.hostSchedule?.(agent.key, id),
+    );
     const instructions =
       interest?.type === "interest"
         ? interest.instructions
@@ -289,7 +294,10 @@ export function createAttentionComponents({
           )}
           {!subscriptions.length && (
             <p className="text-body-sm text-subtle">
-              {"No watches yet, so nothing wakes this interest."}
+              {/* An Interest the app runs itself has no timer here: its
+                  plugin says when it runs. */}
+              {hostSchedule ??
+                "No watches yet, so nothing wakes this interest."}
             </p>
           )}
           <ul className="attention-list" aria-label={`${label} watches`}>

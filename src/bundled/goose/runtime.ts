@@ -2155,13 +2155,7 @@ export class GooseRuntime {
         ...(assigned ? { workspace: await resolveDirectory(workspace) } : {}),
         repositories: this.repositories(this.relay(agent)?.snapshot().scope),
         ...(entry.name
-          ? {
-              agent: {
-                name: entry.name,
-                pubkey: pubkeyOf(agent),
-                ...(entry.handle && { owner: entry.handle.owner }),
-              },
-            }
+          ? { agent: { name: entry.name, pubkey: pubkeyOf(agent) } }
           : {}),
         instructions,
         team: entry.team,

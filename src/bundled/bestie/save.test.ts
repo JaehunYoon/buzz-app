@@ -6,16 +6,7 @@ import {
 } from "../../features/agents/attention";
 import type { Agent, AgentChange, Agents } from "../../features/agents/service";
 import { type AgentRecord, setAttention } from "../../features/agents/store";
-import {
-  coreLinkStep,
-  dream,
-  LESSONS_LINK,
-  LESSONS_LINK_EARLIER,
-  memory,
-  notes,
-  selfReview,
-  withFeature,
-} from "./features";
+import { dream, memory, notes, selfReview, withFeature } from "./features";
 import {
   cannotEdit,
   featureOn,
@@ -231,79 +222,95 @@ it("turns Nightly review on and off without Hourly notes, and memory off takes b
   expect(save.mock.calls[1]?.[1].config).toEqual({ instructions: "Be brief." });
 });
 
-it("turns Self-review on as an Interest and a timer at 04:00 alone, never writing the instructions or Nightly review's Interest", async () => {
-  vi.useFakeTimers({ now: new Date(2026, 10, 12, 14, 30) });
+it("turns Self-review on as its Interest alone, keeping an Interest already saved as it is and replacing a timer of its id", async () => {
   const save = vi.fn<Agents["save"]>(async () => {});
   const agents = { save, types: () => [] };
-  const nightly = (interest: Record<string, unknown>) =>
-    ada(
-      held({
-        "interest/bestie-dream": { type: "interest", ...interest },
-        "watch/bestie-dream": { type: "timer", channel: DM, enabled: true },
-      }),
-      `${remembering}\nAlso answer in French.`,
-    );
-  const stock = dream.timer?.interest ?? "";
-  // Nightly review's Interest as an owner may have it saved: this build's
-  // stock steps, a later marked version, steps the owner edited, or none.
-  const saved = {
-    "old stock": { instructions: stock, paused: true },
-    "a later marked version": {
-      instructions:
-        "<!-- buzz:bestie/dream.nightly v3 -->\nDreaming. Later steps.\n<!-- /buzz:bestie/dream.nightly -->",
-    },
-    customized: {
-      instructions: `${stock}\n8. Never touch mem/projects.`,
-    },
-    "the owner's own": { instructions: "My own nightly steps." },
-  };
-  for (const [name, interest] of Object.entries(saved)) {
-    save.mockClear();
-    await saveFeature(agents, nightly(interest), selfReview, true, {
-      channel: DM,
-    });
-    // One Attention change, its own Interest and timer: no instructions.
-    expect(save, name).toHaveBeenCalledTimes(1);
-    const [[, timers]] = save.mock.calls as [[string, AgentChange]];
-    expect(Object.keys(timers), name).toEqual(["attention"]);
-    expect(Object.keys(timers.attention ?? {}), name).toEqual([
-      "interest/bestie-self-review",
-      "watch/bestie-self-review",
-    ]);
-    expect(timers.attention?.["interest/bestie-self-review"]).toEqual({
-      type: "interest",
-      instructions: selfReview.timer?.interest,
-    });
-    const timer = timers.attention?.["watch/bestie-self-review"] as TimerWatch;
-    expect(timer).toMatchObject({
-      interest_id: "bestie-self-review",
-      prompt: "Self-review wake",
-      interval_secs: 86_400,
-      channel: DM,
-      enabled: true,
-    });
-    expect(new Date(timer.armed_at * 1000).getHours()).toBe(4);
-    for (const [slug, value] of Object.entries(timers.attention ?? {}))
-      expect(validateObject(slug, value)).toBeUndefined();
-  }
-  expect(selfReview.text).toBeUndefined();
+  const owner = `${remembering}\nAlso answer in French.`;
+  // A fresh install: the stock Interest, which describes the app's job, and
+  // no timer, so nothing wakes the agent.
+  await saveFeature(agents, ada({}, owner), selfReview, true, { channel: DM });
+  expect(save.mock.calls).toEqual([
+    [
+      "a".repeat(64),
+      {
+        attention: {
+          "interest/bestie-self-review": {
+            type: "interest",
+            instructions: selfReview.marker?.interest,
+          },
+        },
+      },
+    ],
+  ]);
+  for (const [slug, value] of Object.entries(
+    save.mock.calls[0]?.[1].attention ?? {},
+  ))
+    expect(validateObject(slug, value)).toBeUndefined();
+  // Paused from the start when asked.
+  save.mockClear();
+  await saveFeature(agents, ada({}, owner), selfReview, true, {
+    channel: DM,
+    paused: true,
+  });
+  expect(
+    save.mock.calls[0]?.[1].attention?.["interest/bestie-self-review"],
+  ).toMatchObject({ paused: true });
 
-  // Off removes only its Interest and timer, and leaves Nightly review and
-  // the instructions; memory off takes it too, and only memory's section.
-  const on = ada(
-    held({ ...attentionOf(selfReview), ...attentionOf(dream) }),
-    `${remembering}\nAlso answer in French.`,
+  // An earlier install, with the owner's own text, paused, and the timer
+  // that version saved: On takes away only the timer, which would wake the
+  // agent, and keeps the Interest word for word.
+  const custom = {
+    type: "interest",
+    instructions: "My own review steps.\n8. Never touch mem/projects.",
+    paused: true,
+  };
+  const earlier = ada(
+    held({
+      "interest/bestie-self-review": custom,
+      "watch/bestie-self-review": {
+        type: "timer",
+        channel: DM,
+        enabled: false,
+      },
+    }),
+    owner,
   );
-  expect(featureOn(on, selfReview)).toBe(true);
-  for (const feature of [selfReview, memory]) {
+  expect(featureOn(earlier, selfReview)).toBe(false);
+  save.mockClear();
+  await saveFeature(agents, earlier, selfReview, true, { channel: DM });
+  expect(save.mock.calls).toEqual([
+    ["a".repeat(64), { attention: { "watch/bestie-self-review": null } }],
+  ]);
+  const after = ada(held({ "interest/bestie-self-review": custom }), owner);
+  expect(featureOn(after, selfReview)).toBe(true);
+  // Already on: nothing to save.
+  save.mockClear();
+  await saveFeature(agents, after, selfReview, true, { channel: DM });
+  expect(save).not.toHaveBeenCalled();
+
+  // Off removes only its Interest, and a timer of its id if one is left,
+  // never Nightly review or the instructions; memory off takes it too.
+  const on = ada(
+    held({ "interest/bestie-self-review": custom, ...attentionOf(dream) }),
+    owner,
+  );
+  for (const [feature, agent] of [
+    [selfReview, on],
+    [selfReview, earlier],
+    [memory, on],
+  ] as const) {
     save.mockClear();
-    await saveFeature(agents, on, feature, false);
+    await saveFeature(agents, agent, feature, false);
     const removed = Object.keys(save.mock.calls[0]?.[1].attention ?? {});
     expect(removed).toEqual(
-      expect.arrayContaining([
-        "interest/bestie-self-review",
-        "watch/bestie-self-review",
-      ]),
+      expect.arrayContaining(
+        agent === earlier
+          ? ["interest/bestie-self-review", "watch/bestie-self-review"]
+          : ["interest/bestie-self-review"],
+      ),
+    );
+    expect(removed.includes("watch/bestie-self-review")).toBe(
+      agent === earlier,
     );
     expect(removed.includes("interest/bestie-dream")).toBe(feature === memory);
     expect(save.mock.calls.slice(1).map(([, change]) => change.config)).toEqual(
@@ -312,6 +319,19 @@ it("turns Self-review on as an Interest and a timer at 04:00 alone, never writin
         : [],
     );
   }
+  expect(selfReview.text).toBeUndefined();
+});
+
+it("keeps Self-review off a remote agent, whose provider can't run it", () => {
+  const types = () => [{ key: "test/echo", adopt: true }] as never;
+  for (const place of ["hosted", "remote"] as const)
+    expect(
+      cannotEdit(
+        { save: vi.fn(), types, hostedInstructions: () => ({}) as never },
+        { ...ada(), place } as Agent,
+        selfReview,
+      ),
+    ).toBe("Not available with remote agents yet.");
 });
 
 it("refuses to turn on a check-in while Remembers you is off, as the agents service holds it now, saving nothing", async () => {
@@ -362,33 +382,14 @@ it("refuses to turn on a check-in while Remembers you is off, as the agents serv
   expect(save).toHaveBeenCalledTimes(1);
   // A Self-review left on with Remembers you off: Off takes it.
   save.mockClear();
-  const left = ada(held(attentionOf(selfReview)), forgetting);
+  const left = ada(
+    held({ "interest/bestie-self-review": { type: "interest" } }),
+    forgetting,
+  );
   await saveFeature({ save, types: () => [] }, left, selfReview, false);
   expect(save.mock.calls).toEqual([
-    [
-      left.key,
-      {
-        attention: {
-          "interest/bestie-self-review": null,
-          "watch/bestie-self-review": null,
-        },
-      },
-    ],
+    [left.key, { attention: { "interest/bestie-self-review": null } }],
   ]);
-});
-
-it("has Self-review's wake add the link ordinary turns read, and only replace a core line that is exactly a link an earlier version wrote", () => {
-  expect(selfReview.timer?.interest).toContain(
-    `\n${LESSONS_LINK}\nIf that save fails`,
-  );
-  const earlier = ["- [[mem/lessons]]: an earlier link."];
-  expect(coreLinkStep(earlier)).toContain(
-    `replace only that line with the link, with one mem_set passing the version you read as expected, and leave the rest of core as it is:\n${earlier[0]}\n`,
-  );
-  expect(coreLinkStep([])).not.toContain("replace only that line");
-  // Every earlier link was a released one, which a core line can still be.
-  for (const link of LESSONS_LINK_EARLIER)
-    expect(link).toMatch(/^- \[\[mem\/lessons\]\]: /);
 });
 
 it("reads a check-in as off unless its Interest and its timer are both there", () => {

@@ -836,6 +836,8 @@ export type RunnerHost = {
   flatChannel?(agent: Agent, channel: string): boolean | undefined;
   /** The agent wrote this memory through its handle. */
   remembered(key: AgentKey, slug: string, body: string | null): void;
+  /** A mention was admitted as a turn of the agent: queued to run. */
+  admitted?(key: AgentKey, event: RelayEvent): void;
   woke?(
     key: AgentKey,
     object: AttentionObject,
@@ -3286,6 +3288,8 @@ export class AgentRunners {
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
     if (watched) remember(runner.watched, watched);
+    if (job.trigger.type === "mention" && !job.trigger.resumed)
+      this.host.admitted?.(runner.key, job.trigger.event);
     void this.drain(runner);
     return true;
   }

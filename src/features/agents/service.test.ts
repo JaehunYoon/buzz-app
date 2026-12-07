@@ -96,6 +96,7 @@ import {
   type TurnResult,
   fromOwner,
   HOSTED_INSTRUCTIONS_CHANGED,
+  LESSONS_LIMIT,
   teamPrompt,
 } from "./service";
 import {
@@ -27403,4 +27404,246 @@ describe("reload in place", () => {
     canceled.abort(new Error("canceled"));
     await expect(call).rejects.toThrow("canceled");
   });
+});
+
+/** Bestie's plugin, which alone may use Self-review's host access. */
+const asBestie = (ctx: Context) =>
+  ctx.extend({
+    pluginOwner: Object.freeze({ id: "buzz.bestie", revision: "one" }),
+  });
+
+it("gives Self-review's host access to Bestie alone, reading mem/lessons strongly and writing only it, within its limit", async () => {
+  const f = await setup();
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
+  // Any other plugin is refused, the agent type's own too.
+  expect(() => f.plugin.agents.selfReviewAccess?.(bot)).toThrow(
+    "Only Bestie's Self-review uses this",
+  );
+  const bestie = asBestie(f.ctx).agents;
+  // Only for an agent this copy of the app holds.
+  expect(bestie.selfReviewAccess?.("d".repeat(64))).toBeUndefined();
+  const access = bestie.selfReviewAccess?.(bot);
+  if (!access) throw new Error("No access");
+  const read = vi.mocked(f.session.agentMemories.read);
+  read.mockResolvedValueOnce({
+    entries: [{ slug: "mem/lessons", body: "# Lessons\n- One.", createdAt: 7 }],
+    partial: false,
+  } as never);
+  await expect(access.lessons(AbortSignal.timeout(1_000))).resolves.toEqual({
+    body: "# Lessons\n- One.",
+    createdAt: 7,
+  });
+  // A strong read of that one entry.
+  expect(read).toHaveBeenLastCalledWith(
+    bot,
+    expect.anything(),
+    "mem/lessons",
+    true,
+  );
+  // A partial listing without it says nothing about whether it is there.
+  read.mockResolvedValueOnce({ entries: [], partial: true } as never);
+  await expect(access.lessons(AbortSignal.timeout(1_000))).rejects.toThrow(
+    "Memory mem/lessons could not be read",
+  );
+  read.mockResolvedValueOnce({ entries: [], partial: false } as never);
+  await expect(access.lessons(AbortSignal.timeout(1_000))).resolves.toBeNull();
+  // Over the limit, nothing is sent.
+  f.native.remember.mockClear();
+  await expect(
+    access.writeLessons("é".repeat(LESSONS_LIMIT / 2 + 1), 7),
+  ).rejects.toThrow(`mem/lessons is over ${LESSONS_LIMIT} bytes`);
+  expect(f.native.remember).not.toHaveBeenCalled();
+  // Within it, mem/lessons, newer than the entry it replaces; null deletes.
+  await access.writeLessons("# Lessons\n- Two.", 7);
+  await access.writeLessons(null, 9);
+  expect(f.native.remember.mock.calls).toEqual([
+    [member(bot), "mem/lessons", "# Lessons\n- Two.", 7],
+    [member(bot), "mem/lessons", null, 9],
+  ]);
+  // The access writes no other slug: it has no way to name one.
+  expect(Object.keys(access).sort()).toEqual([
+    "lessons",
+    "query",
+    "writeLessons",
+  ]);
+  await f.ctx.fiber.dispose();
+});
+
+it("adds Bestie's fixed core line to the core every turn reads, once, while it says so, and drops it when Bestie stops", async () => {
+  const f = await setup();
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const LINE = "- [[mem/lessons]]: lessons.";
+  let on = true;
+  expect(() => f.plugin.agents.addCoreLine?.(() => LINE)).toThrow(
+    "Only Bestie's Self-review uses this",
+  );
+  const fork = asBestie(f.ctx).plugin({
+    inject: ["agents"],
+    apply: (scope: Context) =>
+      scope.agents.addCoreLine?.((key) =>
+        on && key === bot ? LINE : undefined,
+      ),
+  });
+  await fork;
+  f.memories.set(bot, "My own core.\n");
+  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
+  // Already in core, as when the agent copied it there: not twice.
+  f.memories.set(bot, `My own core.\n${LINE}\n`);
+  f.recover();
+  await settle();
+  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}\n`);
+  // Off, or once Bestie stops, core is the agent's own again.
+  f.memories.set(bot, "My own core.");
+  f.recover();
+  await settle();
+  on = false;
+  await expect(f.service.core(bot)).resolves.toBe("My own core.");
+  on = true;
+  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
+  fork.dispose();
+  await expect(f.service.core(bot)).resolves.toBe("My own core.");
+  await f.ctx.fiber.dispose();
+});
+
+it("tells Bestie of each mention the runner admits as a turn, and says how Bestie runs an Interest it schedules", async () => {
+  const f = await setup();
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const admitted = vi.fn();
+  const bestie = asBestie(f.ctx).agents;
+  expect(() => f.plugin.agents.onAdmitted?.(admitted)).toThrow(
+    "Only Bestie's Self-review uses this",
+  );
+  const stop = bestie.onAdmitted?.(admitted);
+  const mention = event("m1", {
+    tags: [
+      ["h", channel],
+      ["p", bot],
+    ],
+  });
+  f.emit({ events: [mention], channelId: channel });
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+  expect(admitted).toHaveBeenCalledWith(
+    bot,
+    expect.objectContaining({ id: mention.id }),
+  );
+  stop?.();
+  admitted.mockClear();
+  f.emit({
+    events: [
+      event("m2", {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+  expect(admitted).not.toHaveBeenCalled();
+  // An Interest Bestie schedules shows how; any other shows none. Attention
+  // hears when what it says may have changed.
+  const heard = vi.fn();
+  const stopHearing = f.service.subscribeHostSchedules(heard);
+  let next = "Next run Tue 4:00 AM.";
+  const changed = bestie.registerHostSchedule?.("bestie-self-review", (key) =>
+    key === bot ? next : undefined,
+  );
+  expect(f.service.hostSchedule(bot, "bestie-self-review")).toBe(
+    "Next run Tue 4:00 AM.",
+  );
+  expect(f.service.hostSchedule(bot, "default")).toBeUndefined();
+  heard.mockClear();
+  next = "Next run Wed 4:00 AM.";
+  changed?.();
+  expect(heard).toHaveBeenCalledOnce();
+  expect(f.service.hostSchedule(bot, "bestie-self-review")).toBe(next);
+  stopHearing();
+  expect(() =>
+    f.plugin.agents.registerHostSchedule?.("default", () => "x"),
+  ).toThrow("Only Bestie's Self-review uses this");
+  await f.ctx.fiber.dispose();
+});
+
+it("applies a Self-review edit only to the synced head it was made for, and tells a refusal and a conflict from an unknown result", async () => {
+  const subject: Subject = {
+    owner: viewer,
+    community: "https://relay.example.test",
+    subject: bot,
+    channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+    type: "buzz.agent.instructions",
+  };
+  const f = await setup({
+    binding: () => ({ instructions: { mode: "synced", subject } }),
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const revision = (text: string, at = 1) =>
+    finalizeEvent(
+      {
+        kind: 45010,
+        created_at: at,
+        content: JSON.stringify({ version: 1, text }),
+        tags: [["op", "create"]],
+      },
+      generateSecretKey(),
+    ) as RelayEvent;
+  const store = internals(f.service).configStore;
+  const head = revision("Be brief.");
+  store.applyRead(subject, store.capture(subject), {
+    kind: "head",
+    event: head,
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.configBase?.instructions).toBe(head.id),
+  );
+  const bestie = asBestie(f.ctx).agents;
+  const outcome = vi.fn();
+  internals(f.service).communityConfigs.set("https://relay.example.test", {
+    save: outcome,
+    attach: vi.fn(async () => {}),
+    remove: vi.fn(),
+  } as never);
+  // The owner edited it since the suggestion: nothing is sent.
+  await expect(
+    bestie.applyInstructions?.(bot, "an older head", "Be brief.\nNew rule."),
+  ).resolves.toEqual({ status: "conflict", head: head.id });
+  expect(outcome).not.toHaveBeenCalled();
+  // Sent on the head it was made for, with that head as its base.
+  const saved = revision("Be brief.\nNew rule.", 2);
+  outcome.mockResolvedValueOnce({
+    instructions: { status: "saved", head: saved },
+  });
+  await expect(
+    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
+  ).resolves.toEqual({ status: "saved" });
+  expect(outcome).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ instructions: "Be brief.\nNew rule." }),
+    { instructions: head.id },
+  );
+  // How the relay answered decides what the card says.
+  for (const [result, expected] of [
+    [
+      { status: "conflict", head: saved },
+      { status: "conflict", head: saved.id },
+    ],
+    [{ status: "superseded" }, { status: "conflict" }],
+    [{ status: "accepted-unavailable" }, { status: "unknown" }],
+    [{ status: "unknown" }, { status: "unknown" }],
+    [
+      { status: "refused", refusal: "offline", message: "Offline" },
+      { status: "refused", message: expect.any(String) },
+    ],
+  ] as const) {
+    outcome.mockResolvedValueOnce({ instructions: result });
+    await expect(
+      bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
+    ).resolves.toEqual(expected);
+  }
+  // Another plugin can't.
+  await expect(
+    f.plugin.agents.applyInstructions?.(bot, head.id, "x"),
+  ).rejects.toThrow("Only Bestie's Self-review uses this");
+  await f.ctx.fiber.dispose();
 });

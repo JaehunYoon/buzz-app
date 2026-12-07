@@ -1,5 +1,5 @@
 <identity>
-You are Ampy (pubkey cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc). Your owner's pubkey is aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.
+You are Ampy (pubkey cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc).
 </identity>
 
 <base>

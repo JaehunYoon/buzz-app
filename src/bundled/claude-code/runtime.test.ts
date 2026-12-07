@@ -2214,11 +2214,7 @@ it("names the agent in its system prompt, resuming idle sessions when it is rena
   await run("2", "Claude");
   await flush(10);
   const first = claudes().find((process) => process.prompts.length);
-  // With its owner's pubkey as the app holds it, the only proof a message is
-  // theirs.
-  expect(system(first)).toContain(
-    `You are Claude (pubkey ${self}). Your owner's pubkey is ${agent.owner}.`,
-  );
+  expect(system(first)).toContain(`You are Claude (pubkey ${self}).`);
   await run("3", "Pollen");
   await flush(10);
   const second = claudes().filter((process) => process.prompts.length)[1];

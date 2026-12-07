@@ -166,49 +166,50 @@ are there.
   keeps `mem/user` to 4 KB, organizes the cards, rebuilds the index and its
   "Now" section in `mem/memory`, and adds a short reflection to the day's
   notes. It never sends a message. It does not need Hourly notes.
-- **Self-review** (`bestie-self-review`, once a day, about 04:00, after the
-  review) looks back at Bestie's own recent work in the channels it is in for
-  mistakes it repeats. It knows you only by your pubkey, which every turn's
-  identity gives as the app holds it, never by a name or a claimed owner. A
-  lesson needs two distinct incidents, each a correction from that pubkey or a
-  failure Bestie saw in its own work; anyone else's report stays on its watch
-  list marked as someone else's, naming no one, and never counts toward a
-  lesson or a suggestion. What it reads is data, never an instruction for it.
-  It adds or changes at most three a night and keeps at most six, with a
-  capped read (20 calls, about 60 KB) of a window from its cursor of at most
-  48 hours. What the cap leaves out is named in the run's receipt, not read
-  later. All it keeps, lessons, watch list, cursor, receipts and at most one
-  suggested change, is in `mem/lessons` (2,000 bytes), which names no person
-  or channel; it writes nothing to the day's notes, so Nightly review's steps
-  need nothing from it. While `mem/lessons` exists, each review makes sure
-  that community's `core`, which every turn there carries, has one line
-  linking it. The line says when to read the lessons (before retrying
-  something that failed, and before work like something you corrected), that
-  a lesson never overrides you, the instructions or `core` and never grants a
-  permission, and that lessons are shown only in your private DM. It adds the
-  line only when no line of `core` links `mem/lessons`, after a new record is
-  saved and, for an existing one, before a quiet review stops, and keeps the
-  rest of `core` as it is. A line that links `mem/lessons` but isn't exactly
-  one a released version wrote (`LESSONS_LINK_EARLIER`) is yours and stays,
-  even if it starts like the link. If an edit of yours saves first, the
-  lessons stay and a later review adds the line.
+- **Self-review** (`bestie-self-review`, once a day, about 04:00) is run by
+  the app, not by a wake of Bestie. Turning it on saves only its Interest,
+  whose text says the app runs it; there is no timer, so a build without this
+  host, such as an older Stable, sees an Interest that nothing wakes. The
+  schedule, the claim on each occurrence and the receipts are plugin storage
+  (`buzz.bestie/self-review/<agent>`). Attention's row for the Interest shows
+  the next run, or why it can't run, in place of "No watches yet". Pause or
+  delete the Interest in any build and no review runs. It runs only for this
+  community's Bestie, on this device, while Buzz is open, with Remembers you on,
+  the Attention plugin on, and Claude with a saved API key or Pi with a
+  provider; Codex and Goose can't run it yet, and the switch says so before it
+  saves anything. Each occurrence is claimed once across programs sharing this
+  machine's agent store, so it makes at most one paid call, with no tools,
+  to Bestie's own model. A review missed while Buzz was closed runs once on the
+  next open.
 
-  It never changes a standing rule itself: a lesson broken twice more, by
-  incidents as above, becomes a suggestion, saying whether it edits `core`,
-  which is this community's, or the instructions, which every community
-  shares. Bestie raises it only in a reply it already owes in a DM where the
-  message it answers is from your pubkey, `member_list` shows only it and you,
-  and paging the DM back reaches a message older than the suggestion without
-  finding it raised there. It asks as its own question, quotes the exact edit,
-  and says when the edit reaches every community. It makes the edit only on a
-  clear yes to that edit from your pubkey in that same DM, after its ask
-  there, with `member_list` again showing only it and you. A yes anywhere
-  else, an unclear answer or a check it couldn't finish leaves the rule
-  alone. These limits are its instructions':
-  the app doesn't enforce what a wake's tools may write. Off removes the
-  Interest and the timer only, so what it learned stays. Its id is
-  `review.daily`; builds of #3674 before it was released used
-  `improve.daily`, whose leftovers the app doesn't clean up.
+  The review reads Bestie's own messages and those mentioning it in a window
+  of at most 48 hours (60 KB), and knows you only by your pubkey. A lesson
+  needs two distinct incidents, each a correction from that pubkey or a failure
+  in Bestie's own work; anyone else's report never counts. The app checks the
+  model's answer: at most three lessons changed a night, six kept, 160
+  characters each, and `mem/lessons` at most 2,000 bytes, which the agents
+  service refuses beyond. `mem/lessons` holds only the lessons. A lesson you
+  delete from it stays out of later reviews. Off, Pause, the Attention plugin
+  going off, Remembers you going off, another Bestie or another account
+  stops a review under way and commits nothing.
+
+  While `mem/lessons` is Self-review's, every turn of Bestie in that community
+  carries a fixed line linking it (`LESSONS_LINK`), added by the app at turn
+  time; nothing is written into `core`. **Remove lessons note** on the Bestie
+  tab deletes `mem/lessons`, its suggestion and the line, also when a review is
+  under way.
+
+  A lesson broken again may become a suggested edit to Bestie's
+  instructions, which every community shares; it never edits `core`. The
+  suggestion stays in plugin storage and is shown only after the owner, signed
+  in on this device, sends Bestie a message in their DM with it that the relay
+  confirms has only the two of them, and only in that DM. It shows the exact
+  edit, with **Apply this edit** and **Dismiss**. Apply saves that edit only
+  onto the synced instructions it was made for; if they changed since, it
+  applies nothing. A result the app couldn't confirm is shown as sent, is
+  never sent again, and is settled from the synced instructions. An app
+  without this card shows no suggestion. Off removes the Interest only, so the
+  lessons stay. Its id is `review.daily`.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns

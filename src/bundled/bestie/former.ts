@@ -277,11 +277,15 @@ export function subscribePrivateMembers(
  * record never chose, so nobody counts as former, nor while the choice is
  * loading, unreadable or being saved, or kept only on this device, where an
  * automatic pick looks the same. An agent also in another
- * community, where it may be Bestie, loses only its timer here, as its
+ * community, where it may be Bestie, loses only its Attention here, as its
  * instructions are shared. Memory and channels stay as they are. */
 export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
   const bestie = savedBestie(relay);
-  const checkIns = [...FEATURES.filter(({ timer }) => timer), ...LEGACY];
+  // Self-review has an Interest and no timer, and is stopped too.
+  const checkIns = [
+    ...FEATURES.filter(({ timer, marker }) => timer || marker),
+    ...LEGACY,
+  ];
   /** Agents being saved, and what each was like when last tried, so a state
    * is tried once per connection, and a save that left it as it was doesn't
    * loop. */
