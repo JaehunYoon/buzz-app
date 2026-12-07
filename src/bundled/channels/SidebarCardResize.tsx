@@ -6,11 +6,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type FocusEvent,
   type ReactNode,
 } from "react";
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { EducationHint } from "../../shared/design-system/ui/EducationHint";
-import { Button } from "../../shared/design-system/ui/Button";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { CaretRightIcon } from "../../shared/design-system/icons";
 import { needsYou } from "./conversation-rows";
@@ -227,12 +227,32 @@ export function SidebarCardResize({
   const committed = useRef(0);
   // Conversations past the edge that wait on you, and the lowest one's row.
   const [waiting, setWaiting] = useState<Waiting>(none);
-  // The pill had focus when it went away (its last unread was read elsewhere):
-  // focus moves to the grip beside it, or the card's last row, or its heading.
-  const pillFocused = useRef(false);
+  // The card's last row: unreads past the edge take it from See all until
+  // they show.
+  const action =
+    waiting.count > 0
+      ? "unread"
+      : onSeeMore && shown < count
+        ? "see-all"
+        : undefined;
+  // The last row had focus when its action changed or went away (its last
+  // unread was read elsewhere, or a new one arrived): focus moves to the grip
+  // beside it, or the card's last row, or its heading, never onto the other
+  // action, so Enter can't do something the person didn't choose.
+  const rowFocused = useRef(false);
+  const focusRow = {
+    onFocus: () => {
+      rowFocused.current = true;
+    },
+    onBlur: (event: FocusEvent) => {
+      // Removal blurs without a next target; a move elsewhere has one.
+      if (event.relatedTarget) rowFocused.current = false;
+    },
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the row's action changes.
   useLayoutEffect(() => {
-    if (waiting.count > 0 || !pillFocused.current) return;
-    pillFocused.current = false;
+    if (!rowFocused.current) return;
+    rowFocused.current = false;
     const lost = document.activeElement;
     if (lost && lost !== document.body && !lost.closest("[inert]")) return;
     const rows = list.current;
@@ -246,7 +266,7 @@ export function SidebarCardResize({
         ?.closest("[data-sidebar-section]")
         ?.querySelector<HTMLElement>("details > summary")
     )?.focus({ preventScroll: true });
-  }, [waiting.count]);
+  }, [action]);
   const apply = useCallback(
     (rows: HTMLElement, size: number | undefined, glide = false) => {
       // A glide that leaves the open conversation past the edge pins it once
@@ -373,6 +393,7 @@ export function SidebarCardResize({
         "data-channel-needs-you",
         "aria-current",
         "data-card-held",
+        "data-card-leaving",
       ],
     });
     sized?.observe(rows);
@@ -396,51 +417,47 @@ export function SidebarCardResize({
           {away ? null : children}
         </div>
         {/* Outside the clipped rows, so it follows the edge as the card
-            resizes and always ends the card while some don't show. */}
-        {onSeeMore && shown < count && (
+            resizes and always ends the card while some don't show. Unreads
+            past the edge take this row instead of See all until they show. */}
+        {action && (
           <div className={styles.cardSeeMore} data-card-see-more="">
-            <NavigationItem
-              label="See all"
-              aria-label={`See all in ${label}, ${count} conversations`}
-              trailing={<CaretRightIcon size="1rem" aria-hidden="true" />}
-              onClick={(event) => {
-                setHeldHeight(list.current?.offsetHeight ?? 0);
-                onSeeMore(event.currentTarget);
-              }}
-            />
-          </div>
-        )}
-        {waiting.count > 0 && (
-          <div className={styles.cardWaiting} data-card-waiting="">
-            <Button
-              onFocus={() => {
-                pillFocused.current = true;
-              }}
-              onBlur={(event) => {
-                // Removal blurs without a next target; a move elsewhere has one.
-                if (event.relatedTarget) pillFocused.current = false;
-              }}
-              variant="prominent"
-              size="xs"
-              shape="capsule"
-              type="button"
-              aria-label={`Show ${waiting.count} unread ${waiting.count === 1 ? "conversation" : "conversations"} below in ${label}`}
-              onClick={(event) => {
-                const rows = list.current;
-                if (!rows) return;
-                // Open just far enough to show the lowest one.
-                const next = waiting.lowest + 1;
-                onResize(
-                  next >= rows.querySelectorAll("[data-card-row]").length
-                    ? ALL
-                    : next,
-                );
-                // From the keyboard, keep focus on the card as the badge goes.
-                if (event.detail === 0) handle.current?.focus();
-              }}
-            >
-              {waiting.count} unread
-            </Button>
+            {action === "unread" ? (
+              <NavigationItem
+                key="unread"
+                data-card-waiting=""
+                label={`${waiting.count} more unread`}
+                trailing={
+                  <span className={styles.needsYouDot} aria-hidden="true" />
+                }
+                aria-label={`${waiting.count} more unread in ${label}`}
+                {...focusRow}
+                onClick={(event) => {
+                  const rows = list.current;
+                  if (!rows) return;
+                  // Open just far enough to show the lowest one.
+                  const next = waiting.lowest + 1;
+                  onResize(
+                    next >= rows.querySelectorAll("[data-card-row]").length
+                      ? ALL
+                      : next,
+                  );
+                  // From the keyboard, keep focus on the card as the row goes.
+                  if (event.detail === 0) handle.current?.focus();
+                }}
+              />
+            ) : (
+              <NavigationItem
+                key="see-all"
+                label="See all"
+                aria-label={`See all in ${label}, ${count} conversations`}
+                trailing={<CaretRightIcon size="1rem" aria-hidden="true" />}
+                {...focusRow}
+                onClick={(event) => {
+                  setHeldHeight(list.current?.offsetHeight ?? 0);
+                  onSeeMore?.(event.currentTarget);
+                }}
+              />
+            )}
           </div>
         )}
       </div>
@@ -887,7 +904,12 @@ function waitingPastEdge(list: HTMLElement): Waiting {
   list
     .querySelectorAll<HTMLElement>("[data-card-row]")
     .forEach((row, index) => {
-      if (!row.hasAttribute("data-card-clipped")) return;
+      // A conversation on its way out no longer waits on you.
+      if (
+        !row.hasAttribute("data-card-clipped") ||
+        row.hasAttribute("data-card-leaving")
+      )
+        return;
       const button = row.querySelector<HTMLElement>(
         "button[data-channel-id], button[data-solo-channel-id]",
       );

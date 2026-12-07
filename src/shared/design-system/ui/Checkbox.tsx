@@ -2,6 +2,7 @@ import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { CheckboxGroup as BaseCheckboxGroup } from "@base-ui/react/checkbox-group";
 import { CheckIcon, MinusIcon } from "../icons/index";
 import { useId, type ComponentProps, type ReactNode } from "react";
+import { bool, node, oneOf, pluginProps, str, valueFn } from "../plugin-props";
 
 export function CheckboxGroup({
   children,
@@ -88,3 +89,15 @@ export function Checkbox({
     </label>
   );
 }
+
+export const plugin = pluginProps<ComponentProps<typeof Checkbox>>()({
+  label: node,
+  checked: bool,
+  defaultChecked: bool,
+  onCheckedChange: valueFn,
+  indeterminate: bool.or(false),
+  disabled: bool.or(false),
+  size: oneOf("sm", "md").or("md"),
+  name: str,
+  id: str,
+});

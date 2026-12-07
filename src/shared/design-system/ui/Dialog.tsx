@@ -11,6 +11,7 @@ import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
 import { useFinalFocusUnlessMoved } from "./finalFocus";
+import { bool, node, oneOf, pluginProps, valueFn } from "../plugin-props";
 
 type PopupProps = ComponentProps<typeof BaseDialog.Popup>;
 export type DialogProps = {
@@ -353,3 +354,16 @@ function DialogStep({
     </motion.div>
   );
 }
+
+/** The adapter wraps `title` so it can find the popup and focus its first control. */
+export const plugin = pluginProps<DialogProps>()({
+  open: bool.or(false),
+  onOpenChange: valueFn.or(() => {}),
+  title: node,
+  description: node,
+  children: node,
+  actions: node,
+  size: oneOf("compact", "default").or("default"),
+  dismissOnOutsideClick: bool.or(true),
+  preventClose: bool.or(false),
+});

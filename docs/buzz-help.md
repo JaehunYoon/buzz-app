@@ -13,7 +13,9 @@ this device and clears any update ready from the previous channel. Select
 **Check for updates** to find the selected channel's current release. Buzz
 offers **Install older version** when it can confirm that an older release will
 keep your Attention history. Otherwise, Buzz shows the version and offers
-**Check again**. Choose an install action to install and restart. Automatic
+**Check again**. Choose an install action to install and restart. If a newer
+release shipped since the download, Buzz downloads it first, then offers it;
+choose the action again to install that version. Automatic
 checks offer only newer releases. The channel picker is unavailable during
 download or installation. Builds with one fixed feed have no channel choice.
 

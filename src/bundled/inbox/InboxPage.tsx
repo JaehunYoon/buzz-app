@@ -32,7 +32,7 @@ import {
 import { withMentionedIds } from "../../features/messages/PreviewText";
 import { activityConversation, useActivityMutes } from "./useActivityMutes";
 import {
-  useChannelList,
+  useChannelRoster,
   useProfileGeneration,
   useRelayConnection,
 } from "../../features/relay/react";
@@ -305,7 +305,7 @@ function InboxList({
   isOpen(target: PageTabTarget): boolean;
 }) {
   const previewId = useId();
-  const list = useChannelList(session.channels);
+  const list = useChannelRoster(session.channels);
   const muted = useActivityMutes(session);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,

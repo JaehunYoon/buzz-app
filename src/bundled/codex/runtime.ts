@@ -276,6 +276,10 @@ type Active = {
   ready: Promise<void>;
   released: Promise<void>;
   nativeCompleted?: Promise<string>;
+  /** A native spoken turn keeps the room as its default tool destination. */
+  adoptedVoice?: true;
+  steeredVoice?: true;
+  restoringVoicePolicy?: Promise<void>;
   voiceRetirement?: Promise<void>;
   rejectedSpeech?: Promise<void>;
   steering: Promise<void>;
@@ -2404,7 +2408,7 @@ export class CodexRuntime {
                 .join("\n\n")
             : "";
         const voiceInstructions = (updates?: string | null) =>
-          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. This is the room's existing conversation. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
+          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor each spoken request, start with the room's source policy below. A typed steer's source policy applies only to work on that request in the current native turn. The next spoken request starts with the room's policy again.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. This is the room's existing conversation. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When a typed request steers a spoken turn, decide what to say in the room and what to send to that request’s chat. Address any chat reply to the typed request explicitly. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
         loaded = await this.loadThread(
           request,
           entry,
@@ -2450,6 +2454,7 @@ export class CodexRuntime {
           },
           restore: async () => {
             if (settings.scope !== "community") return;
+            entry.project.resolve(channelId, NO_PROJECT);
             try {
               await rpc.request("thread/inject_items", {
                 threadId,
@@ -2467,7 +2472,6 @@ export class CodexRuntime {
                 ],
               });
               signal.throwIfAborted();
-              entry.project.resolve(channelId, NO_PROJECT);
             } catch (error) {
               if (!signal.aborted) {
                 void close();
@@ -2492,13 +2496,25 @@ export class CodexRuntime {
             thinking();
           }
           const active = lane.active;
+          // Codex can send completion and the next start in one stdout read.
+          // Submit the reset before handling the next start, even if the
+          // previous steer has yet to settle on the JavaScript side.
+          if (
+            method === "turn/completed" &&
+            active?.steeredVoice &&
+            active.turnId === p.turn?.id &&
+            lane.voice
+          )
+            active.restoringVoicePolicy ??= lane.voice
+              .restore()
+              .catch(() => {});
           if (
             method === "turn/started" &&
             p.turn &&
             settings.scope === "community" &&
             active &&
             (active.finished || !active.threadId) &&
-            !Object.hasOwn(active.reply, "adopted")
+            !active.adoptedVoice
           ) {
             const drained = this.drainRejectedSpeech(rpc, threadId, p.turn.id);
             active.rejectedSpeech = drained;
@@ -2904,7 +2920,7 @@ export class CodexRuntime {
       (!communityTarget ||
         (!nextCommunityTurn &&
           (activeCommunityTurn?.finished || activeCommunityTurn?.stopped)) ||
-        communityLane.voice ||
+        communityLane.voice?.signal.aborted ||
         communityLane.voiceOpening ||
         communityTarget.unaddressed ||
         // Reserve incompatible deliveries immediately so later admissions
@@ -3013,6 +3029,8 @@ export class CodexRuntime {
               // Queue acknowledgement cannot identify which input produced
               // subsequent items. Resume action evidence at the next turn.
               active.actionAmbiguous = true;
+              if (active.adoptedVoice && communityLane)
+                active.steeredVoice = true;
               const steered = active.rpc.request("turn/steer", {
                 threadId: active.threadId,
                 expectedTurnId: active.turnId,
@@ -3029,7 +3047,7 @@ export class CodexRuntime {
                 ...shown,
                 ...(request.wake ? [] : [request.event.id]),
               ]);
-              if (communityLane)
+              if (communityLane && !(active.adoptedVoice && active.finished))
                 entry.project.resolve(
                   request.conversation.channelId,
                   request.solo ? request.canvas : NO_PROJECT,
@@ -3037,11 +3055,12 @@ export class CodexRuntime {
               // A wake steering in from elsewhere leaves unaddressed sends
               // answering the turn's destination; a message moves them.
               if (
-                communityLane ||
-                !request.wake ||
-                (request.conversation.channelId ===
-                  active.reply.conversation.channelId &&
-                  request.replyRoot === active.reply.replyRoot)
+                !active.adoptedVoice &&
+                (communityLane ||
+                  !request.wake ||
+                  (request.conversation.channelId ===
+                    active.reply.conversation.channelId &&
+                    request.replyRoot === active.reply.replyRoot))
               )
                 active.reply = request;
               active.requests.push(request);
@@ -4563,12 +4582,13 @@ export class CodexRuntime {
     let notReady!: (error: unknown) => void;
     let release!: () => void;
     const turnAbort = new AbortController();
+    const voiceSignal = adopted !== undefined ? lane.voice?.signal : undefined;
     // No deadline of our own: a turn runs until Codex ends it.
     const signal = AbortSignal.any([
       entry.abort.signal,
       turnAbort.signal,
       ...(request.unaddressed ? [request.unaddressed.signal] : []),
-      ...(adopted && lane.voice ? [lane.voice.signal] : []),
+      ...(voiceSignal ? [voiceSignal] : []),
     ]);
     const routing = this.routed(request.agent, signal);
     if (routing) await routing;
@@ -4585,8 +4605,12 @@ export class CodexRuntime {
     const server = this.open(request.agent);
     const active: Active = {
       rpc: server.rpc,
-      ...(adopted && lane.voice
-        ? { threadId: lane.voice.loaded.threadId, turnId: adopted }
+      ...(adopted !== undefined && lane.voice
+        ? {
+            threadId: lane.voice.loaded.threadId,
+            turnId: adopted,
+            adoptedVoice: true as const,
+          }
         : {}),
       ready: new Promise((resolve, reject) => {
         ready = resolve;
@@ -4978,12 +5002,12 @@ export class CodexRuntime {
       turnFailed = true;
       // Refused before any turn began, it took nothing in.
       if (error instanceof Refused && !active.turnId) restoreNotes(request);
-      for (const taken of active.requests) taken.failActivity(message(error));
       const ended = active.finished;
       const drainingWake = waitForNative && signal.aborted;
       if (!drainingWake) active.finished = true;
       notReady(error);
       await active.steering;
+      for (const taken of active.requests) taken.failActivity(message(error));
       // Other agents share the server, so even a stopped agent interrupts
       // its turn rather than ending the process.
       if (
@@ -5015,6 +5039,26 @@ export class CodexRuntime {
       }
       active.finished = true;
       const why = explain?.();
+      if (
+        voiceSignal?.aborted &&
+        !entry.abort.signal.aborted &&
+        !active.stopped
+      ) {
+        const unanswered = new Map<string, Request>();
+        for (const taken of active.requests)
+          if (taken.event && taken.finalDelivery !== true)
+            unanswered.set(taken.activityScope, taken);
+        await Promise.all(
+          [...unanswered.values()].map((taken) =>
+            this.publish(
+              taken,
+              "The Huddle ended before Codex could answer this request. Send another mention to continue.",
+            ),
+          ),
+        ).catch((failure) =>
+          console.error("Codex could not publish its failure", failure),
+        );
+      }
       if (!signal.aborted) {
         const reset =
           error instanceof TurnFailed &&
@@ -5057,9 +5101,11 @@ export class CodexRuntime {
       // A turn Codex took in has ended, however it ended.
       if (active.turnId && !entry.abort.signal.aborted)
         this.touch(request, entry, key);
-      if (
-        adopted === undefined &&
+      if (active.restoringVoicePolicy) await active.restoringVoicePolicy;
+      else if (
+        (adopted === undefined || active.steeredVoice) &&
         settings.scope === "community" &&
+        lane.active === active &&
         lane.voice &&
         !lane.voice.signal.aborted
       )

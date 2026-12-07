@@ -46,12 +46,30 @@ export type {
 } from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
+export type {
+  DeviceSettings,
+  SettingSchema,
+  SettingState,
+  SettingValue,
+} from "../shared/device-settings";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
+  PluginAccordionItem,
+  PluginAccordionProps,
+  PluginAlertDialogProps,
+  PluginAvatarProps,
+  PluginAvatarStackProps,
+  PluginBadgeProps,
   PluginButtonProps,
+  PluginCheckboxProps,
+  PluginCountBadgeProps,
   PluginDialogProps,
+  PluginEmptyStateProps,
   PluginFieldProps,
+  PluginIconButtonProps,
   PluginInputProps,
+  PluginKeyboardShortcutProps,
+  PluginLoadingRegionProps,
   PluginMenuAction,
   PluginMenuCheckbox,
   PluginMenuGroup,
@@ -61,8 +79,24 @@ export type {
   PluginMenuRadioGroup,
   PluginMenuSeparator,
   PluginMenuSubmenu,
+  PluginPanelHeaderProps,
+  PluginPopoverProps,
+  PluginPreferenceRowProps,
+  PluginPreviewCardProps,
+  PluginRadioGroupProps,
+  PluginSearchFieldProps,
+  PluginSelectOption,
+  PluginSelectProps,
+  PluginSettingsGroupExpandProps,
+  PluginSettingsGroupProps,
+  PluginSplitButtonProps,
+  PluginSwitchPreferenceRowProps,
   PluginSwitchProps,
+  PluginTab,
+  PluginTabsProps,
+  PluginTooltipProps,
   PluginUi,
+  PluginValueChipProps,
 } from "../features/plugin-ui/contract";
 export type {
   SidebarRow,

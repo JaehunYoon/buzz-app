@@ -31,6 +31,7 @@ import { targetKey } from "../../features/navigation/targets";
 import { activeRoute, routeLabel } from "../../features/agents/model-routes";
 import type { ClaudeConnection } from "./ClaudeSettings";
 import { readUsage } from "./usage";
+import { usageCache } from "../../features/agents/session-usage";
 import { usageOn } from "../../features/agents/standalone-sessions";
 
 export { TYPE_ID };
@@ -379,6 +380,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       );
     },
     ...(native && {
+      // Claude Code deletes transcripts after 30 days by default.
+      usageDays: 30,
       usage: async (agent, { since, signal }) => {
         if (await agents.inspectExecution(agent.key))
           throw new Error("Usage is unavailable for remote Claude agents.");
@@ -388,7 +391,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
             .sessionPlaces(agent.key, config(agent.config).workspace)
             .map(({ place, saved, standalone }) =>
               readUsage(
-                { native },
+                { native, usage: usageCache(agent) },
                 place,
                 agent.key,
                 saved,

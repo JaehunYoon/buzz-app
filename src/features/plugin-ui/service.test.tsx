@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -381,8 +381,52 @@ it("treats plain-JS values of the wrong type as absent", async () => {
           null,
           { label: 5 },
           { label: "Go", onSelect: "x", disabled: 1 },
+          { kind: "unknown", label: "Later" },
         ],
       }),
+      h(loose.Tabs, {
+        label: "Views",
+        value: 3,
+        variant: "glass",
+        items: [
+          null,
+          { value: 1, label: "One" },
+          { value: "two", label: "Two" },
+        ],
+      }),
+      h(loose.Select, {
+        label: "Sound",
+        value: "a",
+        options: [{ value: "a", label: "A" }, { value: 2 }],
+        name: 5,
+      }),
+      h(loose.Avatar, { alt: "Ada", src: 7, size: "huge", status: "busy" }),
+      h(loose.CountBadge, { count: "3", label: 3 }),
+      h(loose.Tooltip, { content: "Hint", side: "left" }, "Plain text"),
+      h(loose.PreviewCard, { trigger: "Ada", side: 1 }, "Card"),
+      h(loose.EmptyState, { title: "Nothing yet", level: 2 }),
+      h(loose.LoadingRegion, { pending: "yes", label: "Loading" }, "Body"),
+      h(loose.SettingsGroupExpand, { open: "yes" }, "Hidden"),
+      h(loose.Accordion, {
+        value: "second",
+        variant: "popout",
+        items: [
+          null,
+          { value: 1, title: "First" },
+          { value: "second", title: "Second" },
+        ],
+      }),
+      h(loose.AvatarStack, {
+        max: "1",
+        items: [
+          null,
+          { id: 5, name: "Nobody" },
+          ...["Ada", "Bo", "Cy", "Di"].map((name) => ({ id: name, name })),
+        ],
+      }),
+      h(loose.IconButton, { icon: "x", "aria-label": "Pin", disabled: 1 }),
+      h(loose.SearchField, { value: 5, label: 3, onValueChange: "x" }),
+      h(loose.AlertDialog, { open: "yes", title: "Gone?" }),
     ),
   );
   const go = screen.getByRole("button", { name: "Go" });
@@ -396,8 +440,386 @@ it("treats plain-JS values of the wrong type as absent", async () => {
   expect(alerts).not.toBeChecked();
   expect(screen.getByRole("switch", { name: "Sync" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Two",
+  ]);
+  expect(screen.getByRole("combobox", { name: "Sound" })).toHaveTextContent(
+    "A",
+  );
+  expect(screen.getByRole("img", { name: "Ada" })).toBeInTheDocument();
+  expect(screen.getByText("Plain text")).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { level: 3, name: "Nothing yet" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Body").closest("[aria-busy]")).toHaveAttribute(
+    "aria-busy",
+    "false",
+  );
+  expect(screen.queryByRole("button", { name: "First" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Second" })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  expect(screen.getByText("+1")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pin" })).toBeEnabled();
+  expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   const item = await screen.findByRole("menuitem");
   expect(item).toHaveAccessibleName("Go");
   expect(item).not.toHaveAttribute("aria-disabled");
   await user.click(item);
+});
+
+it("drops a function passed where a plugin control takes a node", () => {
+  const PreferenceRow = pluginUi.PreferenceRow ?? fail("no PreferenceRow");
+  // Plain-JS plugins can pass what the contract types rule out.
+  const renderTrailing = vi.fn(() => h("input", { "aria-label": "Inner" }));
+  const trailing = renderTrailing as never;
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  let errors = 0;
+  try {
+    render(
+      h(
+        "div",
+        null,
+        h(PreferenceRow, { title: "Static", trailing }),
+        h(PreferenceRow, { title: "Clickable", onClick: vi.fn(), trailing }),
+      ),
+    );
+  } finally {
+    errors = consoleError.mock.calls.length;
+    consoleError.mockRestore();
+  }
+  // The clickable row would hand the function to React as a child.
+  expect(errors).toBe(0);
+  expect(renderTrailing).not.toHaveBeenCalled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Static")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Clickable" })).toBeInTheDocument();
+});
+
+it("lets a plugin build a settings page from host controls", async () => {
+  const ui = pluginUi;
+  const Tabs = ui.Tabs ?? fail("Tabs was not provided");
+  const Select = ui.Select ?? fail("Select was not provided");
+  const RadioGroup = ui.RadioGroup ?? fail("RadioGroup was not provided");
+  const Checkbox = ui.Checkbox ?? fail("Checkbox was not provided");
+  const SettingsGroup = ui.SettingsGroup ?? fail("no SettingsGroup");
+  const PreferenceRow = ui.PreferenceRow ?? fail("no PreferenceRow");
+  const reset = vi.fn();
+  const user = userEvent.setup();
+  function Settings() {
+    const [tab, setTab] = useState("general");
+    const [sound, setSound] = useState("chime");
+    const [density, setDensity] = useState("comfortable");
+    const [digest, setDigest] = useState(false);
+    const [alerts, setAlerts] = useState(true);
+    return h(Tabs, {
+      label: "Settings",
+      value: tab,
+      onValueChange: setTab,
+      items: [
+        {
+          value: "general",
+          label: "General",
+          panel: h(
+            SettingsGroup,
+            null,
+            h(PreferenceRow, {
+              title: "Alerts",
+              controlId: "alerts",
+              trailing: h(ui.Switch, {
+                id: "alerts",
+                "aria-label": "Alerts",
+                checked: alerts,
+                onCheckedChange: setAlerts,
+              }),
+            }),
+            h(PreferenceRow, { title: "Reset", onClick: reset }),
+          ),
+        },
+        {
+          value: "sounds",
+          label: "Sounds",
+          panel: h(
+            "div",
+            null,
+            h(Select, {
+              label: "Sound",
+              value: sound,
+              onValueChange: setSound,
+              options: [
+                { value: "chime", label: "Chime" },
+                { value: "pop", label: "Pop" },
+              ],
+            }),
+            h(RadioGroup, {
+              "aria-label": "Density",
+              value: density,
+              onValueChange: setDensity,
+              options: [
+                { value: "comfortable", label: "Comfortable" },
+                { value: "compact", label: "Compact" },
+              ],
+            }),
+            h(Checkbox, {
+              label: "Daily digest",
+              checked: digest,
+              onCheckedChange: setDigest,
+            }),
+          ),
+        },
+      ],
+    });
+  }
+  render(h(Settings));
+
+  await user.click(screen.getByRole("switch", { name: "Alerts" }));
+  expect(screen.getByRole("switch", { name: "Alerts" })).not.toBeChecked();
+  await user.click(screen.getByRole("button", { name: "Reset" }));
+  expect(reset).toHaveBeenCalledExactlyOnceWith();
+
+  await user.click(screen.getByRole("tab", { name: "Sounds" }));
+  expect(screen.getByRole("tab", { name: "Sounds" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const sound = screen.getByRole("combobox", { name: "Sound" });
+  expect(sound).toHaveTextContent("Chime");
+  await user.click(sound);
+  await user.click(await screen.findByRole("option", { name: "Pop" }));
+  await vi.waitFor(() => expect(sound).toHaveTextContent("Pop"));
+
+  const compact = screen.getByRole("radio", { name: "Compact" });
+  await user.click(compact);
+  expect(compact).toBeChecked();
+  expect(screen.getByRole("radiogroup", { name: "Density" })).toBeVisible();
+  const digest = screen.getByRole("checkbox", { name: "Daily digest" });
+  await user.click(digest);
+  expect(digest).toBeChecked();
+});
+
+it("lets a host menu hold toggles, a choice and a submenu", async () => {
+  const Menu = pluginUi.Menu ?? fail("Menu was not provided");
+  const moved = vi.fn();
+  const user = userEvent.setup();
+  let addFirst = () => {};
+  function View() {
+    const [unread, setUnread] = useState(false);
+    const [sort, setSort] = useState("newest");
+    const [first, setFirst] = useState(false);
+    addFirst = () => setFirst(true);
+    return h(Menu, {
+      label: "View",
+      items: [
+        ...(first ? [{ label: "Refresh", onSelect: () => {} }] : []),
+        {
+          kind: "checkbox",
+          label: "Unread only",
+          checked: unread,
+          onCheckedChange: setUnread,
+        },
+        { kind: "separator" },
+        {
+          kind: "radio",
+          label: "Sort",
+          value: sort,
+          onValueChange: setSort,
+          options: [
+            { value: "newest", label: "Newest" },
+            { value: "oldest", label: "Oldest" },
+          ],
+        },
+        {
+          kind: "submenu",
+          label: "Move to",
+          items: [{ label: "Archive", onSelect: () => moved("archive") }],
+        },
+      ],
+    });
+  }
+  render(h(View));
+  const trigger = screen.getByRole("button", { name: "View" });
+  await user.click(trigger);
+  const unread = await screen.findByRole("menuitemcheckbox", {
+    name: "Unread only",
+  });
+  await user.click(unread);
+  // A toggle keeps the menu open.
+  expect(unread).toHaveAttribute("aria-checked", "true");
+  await user.click(screen.getByRole("menuitemradio", { name: "Oldest" }));
+  expect(screen.getByRole("menuitemradio", { name: "Oldest" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  expect(screen.getByRole("separator")).toBeInTheDocument();
+  screen.getByRole("menuitem", { name: "Move to" }).focus();
+  await user.keyboard("{ArrowRight}");
+  const archive = await screen.findByRole("menuitem", { name: "Archive" });
+  await vi.waitFor(() => expect(archive).toHaveFocus());
+  // An entry arriving above keeps the open submenu and its highlight.
+  act(() => addFirst());
+  expect(screen.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
+  expect(archive).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(moved).toHaveBeenCalledExactlyOnceWith("archive");
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+});
+
+it("lets a plugin build a page with search, options and a confirmation", async () => {
+  const ui = pluginUi;
+  const need = <T,>(control: T | undefined, name: string): T =>
+    control ?? fail(`${name} was not provided`);
+  const PanelHeader = need(ui.PanelHeader, "PanelHeader");
+  const Popover = need(ui.Popover, "Popover");
+  const SwitchPreferenceRow = need(ui.SwitchPreferenceRow, "SwitchRow");
+  const SearchField = need(ui.SearchField, "SearchField");
+  const Accordion = need(ui.Accordion, "Accordion");
+  const SplitButton = need(ui.SplitButton, "SplitButton");
+  const IconButton = need(ui.IconButton, "IconButton");
+  const AlertDialog = need(ui.AlertDialog, "AlertDialog");
+  const saved = vi.fn();
+  const deleted = vi.fn();
+  const user = userEvent.setup();
+  function Page() {
+    const [query, setQuery] = useState("");
+    const [done, setDone] = useState(false);
+    const [confirming, setConfirming] = useState(false);
+    const shown = ["Call Ada", "Pay rent"].filter((title) =>
+      title.toLowerCase().includes(query.toLowerCase()),
+    );
+    return h(
+      "div",
+      null,
+      h(PanelHeader, {
+        title: "Reminders",
+        actions: h(
+          Popover,
+          {
+            label: "Filter",
+            "aria-label": "Filters",
+            icon: h("svg"),
+            // Empty values add no title or description to the popup.
+            title: "",
+            description: false,
+          },
+          h(SwitchPreferenceRow, {
+            label: "Show done",
+            description: "Include finished reminders",
+            checked: done,
+            onCheckedChange: setDone,
+          }),
+        ),
+      }),
+      h(SearchField, {
+        label: "Search reminders",
+        value: query,
+        onValueChange: setQuery,
+      }),
+      h("ul", null, ...shown.map((title) => h("li", { key: title }, title))),
+      h(Accordion, {
+        variant: "settings",
+        items: [
+          { value: "advanced", title: "Advanced", content: "Repeat rules" },
+        ],
+      }),
+      h(
+        SplitButton,
+        {
+          menuLabel: "Save options",
+          onClick: () => saved("save"),
+          items: [{ label: "Save and close", onSelect: () => saved("close") }],
+        },
+        "Save",
+      ),
+      h(IconButton, {
+        icon: h("svg"),
+        "aria-label": "Delete",
+        onClick: () => setConfirming(true),
+      }),
+      h(AlertDialog, {
+        open: confirming,
+        onOpenChange: setConfirming,
+        title: "Delete reminder?",
+        description: "It is gone for everyone.",
+        actions: [
+          h(
+            ui.Button,
+            { key: "cancel", onClick: () => setConfirming(false) },
+            "Cancel",
+          ),
+          h(
+            ui.Button,
+            {
+              key: "delete",
+              variant: "destructive",
+              onClick: () => {
+                deleted();
+                setConfirming(false);
+              },
+            },
+            "Delete",
+          ),
+        ],
+      }),
+    );
+  }
+  render(h(Page));
+
+  expect(
+    screen.getByRole("heading", { level: 2, name: "Reminders" }),
+  ).toBeInTheDocument();
+
+  await user.type(
+    screen.getByRole("searchbox", { name: "Search reminders" }),
+    "ada",
+  );
+  expect(
+    screen.getAllByRole("listitem").map((item) => item.textContent),
+  ).toEqual(["Call Ada"]);
+  await user.click(
+    screen.getByRole("button", { name: "Clear search reminders" }),
+  );
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+
+  await user.click(screen.getByRole("button", { name: "Filters" }));
+  // The popup takes the trigger's name.
+  const filters = await screen.findByRole("dialog", { name: "Filters" });
+  expect(filters).not.toHaveAttribute("aria-describedby");
+  const done = await screen.findByRole("switch", { name: "Show done" });
+  expect(done).toHaveAccessibleDescription("Include finished reminders");
+  await user.click(done);
+  expect(done).toBeChecked();
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() =>
+    expect(screen.queryByRole("switch", { name: "Show done" })).toBeNull(),
+  );
+
+  const advanced = screen.getByRole("button", { name: "Advanced" });
+  expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await user.click(advanced);
+  expect(advanced).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("Repeat rules")).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Save and close" }),
+  );
+  expect(saved.mock.calls).toEqual([["save"], ["close"]]);
+
+  // Escape dismisses the confirmation without its action.
+  const remove = screen.getByRole("button", { name: "Delete" });
+  await user.click(remove);
+  await screen.findByRole("alertdialog", { name: "Delete reminder?" });
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await user.click(remove);
+  const confirm = await screen.findByRole("alertdialog", {
+    name: "Delete reminder?",
+  });
+  expect(confirm).toHaveAccessibleDescription("It is gone for everyone.");
+  await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+  expect(deleted).toHaveBeenCalledExactlyOnceWith();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
 });

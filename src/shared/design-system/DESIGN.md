@@ -113,6 +113,20 @@ fits, add one with both light and dark values. Tailwind's stock palette is
 removed, and older names such as `text-tertiary` are aliases kept for existing
 callers. Opacity is not how you reach a subtler colour: add the step instead.
 
+External plugins render in Buzz's own document, so every token is in scope,
+but only the `core` roles in `tokens/registry.ts` are a stable contract for
+them. Plugins get components through the `ui` service, never by copying
+these classes or `data-*` attributes. Parts that only fill another control
+stay internal: `NavigationItem` reaches plugins through `Tabs
+variant="navigation"`, and `ChoiceRow` lays out rows the host's `Menu` and
+`Select` already draw.
+
+A component file in `ui/` that plugins get exports `plugin`, the list of
+props plugins may pass, made with `pluginProps` from `plugin-props.ts`. To
+offer a component, give it a list, add its props to
+`features/plugin-ui/contract.ts` and its control to the `ui` service.
+The compiler checks that the list and the contract agree.
+
 ## Type
 
 Use complete type roles such as `text-body`, `text-caption` and

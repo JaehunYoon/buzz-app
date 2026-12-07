@@ -12572,6 +12572,141 @@ it("releases cancelled Codex community wakes before earlier work finishes", asyn
   }
 });
 
+it.each([
+  "routing",
+  "hangup",
+  "answered before hangup",
+  "next speech",
+  "late steer acknowledgment",
+] as const)(
+  "keeps cross-chat Huddle steering scoped to the spoken turn (%s)",
+  async (scenario) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("@Codex use this separate request");
+    const { config } = scoped(d);
+    f.snapshot.session.channels.list = () => ({
+      status: "ready",
+      channels: [{ id: "channel", name: "DM", channelType: "dm" }],
+    });
+    if (d.trigger.type !== "mention") throw new Error("Expected a mention");
+    d.trigger.event.tags = [["h", "channel"]];
+    const ended = vi.fn();
+    const connection = await join(f, d, { ended });
+    try {
+      const native = { threadId: "thread-1", turnId: "spoken" };
+      f.emit({
+        method: "turn/started",
+        params: { threadId: native.threadId, turn: { id: native.turnId } },
+      });
+      const next = { ...native, turnId: "next-speech" };
+      const nextSpeech: Wire[] = [
+        {
+          method: "turn/completed",
+          params: {
+            threadId: native.threadId,
+            turn: { id: native.turnId, status: "completed" },
+          },
+        },
+        {
+          method: "turn/started",
+          params: { threadId: next.threadId, turn: { id: next.turnId } },
+        },
+      ];
+      if (scenario === "late steer acknowledgment") {
+        const write = f.process.write;
+        vi.spyOn(f.process, "write").mockImplementation(async (data) => {
+          const wire: Wire = JSON.parse(data);
+          if (wire.method !== "turn/steer" || wire.id == null)
+            return write(data);
+          f.sent.push(wire);
+          f.emitBatch([
+            { id: wire.id, result: { turnId: native.turnId } },
+            ...nextSpeech,
+          ]);
+        });
+      }
+      const acknowledged = vi.fn();
+      await f.runtime.run({
+        ...d,
+        config,
+        model: "test-model",
+        effort: "low",
+        acknowledged,
+      });
+      expect(acknowledged).toHaveBeenCalledWith({ steering: true });
+      expect(f.starts()).toHaveLength(0);
+      expect(
+        f.sent.find((wire) => wire.method === "turn/steer")?.params,
+      ).toMatchObject({ expectedTurnId: native.turnId });
+      if (scenario === "routing") {
+        await f.tool(
+          "send",
+          { text: "An untargeted reply", audience: "everyone" },
+          -1,
+          native,
+        );
+        expect(f.publish.mock.calls.at(-1)?.[0]).toMatchObject({
+          tags: expect.arrayContaining([["h", "room"]]),
+        });
+      }
+      if (scenario === "routing" || scenario === "answered before hangup") {
+        await f.tool(
+          "send",
+          {
+            text: "DM answer",
+            audience: "everyone",
+            request: d.trigger.event.id,
+            final: true,
+          },
+          -2,
+          native,
+        );
+        expect(f.publish.mock.calls.at(-1)?.[0]).toMatchObject({
+          tags: expect.arrayContaining([["h", "channel"]]),
+        });
+      }
+      if (scenario === "hangup" || scenario === "answered before hangup") {
+        const receipt = f.workingUntil.mock.calls.at(-1)?.[0];
+        await connection.close();
+        await expect(receipt).resolves.toMatchObject({
+          ok: scenario === "answered before hangup",
+        });
+        expect(f.starts()).toHaveLength(0);
+        expect(f.publish).toHaveBeenCalledTimes(1);
+        expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+          content:
+            scenario === "hangup"
+              ? expect.stringContaining("Huddle ended")
+              : "DM answer",
+          tags: expect.arrayContaining([["h", "channel"]]),
+        });
+      } else if (
+        scenario === "next speech" ||
+        scenario === "late steer acknowledgment"
+      ) {
+        if (scenario === "next speech") f.emitBatch(nextSpeech);
+        await f.tool(
+          "send",
+          { text: "Next room reply", audience: "everyone" },
+          -3,
+          next,
+        );
+        expect(f.publish.mock.calls.at(-1)?.[0]).toMatchObject({
+          tags: expect.arrayContaining([["h", "room"]]),
+        });
+        expect(ended).not.toHaveBeenCalled();
+        expect(
+          f.sent.find((wire) => wire.method === "thread/inject_items")?.params,
+        ).toMatchObject({ threadId: native.threadId });
+      }
+    } finally {
+      f.runtime.dispose();
+      await connection.close();
+    }
+  },
+);
+
 it("replaces community source policies on voice startup and adopted speech", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();
