@@ -2723,6 +2723,8 @@ export class CodexRuntime {
               undefined,
               earlierTerminals,
             );
+            // Routing or opening can fail before execute settles the request.
+            if (endWork) void delegated.catch(() => endWork());
             lane.tail = Promise.all([previous, delegated]).then(() => {});
           }
           if (
