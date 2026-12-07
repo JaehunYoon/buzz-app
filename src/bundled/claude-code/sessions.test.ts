@@ -1133,6 +1133,25 @@ it("reports non-delivery when Claude exits before a claimed one-off prompt can b
   expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
 });
 
+it("refuses a claimed one-off prompt stopped during attribution", async () => {
+  const { pool, claudes } = sessions();
+  let current = true;
+  const prompt = vi.fn(() => "claimed reminder");
+  const result = await pool.runOnce(
+    "timer/a",
+    prompt,
+    undefined,
+    async () => {
+      expect(prompt).toHaveBeenCalledOnce();
+      current = false;
+      return undefined;
+    },
+    () => current,
+  );
+  expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
+  expect(result).toEqual({ ok: true, undelivered: true });
+});
+
 it("asks a one-off turn for its prompt only once its process is ready", async () => {
   let release!: () => void;
   const launched = new Promise<void>((resolve) => {

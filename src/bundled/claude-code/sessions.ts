@@ -667,6 +667,7 @@ export class AgentSessions {
     prompt: () => string | undefined | Promise<string | undefined>,
     signal?: AbortSignal,
     attribute?: Attribute,
+    current?: () => boolean,
   ): Promise<Settled> {
     if (this.disposed) return { ok: false, error: "Claude was stopped" };
     if (signal?.aborted) return { ok: false, error: message(signal.reason) };
@@ -706,6 +707,8 @@ export class AgentSessions {
             signal,
           )
         : "";
+      signal?.throwIfAborted();
+      if (current?.() === false) return { ok: true, undelivered: true };
       return await abortable(
         live.process.send(note ? `${note}\n\n${text}` : text),
         signal,
