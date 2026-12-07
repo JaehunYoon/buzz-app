@@ -135,13 +135,18 @@ it("offers moderation on rows already shown once the roster loads", async () => 
   );
   expect(h.offered(member)).toEqual([]);
   const refiltered = vi.fn();
-  const stop = h.conversation.actions.subscribe(refiltered);
-  load();
-  await waitFor(() =>
-    expect(h.offered(member)).toEqual(["Remove message", "Time out member"]),
-  );
-  expect(refiltered).toHaveBeenCalled();
-  stop();
+  const stops = h.conversation.actions
+    .snapshot()
+    .map((action) => action.subscribe?.(refiltered));
+  try {
+    load();
+    await waitFor(() =>
+      expect(h.offered(member)).toEqual(["Remove message", "Time out member"]),
+    );
+    expect(refiltered).toHaveBeenCalled();
+  } finally {
+    for (const stop of stops) stop?.();
+  }
 });
 
 const description = (control: HTMLElement) =>

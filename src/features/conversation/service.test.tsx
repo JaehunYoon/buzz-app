@@ -105,34 +105,6 @@ it("provides ui.Tabs only while a plugin supplies the tab workspace", async () =
   h.runtime.reconcile([]);
   await vi.waitFor(() => expect(h.service.ui.Tabs).toBeUndefined());
 });
-
-it("refreshes cached action eligibility when the first subscriber connects", async () => {
-  let allowed = false;
-  const h = harness({
-    inject: ["conversation"],
-    apply(ctx) {
-      ctx.conversation.registerMessageAction({
-        id: "remove",
-        title: "Remove",
-        component: Component,
-        matches: () => allowed,
-        subscribe: () => () => {},
-      });
-    },
-  });
-  h.runtime.reconcile([h.plugin]);
-  const actions = h.service.actions;
-  await vi.waitFor(() => expect(actions.snapshot()).toHaveLength(1));
-  const rendered = actions.snapshot();
-  allowed = true;
-  const release = actions.subscribe(() => {});
-  try {
-    expect(actions.snapshot()).not.toBe(rendered);
-  } finally {
-    release();
-  }
-});
-
 it("reports the slots the active ui.Workspace provider declares", async () => {
   const Workspace = () => null;
   const h = harness({
