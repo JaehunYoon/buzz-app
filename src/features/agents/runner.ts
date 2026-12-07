@@ -1214,8 +1214,6 @@ export class AgentRunners {
    * its community is connected. */
   resumeInterrupted(keys: readonly AgentKey[]) {
     for (const key of keys) {
-      // A delivered wake's unfinished turn is only shown; Resume clears it.
-      this.forgetWakes(key, this.host.wakes.unfinished(key));
       for (const { id } of this.host.wakes
         .interrupted(key)
         .filter(knownWakeFailure))
@@ -4049,9 +4047,20 @@ export class AgentRunners {
    * unfinished is shown as such, and one never handed over is sent. */
   private async recoverWakes(runner: Runner, discover: boolean) {
     const { wakes } = this.host;
+    const generation = runner.custodyGeneration;
+    let reloadScheduled = false;
     const entries = await (discover
       ? wakes.discover(runner.key)
-      : wakes.load(runner.key));
+      : wakes.load(runner.key, () => {
+          if (
+            reloadScheduled ||
+            runner.custodyGeneration !== generation ||
+            this.runners.get(runner.key) !== runner
+          )
+            return;
+          reloadScheduled = true;
+          this.retryWakeLater(runner);
+        }));
     // If the previous holder compacted a timer before the scan saw it,
     // its saved progress is now the only record of that occurrence.
     if (!discover) await this.host.refreshTimerRecord(runner.key);

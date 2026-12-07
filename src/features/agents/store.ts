@@ -41,10 +41,17 @@ export type AgentStore = Readonly<{
   scan(
     prefix: string,
     omit?: readonly string[],
-    options?: Readonly<{ omitPending: (key: string) => string }>,
+    options?: Readonly<{
+      omitPending: (key: string) => string;
+      onPendingSettled?: () => void;
+    }>,
   ): Promise<Record<string, string>>;
-  /** Saves `value` under `key`; null removes the key. */
-  set(key: string, value: string | null): Promise<void>;
+  /** Saves or removes a key. Independent writes wait only for that key. */
+  set(
+    key: string,
+    value: string | null,
+    options?: Readonly<{ waitForOtherKeys: false }>,
+  ): Promise<void>;
   /** Saves `value` only if no program saved a value under `key`. Resolves
    * with the value then kept: `value`, or what another program saved first. */
   add(key: string, value: string): Promise<string>;

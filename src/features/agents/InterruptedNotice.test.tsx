@@ -77,7 +77,9 @@ function fake(
 }
 
 it("asks before resuming the agents the app stopped, and goes once answered", async () => {
-  const agents = fake(["Echo", "Claude"]);
+  const agents = fake(["Echo", "Claude"], {
+    Echo: [{ id: "mention-1", channelId: "" }],
+  });
   await screen.findByRole("dialog", { name: "Resume interrupted agents?" });
   expect(
     screen.getByText(
@@ -96,7 +98,7 @@ it("asks before resuming the agents the app stopped, and goes once answered", as
 });
 
 it("forgets them when the owner does not resume", async () => {
-  const agents = fake(["Echo"]);
+  const agents = fake(["Echo"], { Echo: [{ id: "mention-1", channelId: "" }] });
   await screen.findByRole("dialog", { name: "Resume interrupted agent?" });
   expect(
     screen.getByText("Echo was working when Buzz closed or reloaded."),
@@ -119,6 +121,8 @@ it("shows nothing when no agent was stopped", () => {
 it("lets the owner retry one delivered wake that was left unfinished", async () => {
   const wake = { id: "wake-1", occurrence: "test", timer: "watch/reminder" };
   const agents = fake(["Echo"], {}, undefined, [wake]);
+  await screen.findByRole("dialog", { name: "Unfinished reminders" });
+  expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
   fireEvent.click(
     await screen.findByRole("button", { name: "1 delivered, turn unfinished" }),
   );

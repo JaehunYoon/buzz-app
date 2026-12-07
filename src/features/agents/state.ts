@@ -234,7 +234,7 @@ export async function loadAgentStorage(
 }
 
 /** Agent storage holds a copy in memory and saves updates in order.
- * Atomic inserts wait only for writes to the same key. A failed write puts
+ * Atomic inserts and independent updates wait only for their key. A failed write puts
  * back the saved value, so callers can retry it. */
 export function fileStore(
   items: Map<string, string>,
@@ -254,13 +254,16 @@ export function fileStore(
   /** Counts every change to `items`. */
   let revision = 0;
   let queue: Promise<unknown> = Promise.resolve();
-  const write = (key: string, value: string | null, absent = false) => {
+  const write = (
+    key: string,
+    value: string | null,
+    mode: "ordered" | "independent" | "insert" = "ordered",
+  ) => {
     const same = pending.get(key)?.catch(() => {});
-    const before = absent
-      ? (same ?? Promise.resolve())
-      : Promise.all([queue, same]);
+    const before =
+      mode === "ordered" ? Promise.all([queue, same]) : Promise.resolve(same);
     const next = before.then(async () =>
-      absent && value !== null ? add(key, value) : save(key, value),
+      mode === "insert" && value !== null ? add(key, value) : save(key, value),
     );
     pending.set(key, next);
     const done = next.then(
@@ -288,7 +291,7 @@ export function fileStore(
         throw error;
       },
     );
-    if (!absent) queue = done.catch(() => {});
+    if (mode === "ordered") queue = done.catch(() => {});
     return done;
   };
   return Object.freeze({
@@ -328,7 +331,7 @@ export function fileStore(
     scan: async (
       prefix: string,
       omit?: readonly string[],
-      options?: Readonly<{ omitPending: (key: string) => string }>,
+      options?: Parameters<AgentStore["scan"]>[2],
     ) => {
       const includes = savedKeys(prefix, omit);
       const writes = [...pending].filter(([key]) => includes(key));
@@ -339,24 +342,34 @@ export function fileStore(
           ? scan(prefix, omit)
           : Object.fromEntries([...durable].filter(([key]) => includes(key)));
       }
-      const skipped = [
-        ...(omit ?? []),
-        ...writes.map(([key]) => omitPending(key)),
-      ];
+      const omitted = new Set<Promise<unknown>>();
+      const skip = ([key, write]: [string, Promise<unknown>]) => {
+        const settled = options?.onPendingSettled;
+        if (settled && !omitted.has(write)) {
+          omitted.add(write);
+          void write.then(settled, settled);
+        }
+        return omitPending(key);
+      };
+      const skipped = [...(omit ?? []), ...writes.map(skip)];
       const rows = scan
         ? Object.entries(await scan(prefix, skipped))
         : [...durable];
       const stable = savedKeys(prefix, [
         ...skipped,
-        ...[...pending.keys()].filter(includes).map(omitPending),
+        ...[...pending].filter(([key]) => includes(key)).map(skip),
       ]);
       return Object.fromEntries(rows.filter(([key]) => stable(key)));
     },
-    set: async (key: string, value: string | null) => {
+    set: async (key, value, options) => {
       if (value === null) items.delete(key);
       else items.set(key, value);
       revision++;
-      await write(key, value);
+      await write(
+        key,
+        value,
+        options?.waitForOtherKeys === false ? "independent" : "ordered",
+      );
     },
     add: async (key: string, value: string) => {
       const held = items.get(key);
@@ -366,7 +379,7 @@ export function fileStore(
       }
       items.set(key, value);
       revision++;
-      return (await write(key, value, true)) ?? value;
+      return (await write(key, value, "insert")) ?? value;
     },
     revision: () => revision,
   });

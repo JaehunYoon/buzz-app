@@ -563,6 +563,9 @@ describe("saved wakes", () => {
       channel,
       root: wake.root,
     });
+    second.service.resumeInterrupted();
+    await settle();
+    expect(second.service.unfinishedWakes(bot)).toEqual([unfinished]);
     await expect(second.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
       status: "delivered",
     });
@@ -585,6 +588,71 @@ describe("saved wakes", () => {
       expect.arrayContaining([{ occurrence: "check:pr-1", state: "accepted" }]),
     );
     await second.ctx.fiber.dispose();
+  });
+
+  it("admits work after custody returns while a recovery notice write is pending", async () => {
+    vi.useFakeTimers();
+    const disk = sharedFiles().open();
+    const first = await start("keyed", disk, async (delivery) => {
+      await delivery.dispatching?.({ payload: "input" });
+      delivery.workingUntil(never());
+    });
+    void first.plugin.agents.wake(bot, wake, guard);
+    await vi.waitFor(() =>
+      expect(wakeStates(disk)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "dispatching" },
+      ]),
+    );
+    const saved = crashed(disk);
+    await first.ctx.fiber.dispose();
+    const writing = runnerGate();
+    const release = runnerGate();
+    const storage = fileStore(
+      new Map(),
+      saved.set,
+      async (key, value) => {
+        if (key.endsWith(".outcome")) {
+          writing.resolve();
+          await release.promise;
+        }
+        return saved.add(key, value);
+      },
+      saved.read,
+      saved.scan,
+    );
+    const next = await start("keyed", storage);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await writing.promise;
+      next.native.claim.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(next.service.canDeliverMention(bot)).toBe(false);
+      next.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(next.service.canDeliverMention(bot)).toBe(true);
+      next.emit({
+        events: [
+          event("after-custody-returns", {
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        next.run.mock.calls.map(([delivery]) => delivery.trigger.type),
+      ).toEqual(["mention"]);
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(next.service.interruptedWakes(bot)).toMatchObject([
+        { occurrence: wake.occurrence, uncertain: true },
+      ]);
+    } finally {
+      release.resolve();
+      await next.ctx.fiber.dispose();
+    }
   });
 
   it.each(["dispatching", "accepted"] as const)(
@@ -2300,6 +2368,64 @@ describe("saved wakes", () => {
     await expect(wakeStates(files.open())).resolves.toEqual([
       { occurrence: undefined, state: "completed" },
     ]);
+  });
+
+  it("admits a resumable mention while another agent's wake is being compacted", async () => {
+    const files = sharedFiles();
+    const disk = files.open();
+    const writing = runnerGate();
+    const release = runnerGate();
+    const other = "b".repeat(64);
+    const storage = fileStore(
+      new Map(),
+      async (key, value) => {
+        if (key.startsWith(`${WAKE_PREFIX}${other}:`)) {
+          writing.resolve();
+          await release.promise;
+        }
+        await disk.set(key, value);
+      },
+      disk.add,
+      disk.read,
+      disk.scan,
+    );
+    const f = await start("resumes", storage);
+    const ledger = new WakeLedger(storage);
+    const now = Date.now();
+    const saved = await ledger.prepare({
+      v: 1,
+      agent: other,
+      plugin: "example",
+      occurrence: wake.occurrence,
+      text: wake.text,
+      route: { channel, root: wake.root },
+      anchor: { id: "e".repeat(64), at: now },
+      at: now,
+    });
+    if ("conflict" in saved) throw new Error(saved.conflict);
+    await ledger.claim(other, saved.id, "nonce", { payload: "input" });
+    await ledger.accept(other, saved.id);
+    await ledger.complete(other, saved.id);
+    const pruning = ledger.prune(other, now + 8 * 24 * 60 * 60 * 1000);
+    try {
+      await writing.promise;
+      f.emit({
+        events: [
+          event("while-compacting", {
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+      });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      expect(f.run.mock.calls[0]?.[0].trigger.type).toBe("mention");
+    } finally {
+      release.resolve();
+      await pruning;
+      await f.ctx.fiber.dispose();
+    }
   });
 
   it("keeps the delivered outcome when compaction stops before deleting the claim", async () => {

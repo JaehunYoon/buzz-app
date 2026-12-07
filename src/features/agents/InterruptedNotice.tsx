@@ -26,6 +26,11 @@ export function InterruptedNotice({
 }) {
   const interrupted = useAgentsSnapshot(agents)?.interrupted ?? [];
   if (!interrupted.length) return null;
+  const canResume = interrupted.some(
+    (agent) =>
+      agents.interruptedTurns(agent).length > 0 ||
+      agents.interruptedWakes(agent.key).some((wake) => !wake.uncertain),
+  );
   const onlyUncertain = interrupted.every((agent) => {
     const wakes = agents.interruptedWakes(agent.key);
     return (
@@ -43,9 +48,11 @@ export function InterruptedNotice({
       title={
         onlyUncertain
           ? "Delivery uncertain"
-          : interrupted.length === 1
-            ? "Resume interrupted agent?"
-            : "Resume interrupted agents?"
+          : !canResume
+            ? "Unfinished reminders"
+            : interrupted.length === 1
+              ? "Resume interrupted agent?"
+              : "Resume interrupted agents?"
       }
       description={
         onlyUncertain
@@ -61,7 +68,7 @@ export function InterruptedNotice({
       }
       tone="info"
     >
-      {!onlyUncertain && (
+      {canResume && (
         <Button
           type="button"
           size="sm"
@@ -72,7 +79,7 @@ export function InterruptedNotice({
         </Button>
       )}
       <Button type="button" size="sm" onClick={agents.dismissInterrupted}>
-        {onlyUncertain ? "Dismiss" : "Don’t resume"}
+        {canResume ? "Don’t resume" : "Dismiss"}
       </Button>
     </ToastNotice>
   );

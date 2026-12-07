@@ -317,6 +317,10 @@ export function fenceTimer(
 const agentPrefix = (agent: AgentKey) => `${WAKE_PREFIX}${agent}:`;
 const keyOf = (agent: AgentKey, id: string, part?: Part) =>
   `${agentPrefix(agent)}${id}${part ? `.${part}` : ""}`;
+const wakeHeadKey = (key: string) => {
+  const part = key.lastIndexOf(".");
+  return part > key.lastIndexOf(":") ? key.slice(0, part) : key;
+};
 const checkpointId = (timer: TimerOccurrence) =>
   `timer-${hash([timer.slug, timer.generation])}`;
 const isCheckpoint = (entry: WakeEntry) => entry.id.startsWith("timer-");
@@ -473,12 +477,18 @@ export class WakeLedger {
     });
     return run;
   }
-  /** Reads every saved occurrence of `agent`, as any program saved it. */
-  async load(agent: AgentKey) {
+  /** Reads saved occurrences, optionally leaving pending writes for a later read. */
+  async load(agent: AgentKey, onPendingSettled?: () => void) {
     const before = new Map(this.entries.get(agent));
     const known = this.readEntries(
       agent,
-      Object.entries(await this.storage.scan(agentPrefix(agent))),
+      Object.entries(
+        await this.storage.scan(
+          agentPrefix(agent),
+          undefined,
+          onPendingSettled && { omitPending: wakeHeadKey, onPendingSettled },
+        ),
+      ),
     );
     // A scan can overlap handoff writes. Keep writes that finished while it
     // was reading, while replacing entries cached by a previous custody.
@@ -529,10 +539,7 @@ export class WakeLedger {
     }
     const saved = this.storage
       .scan(WAKE_PREFIX, settled, {
-        omitPending: (key) => {
-          const part = key.lastIndexOf(".");
-          return part > key.lastIndexOf(":") ? key.slice(0, part) : key;
-        },
+        omitPending: wakeHeadKey,
       })
       .then((rows) => {
         const agents = new Map<AgentKey, [string, string | null][]>();
@@ -1058,6 +1065,8 @@ export class WakeLedger {
   private async pruneEntry(agent: AgentKey, id: string, retried: boolean) {
     const entry = this.entry(agent, id);
     if (!entry) return;
+    const save = (key: string, value: string | null) =>
+      this.storage.set(key, value, { waitForOtherKeys: false });
     const { record } = entry;
     let { tombstone } = entry;
     if (!tombstone) {
@@ -1066,7 +1075,7 @@ export class WakeLedger {
           entry.revision &&
           (await this.storage.read(keyOf(agent, id))) === null
         ) {
-          await this.storage.set(keyOf(agent, id, "revision"), null);
+          await save(keyOf(agent, id, "revision"), null);
           this.entries.get(agent)?.delete(id);
         }
         return;
@@ -1096,17 +1105,16 @@ export class WakeLedger {
         ...(timerProgress ? { timer: timerProgress } : {}),
       };
       // The replacement keeps the outcome even if deleting the parts stops.
-      await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
+      await save(keyOf(agent, id), JSON.stringify(tombstone));
       const { record: _, ...parts } = entry;
       this.put(agent, { ...parts, tombstone });
     }
-    await this.storage.set(keyedStoreKey(agent, codexWakeKey(id)), null);
-    for (const part of PARTS)
-      await this.storage.set(keyOf(agent, id, part), null);
+    await save(keyedStoreKey(agent, codexWakeKey(id)), null);
+    for (const part of PARTS) await save(keyOf(agent, id, part), null);
     if (tombstone.forget) {
       const { forget: _, ...kept } = tombstone;
       tombstone = kept;
-      await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
+      await save(keyOf(agent, id), JSON.stringify(tombstone));
     }
     const checkpoint =
       tombstone.timer && checkpointId(tombstone.timer.occurrence);
@@ -1120,7 +1128,7 @@ export class WakeLedger {
         JSON.stringify(tombstone),
       ))
     ) {
-      await this.storage.set(keyOf(agent, id), null);
+      await save(keyOf(agent, id), null);
       this.entries.get(agent)?.delete(id);
     } else {
       this.put(agent, { id, tombstone });
