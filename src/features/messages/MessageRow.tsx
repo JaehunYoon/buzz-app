@@ -895,6 +895,7 @@ function MessageRowContent({
         groups={attachmentGroups.filter(
           (group) => copiedUrls.has(group[0]?.url ?? "") === copied,
         )}
+        forwarded={copied}
         mode={mediaMode}
         scope={scope}
         mediaSeek={mediaSeek}

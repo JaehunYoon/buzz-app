@@ -84,6 +84,7 @@ export function MessageAttachments({
   groups,
   drawn,
   reader = false,
+  forwarded = false,
   session,
   extensions,
   media: attachmentMedia,
@@ -108,6 +109,8 @@ export function MessageAttachments({
   drawn(attachment: Attachment): boolean;
   /** Listed in the reader of a details message rather than in its row. */
   reader?: boolean;
+  /** Listed inside the forwarded message card. */
+  forwarded?: boolean;
   session?: RelaySession | undefined;
   extensions?: ConversationExtensions | undefined;
   media(url: string, size?: "small"): string | undefined;
@@ -157,6 +160,7 @@ export function MessageAttachments({
     <div
       className={styles.messageAttachments}
       data-message-attachments={reader ? undefined : true}
+      data-forwarded-attachments={forwarded || undefined}
       {...(handoff && !reader ? { [briefOf]: row.id } : {})}
       ref={list}
       onPlay={onMedia}

@@ -3669,14 +3669,25 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .message[data-viewer-message]
   > .messageBody
   > .messageContent
-  :is(.messageAttachments, .imageList:not(.imageGrid), .mediaList) {
+  :is(.messageAttachments, .imageList:not(.imageGrid)) {
   align-items: flex-end;
 }
 
 .message[data-viewer-message]
   > .messageBody
   > .messageContent
-  .mediaDisclosure {
+  .messageAttachments:not([data-forwarded-attachments])
+  > .mediaGroup
+  > .mediaList {
+  align-items: flex-end;
+}
+
+.message[data-viewer-message]
+  > .messageBody
+  > .messageContent
+  .messageAttachments:not([data-forwarded-attachments])
+  > .mediaGroup
+  > .mediaDisclosure {
   margin-inline-start: auto;
 }
 
