@@ -730,12 +730,13 @@ function MessageRowContent({
     () => keepMounted && (() => keepMounted(row.id)),
     [keepMounted, row.id],
   );
-  // Reporting yourself is not a real action. Messages from the viewer's agents,
-  // and workflow rows the viewer owns (workflowOwnerId === viewer, authored by
-  // the workflow's key), keep Report on purpose; whether they should is a
-  // separate product decision.
+  // Reporting yourself is not a real action, so a message the viewer signed
+  // has no Report. Relay-signed output attributed to the viewer keeps it: the
+  // fold makes the owner of a workflow message its authorId and leaves the
+  // relay's key in signerId. Messages from the viewer's agents keep it too;
+  // whether they should is a separate product decision.
   const report =
-    row.authorId !== viewer &&
+    (row.signerId ?? row.authorId) !== viewer &&
     !row.membership &&
     !row.huddle &&
     (!row.delivery || ["accepted", "seen"].includes(row.delivery))

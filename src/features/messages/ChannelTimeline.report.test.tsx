@@ -15,7 +15,7 @@ import { StrictMode, type ReactElement, type ReactNode } from "react";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { createRelaySession } from "../relay/session";
 import type { LiveCallbacks } from "../relay/live";
-import type { RelayEvent } from "../relay/events";
+import { eventDto, type RelayEvent } from "../relay/events";
 import {
   keypair,
   message,
@@ -29,11 +29,7 @@ import { ThreadPanel } from "./ThreadPanel";
 import { ChannelTimeline } from "./ChannelTimeline";
 import { ReportMessageProvider } from "./ReportMessageDialog";
 
-// Virtualizer boundary: render only "visible" indices plus `keepMounted`,
-// as Virtua does for rows scrolled out of its buffer. Layout is browser-tested.
-const view = vi.hoisted(() => ({
-  visible: undefined as ReadonlySet<number> | undefined,
-}));
+// Render all rows without browser layout; the menus use real message rows.
 vi.mock("virtua", async () => {
   const { Children, forwardRef, useImperativeHandle } = await import("react");
   return {
@@ -41,11 +37,9 @@ vi.mock("virtua", async () => {
       {
         children,
         data = [],
-        keepMounted = [],
       }: {
         children: ReactNode | ((row: unknown, index: number) => ReactNode);
         data?: readonly unknown[];
-        keepMounted?: readonly number[];
       },
       ref,
     ) {
@@ -63,13 +57,9 @@ vi.mock("virtua", async () => {
         <ol>
           {Children.toArray(
             typeof children === "function" ? data.map(children) : children,
-          ).map((child, index) =>
-            !view.visible ||
-            view.visible.has(index) ||
-            keepMounted.includes(index) ? (
-              <li key={(child as ReactElement).key}>{child}</li>
-            ) : null,
-          )}
+          ).map((child) => (
+            <li key={(child as ReactElement).key}>{child}</li>
+          ))}
         </ol>
       );
     }),
@@ -81,7 +71,6 @@ const viewer = keypair(),
   relay = keypair();
 const owners: { dispose(): void }[] = [];
 beforeEach(() => {
-  view.visible = undefined;
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
   vi.stubGlobal(
@@ -91,22 +80,16 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 });
 afterEach(() => {
   cleanup();
   for (const owner of owners.splice(0)) owner.dispose();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
 
-async function mount(
-  initial: RelayEvent[],
-  threadRoot?: string,
-) {
+async function mount(initial: RelayEvent[], threadRoot?: string) {
   let live: LiveCallbacks | undefined;
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey, {
     scope: "https://relay.example",
@@ -114,6 +97,8 @@ async function mount(
   const owner = createRelaySession(
     {
       ...wire.transport,
+      // The relay names itself explicitly, so its signed output is attributed.
+      archiveAuthority: relay.pubkey,
       ...(threadRoot ? { query: async () => initial } : {}),
       writer: {
         sign: async (template) => signed(viewer, template),
@@ -135,24 +120,24 @@ async function mount(
     <StrictMode>
       <ToastProvider>
         <ReportMessageProvider>
-        {threadRoot ? (
-          <ThreadPanel
-            session={owner.session}
-            scope="viewer"
-            channelName="C"
-            channelId="c"
-            messageId={threadRoot}
-            onOpenLink={() => false}
-          />
-        ) : (
-          <ChannelTimeline
-            channelId="c"
-            scope="viewer"
-            queries={owner.session}
-            window={owner.session.channels.window("c")}
-            onOpenLink={() => false}
-          />
-        )}
+          {threadRoot ? (
+            <ThreadPanel
+              session={owner.session}
+              scope="viewer"
+              channelName="C"
+              channelId="c"
+              messageId={threadRoot}
+              onOpenLink={() => false}
+            />
+          ) : (
+            <ChannelTimeline
+              channelId="c"
+              scope="viewer"
+              queries={owner.session}
+              window={owner.session.channels.window("c")}
+              onOpenLink={() => false}
+            />
+          )}
         </ReportMessageProvider>
       </ToastProvider>
     </StrictMode>
@@ -182,26 +167,38 @@ it.each([
   ["thread", "more"],
   ["thread", "context"],
 ] as const)(
-  "offers Report on a peer's message but not the viewer's own in the %s %s menu",
+  "offers Report on a peer's message and the viewer's workflow output but not the viewer's own in the %s %s menu",
   async (host, open) => {
     const root = message(viewer, "c", "Root", 1);
+    const inThread =
+      host === "thread"
+        ? [
+            ["e", root.id, "", "root"],
+            ["e", root.id, "", "reply"],
+          ]
+        : [];
     const reply = (author: typeof viewer, content: string, at: number) =>
-      message(
-        author,
-        "c",
-        content,
-        at,
-        host === "thread"
-          ? [
-              ["e", root.id, "", "root"],
-              ["e", root.id, "", "reply"],
-            ]
-          : [],
-      );
+      message(author, "c", content, at, inThread);
     const own = reply(viewer, "Mine", 2);
     const peer = reply(other, "Theirs", 3);
+    // The relay signs workflow output and names its owner in the leading `p`,
+    // which the fold shows as the author. Only an admitted event is attributed.
+    const workflow = eventDto(
+      signed(relay, {
+        kind: 9,
+        content: "Automated",
+        created_at: 4,
+        tags: [
+          ["p", viewer.pubkey, "", "owner"],
+          ["h", "c"],
+          ["buzz:workflow", "true"],
+          ["buzz:workflow-owner", viewer.pubkey],
+          ...inThread,
+        ],
+      }),
+    );
     await mount(
-      [root, own, peer],
+      [root, own, peer, workflow],
       host === "thread" ? root.id : undefined,
     );
     const row = (id: string) =>
@@ -216,6 +213,11 @@ it.each([
     expect(ownItems).toContain("Copy message");
     expect(ownItems).not.toContain("Report");
     expect(await menuItems(await row(peer.id), open)).toContain("Report");
+    const workflowRow = await row(workflow.id);
+    // Attributed to the viewer, so only the signer tells it from their own.
+    within(workflowRow).getByRole("button", {
+      name: "Workflow message details",
+    });
+    expect(await menuItems(workflowRow, open)).toContain("Report");
   },
 );
-
