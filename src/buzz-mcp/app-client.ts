@@ -2,6 +2,7 @@
 // reads through its Agents handle, files are read as its plugin reads them, and
 // memory is read back through the owner's own session, to whom it is
 // encrypted.
+import { relayOrigin } from "../features/communities/destination";
 import type { BuzzClient, Memories, PublishOptions, Template } from "./client";
 import { nativeToolClient } from "../features/agents/tool-operation";
 import { prepareAttachment } from "../features/messages/prepare-attachment";
@@ -224,6 +225,13 @@ export function appClient(
     pubkey: agent.pubkey,
     key: agent.key,
     owner: agent.owner,
+    ...(() => {
+      try {
+        return { communityOrigin: relayOrigin(agent.relay) };
+      } catch {
+        return {};
+      }
+    })(),
     relayAuthor: options.relayAuthor,
     // Absent when the host can't learn the relay's key.
     ...(options.signingAuthority !== undefined

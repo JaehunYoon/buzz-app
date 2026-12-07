@@ -16,6 +16,7 @@ import { MessageLink } from "../conversation/MessageLink";
 import { LinkMessageIdContext } from "../conversation/LinkLabelContext";
 import { remarkLinkForms } from "./link-forms";
 import { parseBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { labelText } from "./label-text";
 import { placeholder } from "./placeholder-characters";
@@ -671,6 +672,9 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     [sourceRow.mentionLabels],
   );
   const components = useMemo<MessageComponents>(() => {
+    const communityOrigin = splitPartition(
+      scope ?? session?.scope ?? "",
+    )?.communityOrigin;
     const renderLink = (
       url: string,
       label?: string,
@@ -680,12 +684,16 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         source?: { url: string; occurrence: number } | undefined;
       },
     ) => {
-      const channel = channelForLink(url, directory.channels);
+      const channel = channelForLink(url, directory.channels, communityOrigin);
       return (
         <MessageLink
           url={url}
           label={label}
-          directoryLabel={channelLinkLabel(url, directory.channels)}
+          directoryLabel={channelLinkLabel(
+            url,
+            directory.channels,
+            communityOrigin,
+          )}
           registry={extensions?.links}
           panels={extensions?.linkPanels}
           onOpenLink={onOpenLink}
@@ -793,7 +801,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         );
         const href =
           target &&
-          (parseBuzzLink(target) ||
+          (parseBuzzLink(target, communityOrigin) ||
           profileKey(target) ||
           (interactive &&
             !/^(?:https?|buzz|nostr):/i.test(target) &&

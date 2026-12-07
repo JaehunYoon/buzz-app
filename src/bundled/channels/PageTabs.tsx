@@ -142,12 +142,16 @@ export function PageTabs({
     isLive: () => true,
     openLink(url, pane) {
       const viewer = session.viewer;
+      const communityOrigin = viewer
+        ? scope.slice(0, -(viewer.length + 1))
+        : undefined;
       const target =
         viewer &&
-        isBuzzLink(url) &&
+        communityOrigin &&
+        isBuzzLink(url, communityOrigin) &&
         buzzLinkTarget(url, {
           viewer,
-          communityOrigin: scope.slice(0, -(viewer.length + 1)),
+          communityOrigin,
         });
       if (!target) return false;
       openFromTab(host.navigation, target, pane);

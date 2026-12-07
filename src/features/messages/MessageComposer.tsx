@@ -115,6 +115,7 @@ import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
+import { splitPartition } from "../relay/partition";
 import {
   attachmentDraft,
   unsupportedTypes,
@@ -3913,7 +3914,11 @@ function Composer({
         ),
       );
       const tuned = Object.keys(sentPicks).length > 0;
-      const linkedChats = chatLinkIds(content, channels());
+      const linkedChats = chatLinkIds(
+        content,
+        channels(),
+        splitPartition(scope)?.communityOrigin,
+      );
       if (linkedChats.length) {
         setSending(true);
         setError(undefined);
@@ -4778,6 +4783,7 @@ function Composer({
                 current={() => valueRef.current.text}
                 registry={extensions?.linkPreviews}
                 settings={extensions?.settings}
+                communityOrigin={splitPartition(scope)?.communityOrigin}
                 onOpenLink={(url) => onOpenLink?.(url) ?? false}
                 replace={({ start, end, text }) => {
                   const replaced = !!input.current?.insertText(
@@ -4798,6 +4804,7 @@ function Composer({
               editor={input}
               className={styles.composerInput}
               panels={extensions?.linkPanels}
+              communityOrigin={splitPartition(scope)?.communityOrigin}
               canOpenLink={canOpenLink}
               onOpenLink={
                 onOpenLink && threadRootId

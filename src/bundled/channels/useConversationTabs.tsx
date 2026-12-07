@@ -44,6 +44,7 @@ import {
 } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { parseBuzzLink } from "../../features/navigation/buzz-links";
+import { splitPartition } from "../../features/relay/partition";
 import { useIdentityNames } from "../../features/identity-names/react";
 import {
   gfmPlainText,
@@ -819,7 +820,7 @@ export function useConversationTabs({
       connection.session !== queries
     )
       return false;
-    const parsed = parseBuzzLink(url);
+    const parsed = parseBuzzLink(url, splitPartition(scope)?.communityOrigin);
     if (
       parsed?.format === "legacy" &&
       !parsed.messageId &&

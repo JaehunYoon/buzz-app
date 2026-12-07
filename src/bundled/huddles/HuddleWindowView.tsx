@@ -229,7 +229,8 @@ function HuddleWindowContent({ view, act, error }: WindowProps) {
                 allowImageCopy={false}
                 discussion={view.discussion}
                 openLink={(url) => {
-                  if (!isBuzzLink(url)) return false;
+                  if (!isBuzzLink(url, view.discussion?.communityOrigin))
+                    return false;
                   act("openLink", url);
                   return true;
                 }}

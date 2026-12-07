@@ -1,4 +1,5 @@
 import { isBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import type { AudioSettingsState } from "./audio-settings";
 import type { ComposerReader } from "./composer-contract";
 import { createHuddleComposerOwner } from "./composer-owner";
@@ -405,7 +406,12 @@ export function createHuddleWindow(
           } else if (
             action === "openLink" &&
             text &&
-            isBuzzLink(text) &&
+            isBuzzLink(
+              text,
+              call.destination?.scope
+                ? splitPartition(call.destination.scope)?.communityOrigin
+                : undefined,
+            ) &&
             text.length <= 8192
           ) {
             const connection = relay.snapshot();

@@ -666,7 +666,7 @@ const COMPONENTS: Components = {
         target="_blank"
         rel="noopener noreferrer"
         onClick={(event) => {
-          if (links && href && isBuzzLink(href)) {
+          if (links && href && isBuzzLink(href, links.scope.communityOrigin)) {
             event.preventDefault();
             const target = buzzLinkTarget(href, links.scope);
             if (target) void links.open(target);

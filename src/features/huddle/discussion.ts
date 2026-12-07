@@ -1,5 +1,6 @@
 import { huddleRoom } from "./lifecycle";
 import type { RelaySession } from "../relay/session";
+import { splitPartition } from "../relay/partition";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { Delivery } from "../relay/outbox";
 import { formatPublicKey } from "../../shared/identity/public-key";
@@ -7,6 +8,7 @@ import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 
 export type HuddleDiscussion = {
   composer?: string | undefined;
+  communityOrigin?: string | undefined;
   version: number;
   historyLimited: boolean;
   status: "loading" | "ready" | "error";
@@ -138,7 +140,9 @@ export function createHuddleDiscussion(
       const window = session.channels.window(room);
       const profiles = session.profiles.snapshot();
       const rows = visibleMessages(window.rows);
+      const communityOrigin = splitPartition(session.scope)?.communityOrigin;
       return {
+        ...(communityOrigin ? { communityOrigin } : {}),
         version,
         historyLimited:
           (rows.length >= 200 && window.hasMore) || rows.length > 200,
