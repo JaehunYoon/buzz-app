@@ -15890,6 +15890,7 @@ it.each([
     const d = f.delivery("spoken work");
     const { config } = scoped(d, "channel");
     const signal = new AbortController();
+    const working = new Set<string>();
     try {
       const connected = await join(f, d, {
         config,
@@ -15897,6 +15898,12 @@ it.each([
         signal: signal.signal,
         transcriptChannel: "room",
         resumeOnClose: () => true,
+        beginWork: (turnId: string) => {
+          working.add(turnId);
+          return () => {
+            working.delete(turnId);
+          };
+        },
       });
       f.emit({
         method: "turn/started",
@@ -15909,6 +15916,7 @@ it.each([
             .some((view) => view.status === "Working"),
         ).toBe(true),
       );
+      expect([...working]).toEqual(["speech-1"]);
       if (interruptedFirst)
         f.emit({
           method: "turn/completed",
@@ -15921,6 +15929,7 @@ it.each([
       await connected.close();
 
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect([...working]).toEqual(["speech-1"]);
       expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
       expect(JSON.stringify(f.starts()[0]?.params)).toContain(
         "interrupted when the Huddle ended",
@@ -15941,6 +15950,7 @@ it.each([
           }),
         ),
       );
+      await vi.waitFor(() => expect(working.size).toBe(0));
     } finally {
       signal.abort();
       f.runtime.dispose();
@@ -16026,11 +16036,13 @@ it.each(["before Leave", "during the drain"] as const)(
     const d = f.delivery("spoken work");
     const { config, agent } = scoped(d, "channel");
     const signal = new AbortController();
+    const endWork = vi.fn();
     const connection = await join(f, d, {
       config,
       conversation: { channelId: "channel" },
       signal: signal.signal,
       resumeOnClose: () => true,
+      beginWork: () => endWork,
     });
     f.delayedInterruptCompletions.add("speech-1");
     const stop = () =>
@@ -16059,6 +16071,7 @@ it.each(["before Leave", "during the drain"] as const)(
         },
       });
       await connection.close();
+      expect(endWork).toHaveBeenCalled();
       await f.runtime.run({
         ...f.delivery("next independent request"),
         config,

@@ -2701,11 +2701,19 @@ export class CodexRuntime {
                   text: "Continue the preceding spoken request in the existing Codex session.",
                 }
               : undefined;
+            const endWork = wake && seat.beginWork?.(wake.id);
             const delegated = this.execute(
               {
                 ...request,
                 ...(solo && { canvas: canvasAt(elsewhere) }),
                 ...(wake && { wake, event: wakeAnchor(wake) }),
+                ...(endWork && {
+                  answered: endWork,
+                  failActivity: (reason) => {
+                    endWork();
+                    request.failActivity(reason);
+                  },
+                }),
                 adopted: p.turn.id,
               },
               key,
