@@ -8,6 +8,9 @@ use zeroize::Zeroizing;
 
 const VIEWER_COOKIE: &str = "__Secure-bbidentity_hosted_site_session";
 /// FI builds have no Builderlab sign-in; the shared session is renewed here.
+/// A device-bound session is never lent as a bearer token, and signing in
+/// again makes another one: say so, instead of asking to sign in.
+const FI_DEVICE_BOUND: &str = "Hosted apps are not available with device-bound sign-in";
 const FI_SIGN_IN_AGAIN: &str = "Sign in again in Settings → Identity → Organization sign-in";
 
 /// The public revision of the native FI session whose token authorizes the
@@ -234,6 +237,9 @@ fn exchange_request(
                 HeaderValue::from_str(&broker.revision)
                     .map_err(|_| "Invalid development session")?,
             ))
+        }
+        ViewerAuth::Federated(revision) if fi.device_bound(&revision) => {
+            Err(unavailable(FI_DEVICE_BOUND))
         }
         ViewerAuth::Federated(revision) => fi
             .with_session(|token, current, config| {

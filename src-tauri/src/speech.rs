@@ -152,6 +152,9 @@ pub(crate) async fn speech_connect(
                 reason: Failure::InvalidRequest,
             });
         };
+        if server.device_bound(&revision) {
+            return Err("Voice is not available with device-bound sign-in".into());
+        }
         let Some((cancel, endpoint, sign_in)) = federated_sign_in(&server, &revision) else {
             return Ok(missing);
         };

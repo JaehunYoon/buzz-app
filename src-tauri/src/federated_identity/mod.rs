@@ -903,6 +903,18 @@ impl FederatedIdentity {
         };
         Some(use_session(&token, &revision, config))
     }
+    /// Whether `revision` is the current session and it is device-bound.
+    /// `with_session` lends no bound session, so a caller that needs a bearer
+    /// token asks this to tell the person why, not to sign in again.
+    pub(crate) fn device_bound(&self, revision: &str) -> bool {
+        let state = self.state();
+        !state.closed
+            && state.snapshot.revision == revision
+            && state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.key.is_some())
+    }
     pub(crate) fn authorization(&self) -> Option<(SessionAuthorization, String)> {
         let config = self.config()?;
         let state = self.state();
