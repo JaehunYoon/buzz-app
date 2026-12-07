@@ -8,12 +8,14 @@ import {
   type AriaAttributes,
   type ReactElement,
   type ReactNode,
+  type ComponentProps,
 } from "react";
 import {
   DOCK_LABEL_REST_MS,
   FAMILIAR_HINT_REST_MS,
   HELPFUL_HINT_REST_MS,
 } from "./hoverIntent";
+import { anchor, node, oneOf, pluginProps } from "../plugin-props";
 
 /** DESIGN.md "Hover timing": how long a hint waits for a resting pointer. */
 export type HintTiming = "helpful" | "familiar" | "dock";
@@ -182,3 +184,10 @@ export function Tooltip({
     </BaseTooltip.Root>
   );
 }
+
+export const plugin = pluginProps<ComponentProps<typeof Tooltip>>()({
+  children: anchor,
+  content: node,
+  hint: oneOf("helpful", "familiar").or("helpful"),
+  side: oneOf("top", "right", "bottom").or("top"),
+});

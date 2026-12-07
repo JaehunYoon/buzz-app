@@ -484,6 +484,7 @@ function setup(
     removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
+    ensure: vi.fn(),
     leave: vi.fn(),
     creationRequests: () => [],
     dismissCreation: vi.fn(),

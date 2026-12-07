@@ -37,6 +37,11 @@ const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
     message: "No community is set up at this address.",
     retry: false,
   },
+  // A failure in Buzz itself: the connection may be fine.
+  unexpected: {
+    message: "Something went wrong in Buzz while looking up this community.",
+    retry: true,
+  },
 };
 
 /**
@@ -139,7 +144,7 @@ export function FindCommunity({
         setState({
           status: "failed",
           failure:
-            error instanceof FindCommunityError ? error.failure : "unreachable",
+            error instanceof FindCommunityError ? error.failure : "unexpected",
           detail,
         });
       },

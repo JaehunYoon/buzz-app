@@ -277,6 +277,7 @@ describe("communityListing", () => {
       [{ publicPages: true }, "Read link previews from any public website"],
       [{ publicImages: true }, "Load images from any public website"],
       [{ managedFiles: true }, "Save temporary files"],
+      [{ deviceSettingWrites: true }, "Change Buzz settings on this device"],
       [{ agentExecution: ["codex"] }, "Run codex agents on another host"],
       [{ agentPromptSections: ["tools"] }, "Replace agent instructions: tools"],
       [

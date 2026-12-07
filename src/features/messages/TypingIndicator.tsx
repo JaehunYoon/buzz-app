@@ -2,6 +2,7 @@ import { useChannelActivitySubscription } from "../agents/use-channel-agent-acti
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import messageStyles from "./Messages.module.css";
 import {
+  useNamedLatestMessage,
   usePresentedAgents,
   usePresentedRequests,
   useReplacedTypers,
@@ -129,9 +130,20 @@ export function useLiveConversationAgents(
   channelId: string,
   threadRootId: string | undefined,
   includeThreads = true,
+  latestMessageId?: string,
 ): readonly string[] {
-  const presented = usePresentedAgents(session, channelId, threadRootId);
-  const presentedRequests = usePresentedRequests(session, channelId);
+  const presented = usePresentedAgents(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
+  const presentedRequests = usePresentedRequests(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const watchChannel = !threadRootId && !includeThreads;
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -192,10 +204,26 @@ export function useConversationAgents(
   channelId: string,
   threadRootId: string | undefined,
   includeThreads = true,
+  latestMessageId?: string,
 ) {
-  const replaced = useReplacedTypers(session, channelId, threadRootId);
-  const presented = usePresentedAgents(session, channelId, threadRootId);
-  const presentedRequests = usePresentedRequests(session, channelId);
+  const replaced = useReplacedTypers(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
+  const presented = usePresentedAgents(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
+  const presentedRequests = usePresentedRequests(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const entries = useSyncExternalStore(
     session.typing.subscribe,
     session.typing.snapshot,
@@ -252,9 +280,9 @@ export function useConversationAgents(
     getDetails,
     getDetails,
   );
-  // A message's live bubble is the agent's working indicator, as is mounted
-  // history presenting every request it is working on here. Uncovered work
-  // keeps the conversation's busy cue.
+  // The latest message's live bubble is the agent's working indicator, as is
+  // mounted history presenting every request it is working on here. Uncovered
+  // work keeps the conversation's busy cue.
   const readCovered = () => {
     const snapshot = session.agentActivity?.snapshot(channelId);
     return [...details.keys()]
@@ -297,7 +325,8 @@ function ChooserItems({ items }: { items: () => ReactNode }) {
   return items();
 }
 
-/** Incoming conversation activity over existing stores; no reads or capture. */
+/** Incoming conversation activity over existing stores. It reads only the
+ * missing profiles of the people it names; no capture. */
 export function TypingIndicator({
   session,
   channelId,
@@ -305,11 +334,19 @@ export function TypingIndicator({
   canOpenActivity,
   openActivity,
   previousAuthor,
+  latestMessageId,
   inFlow = false,
   audience = "all",
+  presented = true,
 }: {
   audience?: "all" | "humans" | "agents";
+  /** False while a covered tab keeps this mounted: nobody sees the label. */
+  presented?: boolean | undefined;
   previousAuthor?: string | undefined;
+  /** For a cue in flow, the conversation's latest message. A live bubble on an
+   * earlier message then leaves this cue in place: newer messages sit between
+   * the two. A cue outside the timeline ignores it. */
+  latestMessageId?: string | undefined;
   inFlow?: boolean;
   session: ComposerSession & Partial<Pick<RelaySession, "agentActivity">>;
   channelId: string;
@@ -319,6 +356,12 @@ export function TypingIndicator({
     | ((target: string, origin?: MessageLinkOrigin) => boolean)
     | undefined;
 }) {
+  const named = useNamedLatestMessage(
+    session,
+    channelId,
+    threadRootId,
+    !inFlow,
+  );
   const {
     activity,
     details,
@@ -333,6 +376,11 @@ export function TypingIndicator({
     channelId,
     threadRootId,
     !inFlow && audience !== "humans",
+    // A cue in flow takes the latest message from its timeline's render, so it
+    // never lags a render behind its rows. A cue outside the timeline, such as
+    // the composer's status, has no rows of its own: it follows the latest
+    // message the timeline names, so it says what the timeline's cue shows.
+    inFlow ? latestMessageId : named,
   );
   const subscribeActivity = useChannelActivitySubscription(
     session.agentActivity,
@@ -419,6 +467,30 @@ export function TypingIndicator({
       !details.has(entry.pubkey) &&
       !replaced.has(entry.pubkey),
   );
+  // A typer need not have a loaded message here. While the label is shown,
+  // read the named typers' profiles as a live want, so a fleet seeing one pulse
+  // staggers its reads. A cancelled background read counts as an eviction.
+  const readEvictions = () => session.profiles.evictions?.() ?? 0;
+  const evictions = useSyncExternalStore(
+    session.profiles.subscribe,
+    readEvictions,
+    readEvictions,
+  );
+  const unloaded = presented
+    ? humans
+        .slice(0, 2)
+        .map((entry) => entry.pubkey)
+        .filter((pubkey) => !profiles.has(pubkey))
+        .sort()
+        .join(":")
+    : "";
+  useEffect(() => {
+    void evictions;
+    if (unloaded)
+      void session.profiles
+        .ensure(unloaded.split(":"), "background", { live: true })
+        .catch(() => {});
+  }, [session, unloaded, evictions]);
   const name = (pubkey: string) =>
     resolveName(pubkey, profiles.get(pubkey)?.name ?? pubkey.slice(0, 10));
   const scopeLabel = (pubkey: string, workRoot?: string) => {

@@ -3237,8 +3237,60 @@ it("reads a standalone turn's conversation as the agent's usage, with no channel
   );
   expect(sessions.map((session) => session.id)).toEqual(["99"]);
   expect(sessions[0]).not.toHaveProperty("channelId");
+  expect(sessions[0]).not.toHaveProperty("launcherSessionId");
   expect(sessions[0]?.wake).toBe("timer/t1");
   expect(sessions[0]?.observations).toHaveLength(1);
+});
+
+it("exposes launcherSessionId on SessionUsage when places has a valid gateway binding", async () => {
+  const launcherId = "11111111-1111-4111-8111-111111111111";
+  const binding = {
+    v: 1,
+    client_session_id: launcherId,
+    identity: {
+      community_id: "22222222-2222-4222-8222-222222222222",
+      human_pubkey: "a".repeat(64),
+      agent_pubkey: "b".repeat(64),
+    },
+  };
+  const answer = (timestamp: number) => ({
+    id: 2,
+    kind: "pi.assistant",
+    model: [
+      {
+        role: "assistant",
+        content: [],
+        timestamp,
+        model: "claude-x",
+        responseId: `resp-${timestamp}`,
+        usage: { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 },
+      },
+    ],
+  });
+  const { runtime } = setup({
+    places: () => ({
+      places: [
+        { key: "chan/bound", conversation: 10, seen: 20, gateway: binding },
+        { key: "chan/plain", conversation: 11, seen: 19 },
+        {
+          key: "chan/malformed",
+          conversation: 12,
+          seen: 18,
+          gateway: { v: 1, client_session_id: "bad" },
+        },
+      ],
+    }),
+    recorded: () => ({ models: {} }),
+    entries: ({ conversation }) => ({
+      entries: [answer(Number(conversation) * 1000)],
+    }),
+  });
+  runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG }] as never);
+  const sessions = await runtime.usage(self, 0, new AbortController().signal);
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  expect(byId.get("10")?.launcherSessionId).toBe(launcherId);
+  expect(byId.get("11")).not.toHaveProperty("launcherSessionId");
+  expect(byId.get("12")).not.toHaveProperty("launcherSessionId");
 });
 
 it("reads a standalone turn run while Usage was off as the agent's, without its timer", async () => {

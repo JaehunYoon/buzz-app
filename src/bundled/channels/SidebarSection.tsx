@@ -51,6 +51,7 @@ import {
 } from "./SidebarUnreadsFirst";
 import { isChannelSectionKey } from "./sidebar-sections";
 import { SidebarCardFrame } from "./SidebarCardFrame";
+import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 
 export function SidebarSection({
@@ -190,6 +191,211 @@ export function SidebarSection({
       setRemoving(false);
     }
   };
+  const subnav = useSidebarSubnav();
+  const inSubnav = subnav?.card === sectionKey;
+  const titleLabel = (
+    <span className={styles.sectionLabel}>
+      {sectionKey === "starred" ? (
+        <SidebarStarIcon />
+      ) : typeof icon === "string" && session ? (
+        <SidebarGroupIcon icon={icon} session={session} />
+      ) : (
+        icon
+      )}
+      <FadingLabel className={styles.sectionTitle}>{title}</FadingLabel>
+    </span>
+  );
+  const nameEditor = rename?.editing && (
+    <SectionNameEditor title={title} save={rename.save} stop={rename.stop} />
+  );
+  const headingActions = (
+    <>
+      {showMenu && (
+        <MenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+          <MenuTrigger
+            ref={actionsTrigger}
+            render={(props) => (
+              <IconButton
+                {...props}
+                size="compact"
+                aria-label={`More actions for ${title}`}
+                icon={<DotsThreeIcon strokeWidth={2.5} size={15} />}
+              />
+            )}
+          />
+          <MenuPopup align="end" aria-label={`More actions for ${title}`}>
+            <SidebarViewMenuItems
+              title={title}
+              sort={sort}
+              unreadsFirst={unreadsFirstChoice}
+              filter={filter}
+              customFilter={() => {
+                setMenuOpen(false);
+                setCustomFilterOpen(true);
+              }}
+              display={displayChoice}
+            />
+            {viewChoices &&
+              !hideMoreActions &&
+              (createSection || move || menuActions) && <MenuSeparator />}
+            {!hideMoreActions && createSection && (
+              <MenuItem
+                disabled={!createSection.available}
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (actionsTrigger.current)
+                    createSection.open(actionsTrigger.current);
+                }}
+              >
+                <MenuIcon>
+                  <PlusIcon size={14} />
+                </MenuIcon>
+                Create workspace
+              </MenuItem>
+            )}
+            {!hideMoreActions && move && (
+              <>
+                <MenuItem
+                  disabled={!move.up}
+                  onClick={() => {
+                    move.up?.();
+                    setMenuOpen(false);
+                  }}
+                >
+                  <MenuIcon>
+                    <ArrowUpIcon size={14} />
+                  </MenuIcon>
+                  Move up
+                </MenuItem>
+                <MenuItem
+                  disabled={!move.down}
+                  onClick={() => {
+                    move.down?.();
+                    setMenuOpen(false);
+                  }}
+                >
+                  <MenuIcon>
+                    <ArrowDownIcon size={14} />
+                  </MenuIcon>
+                  Move down
+                </MenuItem>
+              </>
+            )}
+            {!hideMoreActions &&
+              menuActions?.(() => setMenuOpen(false), actionsTrigger)}
+
+            {!hideMoreActions && canRemove && (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  tone="danger"
+                  onClick={() => {
+                    setRemoveError("");
+                    setMenuOpen(false);
+                    setRemoveOpen(true);
+                  }}
+                >
+                  <MenuIcon>
+                    <TrashIcon size={14} />
+                  </MenuIcon>
+                  Remove workspace
+                </MenuItem>
+              </>
+            )}
+          </MenuPopup>
+        </MenuRoot>
+      )}
+      {headerActions}
+      {newMessage && (
+        <IconButton
+          hint="familiar"
+          size="compact"
+          aria-label="New message"
+          title="New message"
+          onClick={newMessage}
+          icon={<PlusIcon strokeWidth={2.5} size={15} />}
+        />
+      )}
+      {customFilterOpen && filter && (
+        <SidebarActiveDialog
+          seconds={filter.days === undefined ? undefined : filter.days * 86400}
+          apply={async (seconds) => {
+            try {
+              await filter.change(seconds / 86400);
+            } catch (cause) {
+              // The dialog shows the failure; drop the card notice
+              // behind it so the error isn't shown twice.
+              filter.dismissError?.();
+              throw cause;
+            }
+          }}
+          close={() => {
+            filter.dismissError?.();
+            setCustomFilterOpen(false);
+          }}
+          finalFocus={actionsTrigger}
+        />
+      )}
+      {canRemove && (
+        <Dialog
+          size="compact"
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+          dismissOnOutsideClick
+          preventClose={removing}
+          initialFocus={cancelRemove}
+          finalFocus={() =>
+            actionsTrigger.current?.isConnected
+              ? actionsTrigger.current
+              : (removalFocus?.() ?? false)
+          }
+          title={`Remove ${title}?`}
+          description={`${channelCount === undefined ? "Assigned conversations" : `${channelCount} ${channelCount === 1 ? "conversation" : "conversations"}`} will return to their default sections.`}
+          actions={
+            <>
+              <Button
+                ref={cancelRemove}
+                type="button"
+                disabled={removing}
+                onClick={() => setRemoveOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                loading={removing}
+                onClick={() => void remove()}
+              >
+                Remove workspace
+              </Button>
+            </>
+          }
+        >
+          {removeError && <p role="alert">{removeError}</p>}
+          {removing && (
+            <p role="status" className="sr-only">
+              Removing section and waiting for confirmation…
+            </p>
+          )}
+        </Dialog>
+      )}
+      {createChannel && (
+        <IconButton
+          size="compact"
+          aria-label="Create channel"
+          title={
+            createChannel.available
+              ? "Create channel"
+              : "Channel creation unavailable"
+          }
+          disabled={!createChannel.available}
+          onClick={(event) => createChannel.open(event.currentTarget)}
+          icon={<PlusIcon strokeWidth={2.5} size={15} />}
+        />
+      )}
+    </>
+  );
   return (
     <SidebarCardFrame
       sectionKey={sectionKey}
@@ -197,208 +403,15 @@ export function SidebarSection({
       dropTarget={dropTarget}
       dropEdge={dropEdge}
       dragging={dragging}
-      menuOpen={menuOpen}
+      menuOpen={menuOpen && !inSubnav}
     >
       <NavigationSectionHeading
         disclosure
         revealActions={isChannelSectionKey(sectionKey) ? "overlay" : true}
-        actions={
-          <>
-            {showMenu && (
-              <MenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
-                <MenuTrigger
-                  ref={actionsTrigger}
-                  render={(props) => (
-                    <IconButton
-                      {...props}
-                      size="compact"
-                      aria-label={`More actions for ${title}`}
-                      icon={<DotsThreeIcon strokeWidth={2.5} size={15} />}
-                    />
-                  )}
-                />
-                <MenuPopup align="end" aria-label={`More actions for ${title}`}>
-                  <SidebarViewMenuItems
-                    title={title}
-                    sort={sort}
-                    unreadsFirst={unreadsFirstChoice}
-                    filter={filter}
-                    customFilter={() => {
-                      setMenuOpen(false);
-                      setCustomFilterOpen(true);
-                    }}
-                    display={displayChoice}
-                  />
-                  {viewChoices &&
-                    !hideMoreActions &&
-                    (createSection || move || menuActions) && <MenuSeparator />}
-                  {!hideMoreActions && createSection && (
-                    <MenuItem
-                      disabled={!createSection.available}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        if (actionsTrigger.current)
-                          createSection.open(actionsTrigger.current);
-                      }}
-                    >
-                      <MenuIcon>
-                        <PlusIcon size={14} />
-                      </MenuIcon>
-                      Create workspace
-                    </MenuItem>
-                  )}
-                  {!hideMoreActions && move && (
-                    <>
-                      <MenuItem
-                        disabled={!move.up}
-                        onClick={() => {
-                          move.up?.();
-                          setMenuOpen(false);
-                        }}
-                      >
-                        <MenuIcon>
-                          <ArrowUpIcon size={14} />
-                        </MenuIcon>
-                        Move up
-                      </MenuItem>
-                      <MenuItem
-                        disabled={!move.down}
-                        onClick={() => {
-                          move.down?.();
-                          setMenuOpen(false);
-                        }}
-                      >
-                        <MenuIcon>
-                          <ArrowDownIcon size={14} />
-                        </MenuIcon>
-                        Move down
-                      </MenuItem>
-                    </>
-                  )}
-                  {!hideMoreActions &&
-                    menuActions?.(() => setMenuOpen(false), actionsTrigger)}
-
-                  {!hideMoreActions && canRemove && (
-                    <>
-                      <MenuSeparator />
-                      <MenuItem
-                        tone="danger"
-                        onClick={() => {
-                          setRemoveError("");
-                          setMenuOpen(false);
-                          setRemoveOpen(true);
-                        }}
-                      >
-                        <MenuIcon>
-                          <TrashIcon size={14} />
-                        </MenuIcon>
-                        Remove workspace
-                      </MenuItem>
-                    </>
-                  )}
-                </MenuPopup>
-              </MenuRoot>
-            )}
-            {headerActions}
-            {newMessage && (
-              <IconButton
-                hint="familiar"
-                size="compact"
-                aria-label="New message"
-                title="New message"
-                onClick={newMessage}
-                icon={<PlusIcon strokeWidth={2.5} size={15} />}
-              />
-            )}
-            {customFilterOpen && filter && (
-              <SidebarActiveDialog
-                seconds={
-                  filter.days === undefined ? undefined : filter.days * 86400
-                }
-                apply={async (seconds) => {
-                  try {
-                    await filter.change(seconds / 86400);
-                  } catch (cause) {
-                    // The dialog shows the failure; drop the card notice
-                    // behind it so the error isn't shown twice.
-                    filter.dismissError?.();
-                    throw cause;
-                  }
-                }}
-                close={() => {
-                  filter.dismissError?.();
-                  setCustomFilterOpen(false);
-                }}
-                finalFocus={actionsTrigger}
-              />
-            )}
-            {canRemove && (
-              <Dialog
-                size="compact"
-                open={removeOpen}
-                onOpenChange={setRemoveOpen}
-                dismissOnOutsideClick
-                preventClose={removing}
-                initialFocus={cancelRemove}
-                finalFocus={() =>
-                  actionsTrigger.current?.isConnected
-                    ? actionsTrigger.current
-                    : (removalFocus?.() ?? false)
-                }
-                title={`Remove ${title}?`}
-                description={`${channelCount === undefined ? "Assigned conversations" : `${channelCount} ${channelCount === 1 ? "conversation" : "conversations"}`} will return to their default sections.`}
-                actions={
-                  <>
-                    <Button
-                      ref={cancelRemove}
-                      type="button"
-                      disabled={removing}
-                      onClick={() => setRemoveOpen(false)}
-                    >
-                      Cancel
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      loading={removing}
-                      onClick={() => void remove()}
-                    >
-                      Remove workspace
-                    </Button>
-                  </>
-                }
-              >
-                {removeError && <p role="alert">{removeError}</p>}
-                {removing && (
-                  <p role="status" className="sr-only">
-                    Removing section and waiting for confirmation…
-                  </p>
-                )}
-              </Dialog>
-            )}
-            {createChannel && (
-              <IconButton
-                size="compact"
-                aria-label="Create channel"
-                title={
-                  createChannel.available
-                    ? "Create channel"
-                    : "Channel creation unavailable"
-                }
-                disabled={!createChannel.available}
-                onClick={(event) => createChannel.open(event.currentTarget)}
-                icon={<PlusIcon strokeWidth={2.5} size={15} />}
-              />
-            )}
-          </>
-        }
+        actions={inSubnav ? undefined : headingActions}
       >
-        {rename?.editing ? (
-          <SectionNameEditor
-            title={title}
-            save={rename.save}
-            stop={rename.stop}
-          />
+        {nameEditor && !inSubnav ? (
+          nameEditor
         ) : (
           <details open={open}>
             {/* biome-ignore lint/a11y/noStaticElementInteractions: summary has native keyboard activation. */}
@@ -428,18 +441,7 @@ export function SidebarSection({
                 })
               }
             >
-              <span className={styles.sectionLabel}>
-                {sectionKey === "starred" ? (
-                  <SidebarStarIcon />
-                ) : typeof icon === "string" && session ? (
-                  <SidebarGroupIcon icon={icon} session={session} />
-                ) : (
-                  icon
-                )}
-                <FadingLabel className={styles.sectionTitle}>
-                  {title}
-                </FadingLabel>
-              </span>
+              {titleLabel}
               <span
                 className={`${styles.sidebarIcon} ${styles.sectionChevron}`}
                 data-navigation-reveal=""
@@ -482,6 +484,25 @@ export function SidebarSection({
           <div>{children}</div>
         )}
       </div>
+      {heightScope && open && (
+        <SidebarSectionSubnav
+          card={sectionKey}
+          title={title}
+          label={titleLabel}
+          actions={inSubnav ? headingActions : undefined}
+          editor={inSubnav ? nameEditor : undefined}
+        >
+          {display === "icons" ? (
+            <div className={styles.cardTiles} data-card-display="icons">
+              <SidebarCardDisplayContext.Provider value="icons">
+                {children}
+              </SidebarCardDisplayContext.Provider>
+            </div>
+          ) : (
+            children
+          )}
+        </SidebarSectionSubnav>
+      )}
     </SidebarCardFrame>
   );
 }
@@ -498,6 +519,7 @@ function ResizableRows({
   children: ReactNode;
 }) {
   const [size, resize, toggle, tidy] = useSidebarCardSize(scope, card);
+  const subnav = useSidebarSubnav();
   return (
     <SidebarCardResize
       label={label}
@@ -505,6 +527,8 @@ function ResizableRows({
       onResize={resize}
       onToggle={toggle}
       tidy={tidy}
+      onSeeMore={subnav && ((opener) => subnav.show(card, opener))}
+      away={subnav?.card === card}
     >
       {children}
     </SidebarCardResize>

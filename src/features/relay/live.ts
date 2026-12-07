@@ -1,3 +1,8 @@
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 import {
   VERIFIED_PROFILE_MAX_SYNCS,
   verifiedProfileFilter,
@@ -2257,8 +2262,7 @@ export function subscribeRelayTraffic(
     },
     watchPresence(authors) {
       const next = livePresenceAuthors(authors);
-      if (closed || JSON.stringify(next) === JSON.stringify(presenceAuthors))
-        return;
+      if (closed || sameStrings(next, presenceAuthors)) return;
       presenceAuthors = next;
       const route = routes.get("presence");
       if (route) {
@@ -2364,8 +2368,7 @@ export function subscribeRelayTraffic(
       const nextJoined = liveJoined(next, batchable);
       if (
         closed ||
-        (JSON.stringify(next) === JSON.stringify(interests) &&
-          JSON.stringify(nextJoined) === JSON.stringify(joined))
+        (sameStrings(next, interests) && sameStrings(nextJoined, joined))
       )
         return;
       if (denying) {

@@ -85,7 +85,10 @@ import type {
 } from "../../features/agents/service";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { sessionPrompts } from "../../features/agents/session-prompts";
-import { withWakes } from "../../features/agents/session-usage";
+import {
+  withLauncherSessionIds,
+  withWakes,
+} from "../../features/agents/session-usage";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { Host } from "../../features/host/service";
@@ -106,7 +109,10 @@ import {
   worksElsewhere,
 } from "../../features/agent-harness/project";
 import { referencedSkills } from "../../features/agent-harness/referenced-folders";
-import type { Exclusive } from "../../features/agent-harness/acp/agent-sessions";
+import {
+  boundSession,
+  type Exclusive,
+} from "../../features/agent-harness/acp/agent-sessions";
 import {
   placeOf,
   sectionsOf,
@@ -114,6 +120,7 @@ import {
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import {
   bindSession,
+  parseBinding,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
 import {
@@ -559,6 +566,19 @@ export class GooseRuntime {
       sessions,
       standaloneSessions(this.agentStore, "goose", agent).list(),
     );
+  }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const [, saved] of localSessions(this.storage, agent).list()) {
+      const bound = boundSession(saved);
+      if (!bound || bound === "malformed") continue;
+      const binding = parseBinding(bound.value);
+      if (binding && !ids.has(bound.session))
+        ids.set(bound.session, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
   }
 
   /** What each of the agent's sessions started with. */

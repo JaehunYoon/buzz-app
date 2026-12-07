@@ -93,6 +93,8 @@ import { TargetOpenerProvider, WithTargetOpener } from "../conversation/opener";
 import { InlineText } from "../conversation/InlineText";
 import type {
   ConversationExtensions,
+  MessageAction,
+  MessageActionGroup,
   MessageRenderer,
   MessageSummaryActivity,
 } from "../conversation/contracts";
@@ -138,7 +140,6 @@ import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
   MenuIcon,
   MenuItem,
-  MenuSeparator,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
@@ -203,6 +204,7 @@ export type MessageRowProps = {
   startsThreads?: boolean;
   threadOpen?: boolean | undefined;
   quickControls?: ReactNode;
+  /** Replaces the message management items: pin, edit, delete and follow. */
   overflowItems?: ReactNode;
   layout?: "timeline" | "thread" | "continuation";
   /** A nested reply: the small avatar in bubbles, the chosen size in a flat list. */
@@ -735,22 +737,19 @@ function MessageRowContent({
       ? session?.messages.report
       : undefined;
   const reportItem = openReport && report && (
-    <>
-      <MenuSeparator />
-      <MenuItem
-        onClick={() =>
-          openReport({
-            report: (type, note) => report(row.id, type, note),
-            finalFocus: menuTrigger,
-          })
-        }
-      >
-        <MenuIcon>
-          <FlagIcon />
-        </MenuIcon>
-        Report
-      </MenuItem>
-    </>
+    <MenuItem
+      onClick={() =>
+        openReport({
+          report: (type, note) => report(row.id, type, note),
+          finalFocus: menuTrigger,
+        })
+      }
+    >
+      <MenuIcon>
+        <FlagIcon />
+      </MenuIcon>
+      Report
+    </MenuItem>
   );
   const activateAction = (action: RowAction) => {
     if (
@@ -768,12 +767,15 @@ function MessageRowContent({
   };
   // Each part that shows actions reads them itself, so a plugin that
   // re-registers an action renders only the parts that show it.
-  const actionItems = (contextMenu: boolean) => (
+  const actionItems = (group: MessageActionGroup, contextMenu: boolean) => (
     <RowActions
       registry={extensions?.actions}
       row={row}
       session={session}
-      select={(action) => action.placement !== "toolbar" || contextMenu}
+      select={(action) =>
+        actionGroup(action) === group &&
+        (action.placement !== "toolbar" || contextMenu)
+      }
       render={(action) =>
         action.placement === "menu" && session && extensions?.actions ? (
           <ContributionBoundary key={contributionKey(action)} fallback={null}>
@@ -1100,6 +1102,10 @@ function MessageRowContent({
       />
     </span>
   );
+  const managementItems = (group: "more" | "edit") =>
+    session && overflowItems === undefined ? (
+      <MessageManagementItems row={row} session={session} group={group} />
+    ) : undefined;
   const messageActions = (target?: ReactElement, withToolbar?: boolean) => (
     <MessageActionBar
       withToolbar={withToolbar}
@@ -1200,22 +1206,25 @@ function MessageRowContent({
             ) : undefined)}
         </>
       }
-      leadingItems={
-        session ? (
-          <MessageReadStateItem row={row} session={session} />
-        ) : undefined
-      }
-      overflowItems={
-        <>
-          {overflowItems ??
-            (session ? (
-              <MessageManagementItems row={row} session={session} />
-            ) : undefined)}
-          {actionItems(!!target)}
-          {activityItem}
-          {reportItem}
-        </>
-      }
+      menuItems={{
+        primary: (
+          <>
+            {session && <MessageReadStateItem row={row} session={session} />}
+            {actionItems("primary", !!target)}
+          </>
+        ),
+        share: actionItems("share", !!target),
+        edit: managementItems("edit"),
+        more: (
+          <>
+            {managementItems("more")}
+            {overflowItems}
+            {activityItem}
+            {actionItems("more", !!target)}
+          </>
+        ),
+        report: reportItem,
+      }}
     >
       {target}
     </MessageActionBar>
@@ -2554,14 +2563,20 @@ function useRowActions(
     matchedChanges = changes.current;
     const next =
       all !== none && session
-        ? all.filter((action) => {
-            if (!select(action)) return false;
-            try {
-              return action.matches(row, session);
-            } catch {
-              return false; // A broken optional action leaves the menu usable.
-            }
-          })
+        ? all
+            .filter((action) => {
+              if (!select(action)) return false;
+              try {
+                return action.matches(row, session);
+              } catch {
+                return false; // A broken optional action leaves the menu usable.
+              }
+            })
+            .sort(
+              (a, b) =>
+                actionOrder(a) - actionOrder(b) ||
+                (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+            )
         : none;
     const last = shown.current;
     if (
@@ -2632,6 +2647,11 @@ function RowActions({
 }) {
   return useRowActions(registry, row, session, select).map(render);
 }
+const actionOrder = (action: MessageAction) =>
+  Number.isFinite(action.order) ? (action.order ?? 0) : 0;
+// A group this host does not know, from a newer plugin, joins the default.
+const actionGroup = ({ group }: MessageAction): MessageActionGroup =>
+  group === "primary" || group === "share" ? group : "more";
 const noLibrary = () => undefined;
 // A failed player can still report paused false.
 const playingIn = (list: Element) =>

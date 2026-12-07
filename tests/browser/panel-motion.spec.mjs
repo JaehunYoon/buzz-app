@@ -103,14 +103,11 @@ test("joined header seams, drag feedback, and pointer-only overlay motion", asyn
   await close.click();
   await expect(dock).toHaveCount(0);
 
-  // The hit target starts at the conversation card's edge, after the gap
-  // that separates it from the sidebar; the painted capsule stays centered on
-  // it. This keeps the sidebar's scrollbar and actions clear of the target.
+  // The grip is painted at the conversation edge while its target spans the sidebar edge.
   const navigation = page.getByRole("navigation", {
     name: "Subscribed channels",
   });
   const scrollBounds = await navigation.boundingBox();
-  const resizeBounds = await resize.boundingBox();
   const sidebarBounds = await page
     .getByRole("complementary", { name: "Sidebar", exact: true })
     .boundingBox();
@@ -130,19 +127,16 @@ test("joined header seams, drag feedback, and pointer-only overlay motion", asyn
         Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
     );
   expect(mainBounds.x).toBeCloseTo(sidebarBounds.x + sidebarBounds.width + gap);
-  const railCenter = resizeBounds.x;
-  expect(railCenter).toBeCloseTo(mainBounds.x);
-  // The scrollport reaches the sidebar's edge, a card gap before the target.
+  // The scrollport reaches the sidebar's edge.
   expect(scrollBounds.x + scrollBounds.width).toBeCloseTo(
     sidebarBounds.x + sidebarBounds.width,
   );
-  expect(railCenter - (scrollBounds.x + scrollBounds.width)).toBeCloseTo(gap);
   const capsuleCenter = await resize.evaluate(
     (el) =>
       el.getBoundingClientRect().left +
       Number.parseFloat(getComputedStyle(el, "::after").left),
   );
-  expect(capsuleCenter).toBeCloseTo(railCenter);
+  expect(capsuleCenter).toBeCloseTo(mainBounds.x);
   expect(
     await navigation.evaluate((el) => {
       const frame = el.parentElement;

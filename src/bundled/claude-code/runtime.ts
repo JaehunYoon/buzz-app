@@ -135,6 +135,7 @@ import {
   inferenceBundle,
   isBuzzUuid,
   isHex64,
+  parseBinding,
   type SessionEvent,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
@@ -152,7 +153,10 @@ import {
 } from "./transcript";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
-import { withWakes } from "../../features/agents/session-usage";
+import {
+  withLauncherSessionIds,
+  withWakes,
+} from "../../features/agents/session-usage";
 
 /** The effort levels Claude lists, which a session can switch to between
  * turns. Claude runs `max` as `xhigh` in a stream-json session, so it is not
@@ -1082,6 +1086,17 @@ export class ClaudeRuntime {
       sessions,
       standaloneSessions(this.storage, "claude-code", agent).list(),
     );
+  }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const [, saved] of this.savedSessions(agent).list()) {
+      const binding = parseBinding(saved.gateway);
+      if (binding && !ids.has(saved.id))
+        ids.set(saved.id, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
   }
   /** What each of the agent's sessions started with. */
   private prompts(agent: AgentKey) {

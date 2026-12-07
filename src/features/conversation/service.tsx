@@ -6,6 +6,7 @@ import {
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
+import { EmbeddedNewChat } from "../solo/EmbeddedNewChat";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import {
@@ -42,6 +43,7 @@ import type {
   ContributionReader,
   PageTabsProps,
   ConversationWorkspaceProps,
+  NewChatProps,
   SendGate,
   WorkspaceSlots,
 } from "./contracts";
@@ -154,6 +156,8 @@ export type Conversation = {
     /** The page's content as the first tab, beside conversations it opens;
      * absent until a plugin provides the tab workspace, as Channels does. */
     readonly Tabs?: ((props: PageTabsProps) => ReactNode) | undefined;
+    /** Native ordinary Solo New chat, when the host provides it. */
+    readonly NewChat?: ((props: NewChatProps) => ReactNode) | undefined;
     /** A permanent conversation with a side pane; supplied by Channels. */
     readonly Workspace?:
       | ((props: ConversationWorkspaceProps) => ReactNode)
@@ -387,6 +391,14 @@ export class ConversationService extends Service implements Conversation {
       ),
       ReplyBranch,
       ReplySummary,
+      NewChat: (props: NewChatProps) => (
+        <EmbeddedNewChat
+          {...props}
+          relay={this.ctx.relay}
+          navigation={this.ctx.navigation}
+          extensions={this}
+        />
+      ),
       get Tabs() {
         return tabs.snapshot().length ? Tabs : undefined;
       },
@@ -436,6 +448,9 @@ export class ConversationService extends Service implements Conversation {
       (value.marker !== undefined && typeof value.marker !== "function")
     )
       throw new Error("A message action needs a matcher");
+    // An unknown group is not an error: an older host files it under `more`.
+    if (value.order !== undefined && typeof value.order !== "number")
+      throw new Error("A message action order must be a number");
     this.actionEntries.register(this.ctx, value);
   }
   registerIdentityMark(value: IdentityMark) {
