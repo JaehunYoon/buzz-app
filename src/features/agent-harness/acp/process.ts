@@ -657,24 +657,28 @@ export class AcpProcess {
     ]).finally(() => clearTimeout(timer));
   }
 
-  /** Sends a request and resolves with its result. When the harness does not
-   * answer within `timeout` ms it is stopped, which fails its sessions. */
-  request(method: string, params: Record<string, unknown>, timeout?: number) {
+  /** A numeric timeout stops the harness. A reply deadline expires only this request. */
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    timeout?: number | { replyMs: number },
+  ) {
     const { label } = this.hooks;
     if (!this.alive)
       return Promise.reject(new Error(`${label} is not running`));
     const id = ++this.requests;
     const answer = new Promise<unknown>((resolve, reject) => {
       if (timeout === undefined) return this.calls.set(id, { resolve, reject });
+      const limit = typeof timeout === "number" ? timeout : timeout.replyMs;
       const timer = setTimeout(() => {
         this.calls.delete(id);
         reject(
           new Error(
-            `${label} did not answer ${method} in ${Math.round(timeout / 1000)}s`,
+            `${label} did not answer ${method} in ${Math.round(limit / 1000)}s`,
           ),
         );
-        void this.kill();
-      }, timeout);
+        if (typeof timeout === "number") void this.kill();
+      }, limit);
       this.calls.set(id, {
         resolve: (result) => {
           clearTimeout(timer);

@@ -310,6 +310,7 @@ export type AcpHooks = Readonly<{
       sessionId: string,
       runId: string,
       text: string,
+      receiptDeadline?: { replyMs: number },
     ): Promise<void>;
   }>;
   /** Puts a session on `want` before a turn, keeping `session.chosen` to

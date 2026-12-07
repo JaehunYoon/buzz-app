@@ -72,6 +72,8 @@ function fakeHarness(
     exitCode?: number;
     /** Turns stay open until finished. */
     hold?: boolean;
+    /** Steer requests wait in `steerReplies` until the test answers. */
+    holdSteer?: boolean;
     /** Session ids name their process, and a cancel ends its session's turn. */
     cancels?: boolean;
     /** Kill asks it to stop, and it never exits. */
@@ -128,6 +130,7 @@ function fakeHarness(
     options.holdReopen === true ||
     options.configOptions !== undefined;
   const closes: (() => void)[] = [];
+  const steerReplies: (() => void)[] = [];
   let servers = 0;
   let rejectPrompts = options.rejectPrompts ?? 0;
   const serve = async (): Promise<HostMcpServer> => {
@@ -291,7 +294,8 @@ function fakeHarness(
             const turn = running.get(String(params.sessionId));
             if (turn && `run-${turns.indexOf(turn) + 1}` === params.runId) {
               turn.steered.push(String(params.text));
-              reply(id, {});
+              if (options.holdSteer) steerReplies.push(() => reply(id, {}));
+              else reply(id, {});
             } else
               send({ id, error: { code: -32602, message: "No active run" } });
           }
@@ -308,7 +312,17 @@ function fakeHarness(
   };
   const sent = (method: string) =>
     received.filter((message) => message.method === method);
-  return { spawn, serve, started, received, turns, sent, reopens, closes };
+  return {
+    spawn,
+    serve,
+    started,
+    received,
+    turns,
+    sent,
+    reopens,
+    closes,
+    steerReplies,
+  };
 }
 
 const start = (
@@ -626,57 +640,84 @@ describe("a session with a steering hook", () => {
     await expect(Promise.all([first, second])).resolves.toHaveLength(2);
   });
 
-  it("records a successful steer that Stop overlapped", async () => {
-    const accepted = deferred();
-    const steering = deferred();
-    const harness = fakeHarness({ hold: true });
-    const acp = await start(
-      harness,
-      {},
-      {
-        ...HOOKS,
-        steering: {
-          runId: (update) =>
-            update.sessionUpdate === "announce" ? String(update.runId) : null,
-          steer: async () => {
-            steering.resolve();
-            await accepted.promise;
+  it.each([true, false])(
+    "settles a stopped saved steer without blocking the next turn (receipt: %s)",
+    async (reply) => {
+      vi.useFakeTimers();
+      const harness = fakeHarness({ hold: true, holdSteer: true });
+      const acp = await start(
+        harness,
+        {},
+        {
+          ...HOOKS,
+          steering: {
+            runId: (update) =>
+              update.sessionUpdate !== "run"
+                ? null
+                : typeof update.runId === "string"
+                  ? update.runId
+                  : undefined,
+            steer: async (process, sessionId, runId, text, receiptDeadline) => {
+              await process.request(
+                "steer",
+                { sessionId, runId, text },
+                receiptDeadline,
+              );
+            },
           },
         },
-      },
-    );
-    try {
-      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
-      const first = session.send("first");
-      await flush();
-      session.update({ sessionUpdate: "announce", runId: "run-1" });
-      const delivered = vi.fn();
-      const acknowledged = vi.fn();
-      const settled = vi.fn();
-      const second = session
-        .send("second", {
-          dispatching: async () => true,
-          delivered,
-          acknowledged,
-        })
-        .then(settled);
-      await steering.promise;
-      session.interrupt();
-      const third = session.send("third");
-      harness.turns[0]?.finish();
-      await flush();
-      expect(settled).not.toHaveBeenCalled();
-      accepted.resolve();
-      await flush();
-      expect(delivered).toHaveBeenCalledOnce();
-      expect(acknowledged).not.toHaveBeenCalled();
-      harness.turns[1]?.finish();
-      await Promise.all([first, second, third]);
-    } finally {
-      accepted.resolve();
-      await acp.stop();
-    }
-  });
+      );
+      try {
+        const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+        const first = session.send("first");
+        await vi.advanceTimersByTimeAsync(0);
+        const delivered = vi.fn();
+        const acknowledged = vi.fn();
+        const settled = vi.fn();
+        const second = session
+          .send("second", {
+            dispatching: async () => true,
+            delivered,
+            acknowledged,
+          })
+          .then(settled);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(harness.turns[0]?.steered).toEqual(["second"]);
+
+        session.interrupt();
+        const third = session.send("third");
+        harness.turns[0]?.finish(undefined, "cancelled");
+        await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
+        expect(settled).not.toHaveBeenCalled();
+        expect(harness.turns.map((turn) => turn.text)).toEqual(["first"]);
+
+        if (reply) harness.steerReplies[0]?.();
+        await vi.advanceTimersByTimeAsync(1);
+        if (reply) {
+          expect(delivered).toHaveBeenCalledOnce();
+        } else {
+          expect(delivered).not.toHaveBeenCalled();
+          expect(settled).toHaveBeenCalledWith(
+            expect.objectContaining({
+              ok: false,
+              error: expect.stringContaining("may not have taken the steer"),
+            }),
+          );
+          expect(settled.mock.calls[0]?.[0].undelivered).toBeUndefined();
+        }
+        expect(acknowledged).not.toHaveBeenCalled();
+        expect(harness.turns.map((turn) => turn.text)).toEqual([
+          "first",
+          "third",
+        ]);
+        harness.turns[1]?.finish();
+        await expect(third).resolves.toMatchObject({ ok: true });
+        await Promise.all([first, second]);
+      } finally {
+        await acp.stop();
+      }
+    },
+  );
 });
 
 describe("a session without hooks", () => {
