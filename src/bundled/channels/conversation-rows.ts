@@ -11,7 +11,7 @@ export function needsYou(row: Element) {
 }
 
 /** Whether a row shows unread: it needs you, or it is bold with ordinary
- * backlog. Unread stepping stops at either, like Slack's. */
+ * backlog. Unread stepping stops at either. */
 const showsUnread = (row: Element) =>
   needsYou(row) || row.querySelector("[data-channel-unread]") !== null;
 
