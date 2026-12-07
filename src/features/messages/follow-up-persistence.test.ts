@@ -610,6 +610,16 @@ it("restores an interrupted send's text and upload, then removes its row without
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
+it("joins a repeated restore instead of reporting another window", async () => {
+  const { restarted, id } = await interruptedRow();
+  const take = vi.fn(() => () => {});
+  const first = restarted.queue.recover(id, take);
+  const second = restarted.queue.recover(id, take);
+  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+  expect(take).toHaveBeenCalledOnce();
+  expect(() => restarted.queue.edit(id)).toThrow();
+});
+
 it("keeps an interrupted row when the composer declines it", async () => {
   const { restarted, id } = await interruptedRow();
   await expect(restarted.queue.recover(id, () => false)).resolves.toBe(false);

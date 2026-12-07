@@ -57,6 +57,7 @@ function createQueue(session: RelaySession) {
   let sequence = Date.now();
   const waits = new Map<string, Wait[]>();
   const edits = new Set<string>();
+  const recovering = new Map<string, Promise<boolean>>();
   // Persist completion of our handoffs so other windows can recognize it.
   const handoffs = new Map<string, FollowUpHandoff>();
   const settlingHandoffs = new Set<string>();
@@ -1058,7 +1059,8 @@ function createQueue(session: RelaySession) {
         !storage ||
         entry.sending ||
         publishing.has(id) ||
-        edits.has(id)
+        edits.has(id) ||
+        recovering.has(id)
       )
         throw new Error("This queued message is no longer available to edit.");
       const originalText = entry.text;
@@ -1121,78 +1123,85 @@ function createQueue(session: RelaySession) {
      * row. Nothing is sent. `take` returns false to keep the row, or an undo
      * for when the row cannot be removed. A row with an Outbox receipt stays
      * with the Outbox, which owns its delivery and Retry. */
-    async recover(
+    recover(
       id: string,
       take: (message: FollowUpMessage) => false | (() => void),
-    ) {
-      const entry = entries.find((item) => item.id === id);
-      const outbox = session.outbox;
-      const unavailable = () =>
-        new Error("This queued message is no longer available to restore.");
-      if (
-        !entry?.message ||
-        !storage ||
-        !outbox ||
-        !navigator.locks ||
-        entry.sending ||
-        entry.deliveryId ||
-        publishing.has(id) ||
-        edits.has(id)
-      )
-        throw unavailable();
-      let locked = false;
-      let taken = false;
-      await storage.tryLock(id, async () => {
-        locked = true;
-        if (!entries.includes(entry) || publishing.has(id) || edits.has(id))
+    ): Promise<boolean> {
+      // A repeated Restore joins the one already in progress.
+      const current = recovering.get(id);
+      if (current) return current;
+      const run = (async () => {
+        const entry = entries.find((item) => item.id === id);
+        const outbox = session.outbox;
+        const unavailable = () =>
+          new Error("This queued message is no longer available to restore.");
+        if (
+          !entry?.message ||
+          !storage ||
+          !outbox ||
+          !navigator.locks ||
+          entry.sending ||
+          entry.deliveryId ||
+          publishing.has(id) ||
+          edits.has(id)
+        )
           throw unavailable();
-        const saved = storage.load().find((row) => row.id === id);
-        if (!saved) {
-          restore();
-          emit();
-          throw unavailable();
-        }
-        await outbox.ready();
-        const receipt = await outbox.recovery(followUpRecovery(id).key);
-        if (!entries.includes(entry)) throw unavailable();
-        if (receipt) {
-          entry.deliveryId = receipt.event.id;
-          entry.sending = true;
-          entry.interrupted = false;
-          entries = [...entries];
-          emit();
+        let locked = false;
+        let taken = false;
+        await storage.tryLock(id, async () => {
+          locked = true;
+          if (!entries.includes(entry) || publishing.has(id) || edits.has(id))
+            throw unavailable();
+          const saved = storage.load().find((row) => row.id === id);
+          if (!saved) {
+            restore();
+            emit();
+            throw unavailable();
+          }
+          await outbox.ready();
+          const receipt = await outbox.recovery(followUpRecovery(id).key);
+          if (!entries.includes(entry)) throw unavailable();
+          if (receipt) {
+            entry.deliveryId = receipt.event.id;
+            entry.sending = true;
+            entry.interrupted = false;
+            entries = [...entries];
+            emit();
+            throw new Error(
+              "This message is already being delivered. Check it in the conversation.",
+            );
+          }
+          if (!saved.sending) {
+            entry.interrupted = false;
+            entries = [...entries];
+            emit();
+            throw unavailable();
+          }
+          const undo = take(saved);
+          if (!undo) return;
+          try {
+            storage.remove(id);
+          } catch (error) {
+            undo();
+            throw error;
+          }
+          taken = true;
+        });
+        if (!locked)
           throw new Error(
-            "This message is already being delivered. Check it in the conversation.",
+            "This message may be sending in another window. Reload to see its delivery.",
           );
-        }
-        if (!saved.sending) {
-          entry.interrupted = false;
-          entries = [...entries];
-          emit();
-          throw unavailable();
-        }
-        const undo = take(saved);
-        if (!undo) return;
-        try {
-          storage.remove(id);
-        } catch (error) {
-          undo();
-          throw error;
-        }
-        taken = true;
-      });
-      if (!locked)
-        throw new Error(
-          "This message may be sending in another window. Reload to see its delivery.",
-        );
-      if (!taken) return false;
-      requested.delete(id);
-      passing.delete(id);
-      entries = entries.filter((item) => item !== entry);
-      emit();
-      reconcileDelivery();
-      pump();
-      return true;
+        if (!taken) return false;
+        requested.delete(id);
+        passing.delete(id);
+        entries = entries.filter((item) => item !== entry);
+        emit();
+        reconcileDelivery();
+        pump();
+        return true;
+      })().finally(() => recovering.delete(id));
+      recovering.set(id, run);
+      return run;
     },
     sendNow(id: string, beforePublish?: () => void) {
       const entry = entries.find((item) => item.id === id);

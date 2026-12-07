@@ -2534,7 +2534,11 @@ function Composer({
           completion.invalidate();
           for (const attachment of message.attachments)
             attachments.store.addUploaded(attachment);
-          const next = mentionDraft(message.text);
+          // Recipients, picks and references are chosen again at send, as
+          // after Edit; the forward is part of the message itself.
+          const next = message.forward
+            ? { ...mentionDraft(message.text), forward: message.forward }
+            : mentionDraft(message.text);
           saveDraft(next);
           field.reset(next);
           setLinkEdit(null);
