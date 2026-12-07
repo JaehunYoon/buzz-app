@@ -92,6 +92,8 @@ export type SearchMessage = Readonly<{
   mentioned: PreviewMentions;
   /** The thread a reply belongs to, from its signed tags. */
   threadRootId?: string;
+  /** `has:link` matches it (`eventHasLink`). */
+  hasLink?: true;
 }>;
 
 /** Message kinds search returns: chat, agent and diff messages. Ranked
@@ -119,6 +121,13 @@ function eventBody(event: IndexedEvent) {
   return content.includes("![") || urls.size
     ? projectMarkdownAttachments(content, urls)
     : { content, seams: [] };
+}
+
+/** Whether `has:link` matches an indexed event: a link in its body as the
+ * conversation renders it, with attachments projected out whether or not it
+ * mentions anyone. A patch renders as a diff, not links. */
+export function eventHasLink(event: IndexedEvent) {
+  return event.kind !== 40008 && messageHasLink(eventBody(event).content);
 }
 
 /** An indexed event's text as it reads, without Markdown syntax and with
@@ -209,6 +218,7 @@ export function searchMessageFromEvent(
     text,
     mentioned: eventMentions(event),
     ...(root ? { threadRootId: root } : {}),
+    ...(eventHasLink(event) ? { hasLink: true as const } : {}),
   };
 }
 
@@ -350,7 +360,7 @@ export function useSearchMessages(
     (message: SearchMessage) =>
       (!direct || direct.includes(message.channelId)) &&
       (!limits.thread || !!message.threadRootId) &&
-      (!limits.link || messageHasLink(message.mentioned.content)),
+      (!limits.link || !!message.hasLink),
     [direct, limits.thread, limits.link],
   );
   const unresolvedChannel =

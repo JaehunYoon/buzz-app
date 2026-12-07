@@ -13,10 +13,50 @@ import {
 } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
 import {
+  eventHasLink,
   noConstraints,
   PAGE_SIZE,
   useSearchMessages,
 } from "./useSearchMessages";
+
+it.each([
+  { mention: false, expected: false },
+  { mention: true, expected: false },
+])(
+  "has:link skips an imeta attachment whether or not it mentions someone (mention=$mention)",
+  ({ mention, expected }) => {
+    const url = "https://files.example.com/report.pdf";
+    const mentioned = "a".repeat(64);
+    const event = {
+      kind: 9,
+      content: `${mention ? "@Ann " : ""}[report.pdf](${url})`,
+      tags: [
+        ["imeta", `url ${url}`, "m application/pdf"],
+        ...(mention ? [["p", mentioned]] : []),
+      ],
+    };
+    expect(eventHasLink(event)).toBe(expected);
+    expect(
+      eventHasLink({
+        ...event,
+        content: `${event.content} https://example.com`,
+      }),
+    ).toBe(true);
+  },
+);
+
+it("has:link never matches a patch's raw text", () => {
+  expect(
+    eventHasLink({
+      kind: 40008,
+      content: "+see https://example.com",
+      tags: [],
+    }),
+  ).toBe(false);
+  expect(
+    eventHasLink({ kind: 9, content: "see https://example.com", tags: [] }),
+  ).toBe(true);
+});
 
 it.each([
   { count: 0, scope: "crew", dropped: false },
