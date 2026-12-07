@@ -212,7 +212,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     const savedBitties = () =>
       JSON.parse(values.get("buzzodz.plugins.v1")).enabled[bittiesId];
     assert.equal(hasBitties(), false);
-    assert.equal(savedBitties(), false);
+    assert.equal(savedBitties(), undefined);
     await services.plugins.change("enable", bittiesId);
     await vi.waitFor(() => assert.equal(hasBitties(), true));
     assert.equal(

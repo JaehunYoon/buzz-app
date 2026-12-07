@@ -31,8 +31,8 @@ Never use `git stash`; worktrees share one stash list.
 
 - **Plugins first.** A new public feature that fits the plugin API starts as a
   plugin in [buzz-plugins](https://github.com/block/buzz-plugins). Bundling a
-  plugin here needs a core maintainer's agreement each time. When turning a
-  shipped plugin off by default, follow [plugin defaults](docs/plugin-defaults.md).
+  plugin here needs a core maintainer's agreement each time. When changing a
+  shipped plugin's default, follow [plugin defaults](docs/plugin-defaults.md).
 - **Help guide.** When a change makes a significant product change, update
   [the help guide](docs/buzz-help.md). Agents answer product questions from it,
   so keep it short.
