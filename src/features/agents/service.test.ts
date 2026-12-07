@@ -37,11 +37,7 @@ import type { AgentToolAuthority, AgentToolProof } from "./tool-operation";
 import { callAttentionTool } from "../../buzz-mcp/attention";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { callTool } from "../../buzz-mcp/tools";
-import {
-  createLocalAgentActivity,
-  type LocalWork,
-  type WorkOutcome,
-} from "./local-activity";
+import type { LocalWork, WorkOutcome } from "./local-activity";
 import { createHash } from "node:crypto";
 import {
   mkdtemp,
@@ -97,7 +93,6 @@ import {
   AgentsService,
   type AgentType,
   type AgentVoiceSeat,
-  type ConfigBinding,
   type Delivery,
   type StandaloneTurn,
   type Trigger,
@@ -106,14 +101,11 @@ import {
   HOSTED_INSTRUCTIONS_CHANGED,
   teamPrompt,
 } from "./service";
-import {
-  DecisionsService,
-  type DecisionFailure,
-  type DecisionRequest,
-  type DecisionResult,
+import type {
+  DecisionFailure,
+  DecisionRequest,
+  DecisionResult,
 } from "../decisions/service";
-import { TypeSafeKey } from "../../bundled/typesafe/key";
-import { typesafeProvider } from "../../bundled/typesafe";
 import {
   CATCH_UP_PREFIX,
   MENTIONS,
@@ -132,7 +124,6 @@ import {
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import { memoryStorage } from "./test-fakes";
-import type { WakeSummary } from "./attention-objects";
 import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
 import { NoTeamChannel, type TeamSent } from "./team-ops";
@@ -143,7 +134,6 @@ import { readTeams, writeTeams, type AgentRecord } from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
-  type DeviceSettings,
   type SettingValue,
 } from "../../shared/device-settings";
 import {
@@ -185,6 +175,7 @@ import {
 } from "./recommended";
 import { projectTemplateId, workspaceCanvas } from "../solo/workspace";
 
+import { type Config, echo, setup, showAttention } from "./service-setup";
 /** The tag that the echo type's default watch matches. */
 const DEPLOY = ["t", "deploy"];
 /** A message the echo type's default watch matches. */
@@ -262,269 +253,6 @@ vi.mock("./agent-share", () => ({ unshare: records.unshare }));
 const unfinishedDelete = (detail?: string) =>
   `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
 const UNFINISHED = unfinishedDelete();
-
-type Config = { reply: string };
-/** Turns on a plugin that shows Attention, as the Attention plugin does. */
-const showAttention = (ctx: Context, revision: string) =>
-  ctx
-    .extend({ pluginOwner: Object.freeze({ id: "buzz.watching", revision }) })
-    .plugin({
-      inject: ["agents"],
-      apply: (scope: Context) => scope.agents.controlAttention(),
-    });
-async function setup({
-  storage = memoryStorage() as AgentStore,
-  identities = [] as AgentIdentity[],
-  listed = [] as RelayEvent[],
-  history = [] as RelayEvent[],
-  pendingChannels = [] as string[],
-  timeoutMs = 60_000,
-  runOnce = undefined as AgentType<Config>["runOnce"],
-  voice = undefined as AgentType<Config>["voice"],
-  jev = undefined as FakeJev | undefined,
-  binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
-  sessionControls = undefined as
-    | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
-    | undefined,
-  resumes = false,
-  invocationRouting = false,
-  supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
-  /** Settings the type syncs across devices. */
-  syncedSettings = undefined as AgentType<Config>["syncedSettings"],
-  protection = undefined as true | undefined,
-  protectionUnavailable = undefined as string | undefined,
-  retire = undefined as AgentType<Config>["retire"],
-  readFile = undefined as AgentType<Config>["readFile"],
-  /** How `run` answers, from the first delivery on. */
-  answer = undefined as AgentType<Config>["run"],
-  pluginActive = (): boolean => true,
-  subscribePlugin = (_listener: () => void) => () => {},
-  /** Whether the Attention plugin is on once startup is over. */
-  attention = true,
-  /** Whether another plugin is still starting after setup, so startup is not
-   * over. */
-  starting = false,
-  /** The Buzz settings agents' runs can change. */
-  deviceSettings = undefined as DeviceSettings | undefined,
-  /** The echo type's plugin revision: "bundled" for a bundled harness. */
-  revision = "one",
-  /** The example type's id, "echo" unless a test needs a real harness's. */
-  typeId = "echo",
-  conversationFolders = undefined as true | undefined,
-  conversationSections = undefined as true | undefined,
-  execution = undefined as true | undefined,
-  /** The base prompt sections the example plugin's manifest declares. */
-  promptSections = [] as readonly string[],
-  sessions = undefined as AgentType<Config>["sessions"],
-  /** Extends the community's session and the native fake before anything
-   * binds them. */
-  extend = undefined as
-    | ((fakes: {
-        session: ReturnType<typeof fakeRelay>["session"];
-        native: ReturnType<typeof fakeNative>;
-      }) => void)
-    | undefined,
-} = {}) {
-  const ctx = new Context();
-  let settled = false;
-  // As the plugin runtime does, startup's end notifies status listeners.
-  const statusListeners = new Set<() => void>();
-  const settle = () => {
-    settled = true;
-    for (const listener of statusListeners) listener();
-  };
-  /** The plugins that are active, by id. */
-  const owners = new Map<string, NonNullable<Context["pluginOwner"]>>();
-  /** The plugins that are on and not active: starting, or failed to start. */
-  const inactive = new Set<string>();
-  ctx.provide("pluginStatus", {
-    isActive: pluginActive,
-    promptSections: (id) => owners.get(id)?.agentPromptSections,
-    on: (id) => owners.has(id) || inactive.has(id),
-    subscribe: (listener: () => void) => {
-      statusListeners.add(listener);
-      const stop = subscribePlugin(listener);
-      return () => {
-        statusListeners.delete(listener);
-        stop();
-      };
-    },
-    settled: () => settled,
-  });
-  const fake = fakeRelay();
-  const second = fakeRelay("https://other.example.test");
-  const client = fakeCommunities(fake, second);
-  const native = fakeNative(identities);
-  extend?.({ session: fake.session, native });
-  fake.listed.push(...listed);
-  fake.history.push(...history);
-  for (const id of pendingChannels) fake.pending.add(id);
-  const authorize = vi.fn(
-    async (_: string, __: AbortSignal) =>
-      ["auth", viewer, "", "f".repeat(128)] as const,
-  );
-  const activity = createLocalAgentActivity();
-  // The TypeSafe plugin on the real decisions service, over a fake key store.
-  const decisions = jev ? new DecisionsService(ctx, undefined) : undefined;
-  const typesafe = jev ? new TypeSafeKey(jev) : undefined;
-  if (typesafe) {
-    typesafe.load();
-    await ctx
-      .extend({ pluginOwner: { id: "buzz.typesafe", revision: "one" } })
-      .plugin((scope) =>
-        scope.decisions.registerProvider(typesafeProvider(typesafe)),
-      )
-      .await();
-  }
-  const service = new AgentsService(
-    ctx,
-    client.communities,
-    native,
-    storage,
-    authorize,
-    activity,
-    decisions,
-    binding,
-    deviceSettings,
-  );
-  const example = Object.freeze({
-    id: "example",
-    revision,
-    agentPromptSections: promptSections,
-  });
-  owners.set(example.id, example);
-  const plugin = ctx.extend({ pluginOwner: example });
-  const run =
-    vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
-  const type: AgentType<Config> = {
-    ...(invocationRouting ? { invocationRouting: true } : {}),
-    ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
-    id: typeId,
-    title: "Echo",
-    timeoutMs,
-    adopt: (carry, saved) => ({ reply: carry.instructions ?? saved.reply }),
-    carry: ({ reply }) => ({ instructions: reply, workspace: "~/echo" }),
-    describeMigration: () => [
-      { id: "model", label: "Model", isOverride: true },
-      { id: "thinking", label: "Thinking", isOverride: true },
-      {
-        id: "sessions",
-        label: "Sessions",
-        isOverride: true,
-        unchangedKey: "channel",
-      },
-      {
-        id: "equivalent",
-        label: "Equivalent setting",
-        isOverride: true,
-        unchangedKey: "same",
-      },
-      { id: "default", label: "Default setting", isOverride: false },
-    ],
-    defaults: () => ({
-      config: { reply: "ok" },
-      attention: {
-        "interest/default": { type: "interest", instructions: "Be brief." },
-        "watch/channel": {
-          type: "event",
-          interest_id: "default",
-          enabled: true,
-          since: 1,
-          channels: [channel],
-          kinds: [9],
-          tags: { t: ["deploy"] },
-        },
-      },
-    }),
-    models: async () => ({
-      current: "fast",
-      models: [
-        {
-          id: "fast",
-          label: "Fast",
-          efforts: [
-            { id: "low", label: "Low" },
-            { id: "high", label: "High" },
-          ],
-        },
-        { id: "deep", label: "Deep", efforts: [{ id: "max", label: "Max" }] },
-      ],
-    }),
-    run,
-    ...(voice ? { voice } : {}),
-    ...(protection ? { protection } : {}),
-    ...(protectionUnavailable ? { protectionUnavailable } : {}),
-    ...(retire ? { retire } : {}),
-    ...(readFile ? { readFile } : {}),
-    ...(runOnce ? { runOnce } : {}),
-    ...(sessionControls
-      ? {
-          sessionControls: {
-            scope: () => "thread" as const,
-            subscribe: () => () => {},
-            ...sessionControls,
-          },
-        }
-      : {}),
-    ...(resumes ? { resumes } : {}),
-    ...(syncedSettings ? { syncedSettings } : {}),
-    ...(conversationFolders ? { conversationFolders } : {}),
-    ...(conversationSections ? { conversationSections } : {}),
-    ...(execution ? { execution } : {}),
-    ...(sessions ? { sessions } : {}),
-  };
-  plugin.agents.register(type);
-  // The Attention plugin starts after the type, then startup is over.
-  const watching = attention ? showAttention(ctx, "one") : undefined;
-  await watching;
-  if (!starting) settle();
-  await vi.waitFor(() => expect(service.snapshot().status).toBe("ready"), {
-    // Keep fake-clock advancement unchanged in the timer behavior cases.
-    interval: vi.isFakeTimers() ? 50 : 1,
-  });
-  return {
-    activity,
-    service,
-    owners,
-    inactive,
-    typesafe,
-    /** Ends startup, as when the last plugin finishes starting. */
-    settleStartup: settle,
-    type,
-    native,
-    storage,
-    run,
-    emit: fake.emit,
-    confirm: fake.confirm,
-    listing: fake.listing,
-    connect: fake.connect,
-    readsCommunity: fake.readsCommunity,
-    signIn: fake.signIn,
-    fail: fake.fail,
-    relay: fake.relay,
-    reconnecting: fake.reconnecting,
-    reload: fake.reload,
-    recover: fake.recover,
-    unrouted: fake.unrouted,
-    learned: fake.learned,
-    opened: fake.opened,
-    pending: fake.pending,
-    memories: fake.memories,
-    archives: fake.archives,
-    session: fake.session,
-    history: fake.history,
-    attended: fake.attended,
-    authorize,
-    plugin,
-    watching,
-    presence: fake.presence,
-    second,
-    select: client.select,
-    leave: client.leave,
-    communities: client.communities,
-    ctx,
-  };
-}
 
 /** Explicit operation gates for runner lifecycle regressions. */
 function runnerGate<T = void>() {
@@ -4484,243 +4212,6 @@ it("runs at most eight Interests at once, and the oldest waiting one next", asyn
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(9));
   expect(pending.has("e8")).toBe(true);
   expect(pending.has("e9")).toBe(false);
-});
-
-it("lists running, queued and due wakes, and cancels a waiting one", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { service, run, emit } = await setup({ identities: [echo] });
-  const watch = (interest: string, tags?: Record<string, string[]>) => ({
-    type: "event" as const,
-    interest_id: interest,
-    enabled: true,
-    since: 1,
-    channels: [channel],
-    kinds: [9],
-    ...(tags ? { tags } : {}),
-  });
-  await service.save(bot, {
-    attentionEnabled: true,
-    attention: {
-      "watch/channel": null,
-      "watch/a": watch("a"),
-      "watch/tick": {
-        type: "timer",
-        interest_id: "a",
-        prompt: "tick",
-        enabled: true,
-        interval_secs: 60,
-        armed_at: 1_000,
-        max_occurrences: 1,
-        expires_at: null,
-      },
-    } as never,
-  });
-  await vi.advanceTimersByTimeAsync(0);
-  const pending = new Map<string, () => void>();
-  run.mockImplementation(
-    ({ trigger }) =>
-      new Promise<void>((resolve) => {
-        pending.set(
-          trigger.type === "watch"
-            ? `${trigger.slug}:${trigger.event.content}`
-            : trigger.type,
-          resolve,
-        );
-      }),
-  );
-  emit({
-    events: [
-      event("e1", { content: "e1", created_at: 101 }),
-      event("e2", {
-        content: "e2",
-        created_at: 102,
-        tags: [
-          ["h", channel],
-          ["t", "b"],
-        ],
-      }),
-    ],
-  });
-  await vi.waitFor(() => expect([...pending.keys()]).toEqual(["watch/a:e1"]));
-  // The timer falls due while its Interest is busy.
-  await vi.advanceTimersByTimeAsync(60_000);
-  const first = run.mock.calls[0]?.[0];
-  if (!first) throw new Error("Expected a run");
-  const { attention } = first.agent;
-  const listed = attention.wakes();
-  expect(listed.paused).toBeUndefined();
-  expect(listed.wakes).toEqual([
-    expect.objectContaining({
-      watch: "a",
-      interest_id: "a",
-      kind: "event",
-      state: "running",
-      events: [expect.stringMatching(/^e1/)],
-      started_at: 1_000,
-    }),
-    expect.objectContaining({
-      watch: "a",
-      kind: "event",
-      state: "queued",
-      events: [expect.stringMatching(/^e2/)],
-      reason: "Waits for its Interest's running wake.",
-    }),
-    expect.objectContaining({
-      id: "timer/tick@1060",
-      watch: "tick",
-      kind: "timer",
-      state: "queued",
-      due_at: 1_060,
-    }),
-  ]);
-  expect(attention.wakes({ watch: "tick" }).wakes).toHaveLength(1);
-  const [running, queued] = listed.wakes as [WakeSummary, WakeSummary];
-  expect(() => attention.cancelWake(running.id)).toThrow(/invalid-operation/);
-  // Cancelled, the queued event wake never runs.
-  expect(attention.cancelWake(queued.id)).toMatchObject({ id: queued.id });
-  expect(attention.wakes({ watch: "a" }).wakes).toEqual([
-    expect.objectContaining({ id: running.id, state: "running" }),
-  ]);
-  // Cancelled, the timer's occurrence counts as used and never runs.
-  expect(attention.cancelWake("timer/tick@1060")).toMatchObject({
-    kind: "timer",
-  });
-  expect(attention.wakes({ watch: "tick" }).wakes).toEqual([]);
-  pending.get("watch/a:e1")?.();
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(run).toHaveBeenCalledTimes(1);
-  expect(attention.wakes().wakes).toEqual([]);
-  expect(() => attention.cancelWake(queued.id)).toThrow(/not-found/);
-});
-
-it("keeps a timer wake's id into its turn, and lists or spends no timer while attention is off", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { service, run, watching, ctx } = await setup({ identities: [echo] });
-  const timer = (prompt: string) => ({
-    type: "timer" as const,
-    interest_id: "t",
-    prompt,
-    enabled: true,
-    interval_secs: 60,
-    armed_at: 1_000,
-    max_occurrences: 1,
-    expires_at: null,
-  });
-  await service.save(bot, {
-    attentionEnabled: true,
-    attention: {
-      "watch/channel": null,
-      "watch/tick": timer("tick"),
-      "watch/late": timer("late"),
-    } as never,
-  });
-  await vi.advanceTimersByTimeAsync(0);
-  const pending: (() => void)[] = [];
-  run.mockImplementation(
-    () => new Promise<void>((resolve) => pending.push(resolve)),
-  );
-  await vi.advanceTimersByTimeAsync(60_000);
-  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  const first = run.mock.calls[0]?.[0];
-  if (first?.trigger.type !== "timer") throw new Error("Expected a timer run");
-  const ran = first.trigger.slug.replace("watch/", "");
-  const waiting = ran === "tick" ? "late" : "tick";
-  const { attention } = first.agent;
-  // The running one keeps the id it was listed under; the other waits.
-  expect(attention.wakes().wakes).toEqual([
-    expect.objectContaining({ id: `timer/${ran}@1060`, state: "running" }),
-    expect.objectContaining({ id: `timer/${waiting}@1060`, state: "queued" }),
-  ]);
-  expect(() => attention.cancelWake(`timer/${ran}@1060`)).toThrow(/running/);
-  // Off, its timers are not listed, and none can be cancelled or spent.
-  await watching?.dispose();
-  await vi.advanceTimersByTimeAsync(0);
-  // A turn that is still finishing stays listed as running.
-  expect(attention.wakes()).toEqual({
-    paused: "Attention is off; no watch or timer wakes.",
-    wakes: [expect.objectContaining({ id: `timer/${ran}@1060` })],
-  });
-  expect(() => attention.cancelWake(`timer/${waiting}@1060`)).toThrow(
-    /not-found/,
-  );
-  for (const release of pending) release();
-  await showAttention(ctx, "two");
-  await vi.advanceTimersByTimeAsync(60_000);
-  await vi.waitFor(() =>
-    expect(
-      run.mock.calls.some(
-        ([{ trigger }]) =>
-          trigger.type === "timer" && trigger.slug === `watch/${waiting}`,
-      ),
-    ).toBe(true),
-  );
-  for (const release of pending) release();
-});
-
-it("leaves out a wake its watch's removal voided", async () => {
-  const { service, run, emit } = await setup({ identities: [echo] });
-  const watch = (interest: string, tags?: Record<string, string[]>) => ({
-    type: "event" as const,
-    interest_id: interest,
-    enabled: true,
-    since: 1,
-    channels: [channel],
-    kinds: [9],
-    ...(tags ? { tags } : {}),
-  });
-  await service.save(bot, {
-    attentionEnabled: true,
-    attention: {
-      "watch/channel": null,
-      "watch/a": watch("a"),
-      "watch/b": watch("b", { t: ["b"] }),
-    } as never,
-  });
-  await settle();
-  const pending = new Map<string, () => void>();
-  run.mockImplementation(
-    ({ trigger }) =>
-      new Promise<void>((resolve) => {
-        if (trigger.type === "watch")
-          pending.set(`${trigger.slug}:${trigger.event.content}`, resolve);
-      }),
-  );
-  emit({
-    events: [
-      event("e1", { content: "e1", created_at: 101 }),
-      event("e2", {
-        content: "e2",
-        created_at: 102,
-        tags: [
-          ["h", channel],
-          ["t", "b"],
-        ],
-      }),
-    ],
-  });
-  // Watch b heard e2 itself, beside watch a's queued wake for it.
-  await vi.waitFor(() =>
-    expect([...pending.keys()].sort()).toEqual(["watch/a:e1", "watch/b:e2"]),
-  );
-  const first = run.mock.calls[0]?.[0];
-  if (!first) throw new Error("Expected a run");
-  const { attention } = first.agent;
-  const [queued] = attention
-    .wakes({ watch: "a" })
-    .wakes.filter((wake) => wake.state === "queued");
-  if (!queued) throw new Error("Expected a queued wake");
-  // Removed, watch a's waiting wake never runs, so it is not listed.
-  await service.save(bot, { attention: { "watch/a": null } as never });
-  await settle();
-  // Its running wake still finishes.
-  expect(attention.wakes({ watch: "a" }).wakes).toEqual([
-    expect.objectContaining({
-      state: "running",
-      events: [expect.stringMatching(/^e1/)],
-    }),
-  ]);
-  expect(() => attention.cancelWake(queued.id)).toThrow(/not-found/);
-  for (const release of pending.values()) release();
 });
 
 it("passes the model and effort its owner asked for, and no other", async () => {
@@ -12130,14 +11621,6 @@ it("drops a held event when the confirmed roster no longer has the agent", async
   expect(run).not.toHaveBeenCalled();
 });
 
-const echo = {
-  pubkey: bot,
-  relay: "wss://relay.example.test",
-  owner: viewer,
-  type: "example/echo",
-  name: "Echo",
-  deleted: false,
-};
 const chat = {
   "watch/chat": {
     type: "event",
