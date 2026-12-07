@@ -305,6 +305,8 @@ type Job = {
   work?: ReturnType<LocalAgentActivity["begin"]>;
   trigger: Trigger;
   channelId?: string;
+  /** A retry of a request the runner already accepted. */
+  retry?: true;
   /** This request already has native placement. */
   nativePlacement?: true;
   /** Private text a plugin added to a mention it delivered
@@ -3466,6 +3468,7 @@ export class AgentRunners {
                 trigger.type === "mention"
                   ? { type: "mention", event: trigger.event }
                   : trigger,
+              retry: true,
               ...(job.channelId ? { channelId: job.channelId } : {}),
               ...(job.nativePlacement ? { nativePlacement: true } : {}),
               ...(job.note ? { note: job.note } : {}),
@@ -3914,7 +3917,11 @@ export class AgentRunners {
       );
       // Startup context belongs to this delivery and is not kept for resume.
       const context =
-        trigger.type === "mention" && mentionChannel && !job.placed
+        trigger.type === "mention" &&
+        mentionChannel &&
+        !job.retry &&
+        !job.placed &&
+        !(placement && "root" in placement)
           ? this.host.mentionContext?.(agent, mentionChannel, trigger.event)
           : undefined;
       signal.throwIfAborted();

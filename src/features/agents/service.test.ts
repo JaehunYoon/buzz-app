@@ -12033,6 +12033,39 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(app.run).toHaveBeenCalledTimes(3);
   });
 
+  it("bounds the startup note and still delivers it when another source fails", async () => {
+    const app = await setup({ identities: [echo] });
+    const asked = { ...mention(), pubkey: viewer };
+    proven.add(asked);
+    await app.ctx
+      .extend({ pluginOwner: { id: "examples", revision: "one" } })
+      .plugin((plugin) => {
+        const agents = plugin.agents;
+        agents.registerMentionContext?.({
+          id: "tail",
+          note: () => " ".repeat(2000) + "x".repeat(2000),
+        });
+        agents.registerMentionContext?.({
+          id: "error",
+          note: () => {
+            throw new Error("Example source failed");
+          },
+        });
+        agents.registerMentionContext?.({
+          id: "beginning",
+          note: () => "Opening.",
+        });
+      })
+      .await();
+
+    app.emit({ events: [asked], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const prefix = "Opening.\n\n";
+    expect(app.run.mock.calls[0]?.[0].agent.notes?.(channel)).toEqual([
+      prefix + "x".repeat(2000 - prefix.length),
+    ]);
+  });
+
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {
     const app = await setup({ identities: [echo] });
     const place = vi.fn(async () => ({
@@ -12104,11 +12137,17 @@ describe("a turn closing or reloading the app stopped", () => {
     // thread's root, once the agent reads it in this channel.
     let answer: { root: string } = { root: "f".repeat(64) };
     const place = vi.fn(async () => answer);
+    let startupRoot: string | undefined;
     let deliver!: NonNullable<Agents["deliverMention"]>;
     await app.ctx
       .extend({ pluginOwner: { id: "router", revision: "one" } })
       .plugin((plugin) => {
         plugin.agents.registerMentionPlacement?.({ id: "where", place });
+        plugin.agents.registerMentionContext?.({
+          id: "opening",
+          note: ({ event }) =>
+            event.id === startupRoot ? "Context for a new root." : undefined,
+        });
         const bound = plugin.agents.deliverMention;
         if (!bound) throw new Error("Expected deliverMention");
         deliver = bound.bind(plugin.agents);
@@ -12175,6 +12214,7 @@ describe("a turn closing or reloading the app stopped", () => {
       workingUntil(new Promise<void>((resolve) => (done = resolve))),
     );
     const asked = owned("Is the build green?");
+    startupRoot = asked.id;
     await expect(
       deliver(bot, asked, { note: "Smart routing picked you." }),
     ).resolves.toEqual({ status: "delivered" });
@@ -12191,9 +12231,8 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(
       app.activity.reader.work().find((row) => row.messageId === asked.id),
     ).toMatchObject({ thread: true, threadRootId: earlier.id });
-    // The note is the turn's own, whatever conversation its harness keys,
-    // and never another request's.
-    expect(delivery.agent.notes?.(channel, asked.id)).toEqual([
+    // The placement note reaches the existing thread. Startup context is for new roots.
+    expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([
       "Smart routing picked you.",
     ]);
     expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([]);
@@ -17754,10 +17793,16 @@ it("retries a failed request as the same mention, which stays seen and is saved 
   const f = await setup({ resumes: true });
   await f.service.create({ type: "example/echo", name: "Echo" });
   const asked = event("1", {
+    pubkey: viewer,
     tags: [
       ["h", channel],
       ["p", bot],
     ],
+  });
+  proven.add(asked);
+  f.plugin.agents.registerMentionContext?.({
+    id: "opening",
+    note: () => "Context for the first attempt.",
   });
   let finish!: () => void;
   f.run.mockRejectedValueOnce(new Error("Provider unavailable"));
@@ -17769,6 +17814,9 @@ it("retries a failed request as the same mention, which stays seen and is saved 
         finish = resolve;
       }),
     );
+    expect(f.run.mock.calls[0]?.[0].agent.notes?.(channel)).toEqual([
+      "Context for the first attempt.",
+    ]);
   });
   f.emit({ events: [asked], channelId: channel });
   try {
@@ -17789,6 +17837,7 @@ it("retries a failed request as the same mention, which stays seen and is saved 
       channelId: channel,
     });
     expect(f.run.mock.calls[1]?.[0].trigger).not.toHaveProperty("resumed");
+    expect(f.run.mock.calls[1]?.[0].agent.notes?.(channel)).toEqual([]);
     expect(f.activity.reader.work()[0]?.state).toBe("working");
     expect(readInterrupted(f.storage)).toEqual({
       [bot]: { [asked.id]: channel },

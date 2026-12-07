@@ -1935,7 +1935,7 @@ export type Agents = {
    * notes. Feature-detect. */
   registerMentionPlacement?(placer: MentionPlacer): void;
   /** Supplies a private note for the first delivery of an admitted, signed
-   * owner mention at a channel root. Sources return local text synchronously.
+   * owner mention that starts at a channel root. Sources return local text synchronously.
    * The host caps their combined text at 2,000 characters and gives it only
    * to this request. Feature-detect on older hosts. */
   registerMentionContext?(source: MentionContextSource): void;
@@ -2781,7 +2781,8 @@ export class AgentsService extends Service implements Agents {
   private readonly mentionContexts;
   registerMentionContext(source: MentionContextSource) {
     if (
-      !/^[a-z0-9][a-z0-9._-]*$/.test(source.id ?? "") ||
+      typeof source?.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(source.id) ||
       typeof source.note !== "function"
     )
       throw new Error("A mention context source needs an id and note callback");
@@ -10629,6 +10630,8 @@ export class AgentsService extends Service implements Agents {
       threadReference(event)
     )
       return;
+    const channels = event.tags.filter(([tag]) => tag === "h");
+    if (channels.length !== 1 || channels[0]?.[1] !== channel) return;
     const summary = this.channelOf(agent, event);
     if (
       !summary ||

@@ -32,7 +32,7 @@ export function mentionContext(
       const answer: unknown = source.note(request);
       if (answer instanceof Promise) void answer.catch(() => {});
       if (typeof answer !== "string" || !active().includes(source)) continue;
-      const text = answer.slice(0, remaining).trim();
+      const text = answer.trimStart().slice(0, remaining).trimEnd();
       if (text) note += separator + text;
     } catch {
       console.warn(`Mention context source failed: ${source.key}`);
