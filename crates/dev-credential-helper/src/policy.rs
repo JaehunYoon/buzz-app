@@ -4,7 +4,7 @@
 /// Bumped when the request format or the set of served items changes.
 /// `just desktop me` installs one helper per protocol, so checkouts on
 /// different protocols each keep a helper that understands them.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// Largest value read or written, in either direction.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -135,10 +135,10 @@ pub fn allowed(operation: Operation, service: &str, account: &str) -> bool {
             account == "agent-bundle-v1" || plain(account, "agent:")
         }
         "xyz.block.buzz.desktop.federated-session.debug" => hex64(account),
-        // The key saved before keys were per community, and each
-        // community's own key.
+        // The key saved before keys were per community, the record that it
+        // was given to the communities, and each community's own key.
         "xyz.block.buzz.desktop.jev-key.debug" | "dev.local.buzz.foundation.jev-key.debug" => {
-            account == "typesafe" || plain(account, "typesafe:")
+            account == "typesafe" || account == "typesafe-adopted" || plain(account, "typesafe:")
         }
         "xyz.block.buzz.desktop.claude-api-key.debug" => account == "anthropic",
         // The device-wide environment variables for every local agent.
@@ -238,6 +238,11 @@ mod tests {
             ),
             (Replace, "xyz.block.buzz.desktop.jev-key.debug", "typesafe"),
             (Read, "dev.local.buzz.foundation.jev-key.debug", "typesafe"),
+            (
+                Replace,
+                "xyz.block.buzz.desktop.jev-key.debug",
+                "typesafe-adopted",
+            ),
             (
                 Replace,
                 "xyz.block.buzz.desktop.jev-key.debug",
