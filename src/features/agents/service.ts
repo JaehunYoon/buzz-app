@@ -4310,9 +4310,9 @@ export class AgentsService extends Service implements Agents {
             !this.ctx.pluginStatus.disposing?.()
           ) {
             for (const key of Object.keys(this.records) as AgentKey[]) {
-              if (!this.runners.runs(key)) continue;
+              if (!runnersOf(this).runs(key)) continue;
               void this.change(key, (base) =>
-                base && this.runners.runs(key)
+                base && runnersOf(this).runs(key)
                   ? cancelTimerReservations(base)
                   : undefined,
               ).catch((error) =>
@@ -9904,7 +9904,7 @@ export class AgentsService extends Service implements Agents {
         continue;
       if (record.retryOf) {
         if (!timerRetryCurrent(record, next))
-          await this.runners.cancelTimerWake(key, entry.id, "voided");
+          await runnersOf(this).cancelTimerWake(key, entry.id, "voided");
         continue;
       }
       const fence = fenceTimer(record.timer, {
@@ -9913,7 +9913,7 @@ export class AgentsService extends Service implements Agents {
       });
       if (!fence.current) {
         if (fence.reason !== "off")
-          await this.runners.cancelTimerWake(key, entry.id, fence.reason);
+          await runnersOf(this).cancelTimerWake(key, entry.id, fence.reason);
       } else if (revisionOf(fence.object.value) !== record.timer.revision)
         await this.wakes.revise(
           key,
@@ -11005,8 +11005,8 @@ export class AgentsService extends Service implements Agents {
     const savedWakeRows = JSON.stringify(
       interrupted.map(({ key }) => [
         key,
-        this.runners.interruptedWakes(key),
-        this.runners.unfinishedWakes(key),
+        runnersOf(this).interruptedWakes(key),
+        runnersOf(this).unfinishedWakes(key),
       ]),
     );
     const same = (next: readonly Agent[], prior: readonly Agent[]) =>
