@@ -1718,7 +1718,10 @@ export function Settings({
               </AnimatePresence>
 
               {plugins.imports && catalog && (
-                <motion.div {...layoutMotion}>
+                <motion.div
+                  {...layoutMotion}
+                  className={styles.pluginCoreSection}
+                >
                   <PluginUpdateNoticeSetting />
                 </motion.div>
               )}

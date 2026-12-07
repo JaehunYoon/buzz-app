@@ -481,25 +481,54 @@ it("saves the update notice interval chosen in Manage plugins", async () => {
   expect(setting()).toHaveTextContent("Every hour");
 });
 
-it("keeps a release waiting after a reload until the saved interval ends", async () => {
+it("keeps a release waiting after a reload until the saved interval ends, and a shown one through restarts", async () => {
   vi.useFakeTimers();
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("visible");
   setUpdateNoticeInterval("1h");
   recordUpdateNotice(Date.now() - 30 * 60_000);
-  const f = fixture();
   const notices = () =>
     screen.queryAllByRole("button", { name: /^Update Notes\./ });
-  const view = f.mount();
+  let f = fixture();
+  let view = f.mount();
+  const restart = async () => {
+    view.unmount();
+    f = fixture();
+    view = f.mount();
+    await after(0);
+  };
+  const dismiss = () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss Notes update" }),
+    );
   try {
     await after(0);
-    expect(f.imports.checkGit).toHaveBeenCalledTimes(1);
     expect(notices()).toHaveLength(0);
     await after(30 * 60_000 - 4_000);
     expect(notices()).toHaveLength(0);
     await after(3_000);
     expect(notices()).toHaveLength(1);
+
+    // A restart inside the interval keeps the shown update, and × hides it
+    // only until the next restart.
+    await restart();
+    expect(notices()).toHaveLength(1);
+    dismiss();
+    expect(notices()).toHaveLength(0);
+    await restart();
+    expect(notices()).toHaveLength(1);
+
+    // After × in this session, a newer release waits for the interval.
+    dismiss();
+    setUpdateNoticeInterval("4h");
+    f.imports.checkGit.mockResolvedValue({
+      ...f.discovered,
+      candidates: [{ ...f.candidate, revision: "newer" }],
+    });
+    await after(3_600_000);
+    expect(f.imports.checkGit).toHaveBeenCalledTimes(2);
+    expect(notices()).toHaveLength(0);
   } finally {
     view.unmount();
     visibility.mockRestore();

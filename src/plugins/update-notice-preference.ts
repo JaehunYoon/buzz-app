@@ -12,10 +12,12 @@ export const updateNoticeIntervals: Readonly<
 const DEFAULT: UpdateNoticeInterval = "2h";
 const intervalKey = "buzz-plugin-update-notices.v1";
 const shownKey = "buzz-plugin-update-notice-shown.v1";
+const targetsKey = "buzz-plugin-update-notice-targets.v1";
 const changedEvent = "buzz-plugin-update-notices-changed";
 // Kept when storage fails, so this window still throttles.
 let unsavedInterval: UpdateNoticeInterval | undefined;
 let unsavedShown: number | undefined;
+let unsavedTargets: Readonly<Record<string, string>> | undefined;
 
 const isInterval = (value: unknown): value is UpdateNoticeInterval =>
   typeof value === "string" && Object.hasOwn(updateNoticeIntervals, value);
@@ -62,6 +64,31 @@ function write(key: string, value: string) {
 export function setUpdateNoticeInterval(value: UpdateNoticeInterval) {
   unsavedInterval = write(intervalKey, value) ? undefined : value;
   window.dispatchEvent(new Event(changedEvent));
+}
+
+/** Plugins whose notice is in the top bar, by the target it was shown for, so
+ * a restart inside the interval keeps them there. */
+export function shownUpdateTargets(): Readonly<Record<string, string>> {
+  if (unsavedTargets) return unsavedTargets;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(targetsKey) ?? "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+    return Object.fromEntries(
+      Object.entries(saved).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+export function saveShownUpdateTargets(
+  targets: Readonly<Record<string, string>>,
+) {
+  unsavedTargets = write(targetsKey, JSON.stringify(targets))
+    ? undefined
+    : targets;
 }
 
 export function recordUpdateNotice(at = Date.now()) {

@@ -24,6 +24,8 @@ import {
 } from "../plugins/updates";
 import {
   recordUpdateNotice,
+  saveShownUpdateTargets,
+  shownUpdateTargets,
   setUpdateNoticeInterval,
   updateNoticeWait,
   useUpdateNoticeInterval,
@@ -468,6 +470,8 @@ export function PluginUpdates({
   // menu and Settings list every update.
   const schedule = useUpdateNoticeSchedule();
   const [admitted, setAdmitted] = useState<Admissions>(() => new Map());
+  // Notices shown before this start. × in this session ends the restore.
+  const [restored] = useState(() => new Set(Object.keys(shownUpdateTargets())));
   const [due, setDue] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a changed interval, another window's notice, the end of the wait or the end of a check admits again.
   useEffect(() => {
@@ -494,11 +498,39 @@ export function PluginUpdates({
       )
         next.set(id, shown);
     }
+    // Shown notices are saved so they survive a restart; × hides one only
+    // until then. The same rules end a saved notice: a changed target, or a
+    // check that finds no release.
+    const saved = shownUpdateTargets();
+    const configured =
+      plugins.snapshot().configuration.status === "ready" &&
+      status !== "unavailable";
+    const shown: Record<string, string> = {};
+    for (const [id, key] of Object.entries(saved)) {
+      const target = configured ? installedTarget(plugins, id) : undefined;
+      const current = updates.find((update) => update.id === id);
+      if (
+        !configured ||
+        (target &&
+          targetKey(target) === key &&
+          (current?.candidate ||
+            current?.error ||
+            status === "checking" ||
+            status === "stale"))
+      )
+        shown[id] = key;
+      else restored.delete(id);
+    }
     const waiting: PluginUpdate[] = [];
     for (const update of updates) {
+      if (update.candidate && store.hidden(update)) restored.delete(update.id);
       if (!update.candidate || store.hidden(update) || next.has(update.id))
         continue;
-      if (onScreen(admitted, store, update)) next.set(update.id, update);
+      if (
+        onScreen(admitted, store, update) ||
+        (restored.has(update.id) && shown[update.id] === targetKey(update))
+      )
+        next.set(update.id, update);
       else waiting.push(update);
     }
     const wait = waiting.length ? updateNoticeWait() : 0;
@@ -508,6 +540,9 @@ export function PluginUpdates({
       for (const update of waiting) next.set(update.id, update);
       recordUpdateNotice();
     }
+    for (const [id, update] of next) shown[id] = targetKey(update);
+    if (JSON.stringify(shown) !== JSON.stringify(saved))
+      saveShownUpdateTargets(shown);
     if (!sameAdmissions(admitted, next)) setAdmitted(next);
     if (!wait) return;
     const timer = setTimeout(() => setDue((count) => count + 1), wait);
@@ -701,12 +736,15 @@ const installedTarget = (
       }
     : undefined;
 };
+const targetKey = (target: Target) =>
+  JSON.stringify([
+    target.installedRevision,
+    target.installedPublisher,
+    updateSourceKey(target.source),
+    target.updateChoice,
+  ]);
 const sameTarget = (a: Target, b: Target | undefined) =>
-  !!b &&
-  a.installedRevision === b.installedRevision &&
-  a.installedPublisher === b.installedPublisher &&
-  updateSourceKey(a.source) === updateSourceKey(b.source) &&
-  a.updateChoice === b.updateChoice;
+  !!b && targetKey(a) === targetKey(b);
 /** A plugin's notice, once shown, takes its newer releases in place until
  * Later hides it. A release for a changed target (installed release, source
  * or check choice) waits for the next interval. */
@@ -1026,7 +1064,7 @@ export function PluginUpdateNoticeSetting() {
         label="Update notices"
         description="A new plugin update shows in the top bar at most this often. The Plugins menu lists every available update."
         value={interval}
-        groups={[{ label: "Update notices", options: noticeChoices }]}
+        groups={[{ label: "", options: noticeChoices }]}
         onValueChange={(value) => {
           const choice = noticeChoices.find((item) => item.value === value);
           if (choice) setUpdateNoticeInterval(choice.value);
