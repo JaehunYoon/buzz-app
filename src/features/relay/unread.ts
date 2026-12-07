@@ -1,3 +1,4 @@
+import { cachedByteSize } from "./budget";
 import { viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
@@ -329,8 +330,7 @@ const EVIDENCE_EVENTS = 4096;
 const EVIDENCE_BYTES = 8 * 1024 * 1024;
 const EVIDENCE_LOW_EVENTS = 3072;
 const EVIDENCE_LOW_BYTES = 6 * 1024 * 1024;
-const eventBytes = (event: RelayEvent) =>
-  new TextEncoder().encode(JSON.stringify(event)).byteLength;
+const eventBytes = (event: RelayEvent) => cachedByteSize(event);
 const noMentions = Object.freeze({ content: "", mentions: Object.freeze([]) });
 /** A message body as a preview shows it: a details message's brief, as the
  * chat shows it before it opens, and any other body whole. */

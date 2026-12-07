@@ -18,7 +18,10 @@ import type {
   RegisteredSearchSupplement,
 } from "../../features/pages/service";
 import { communityDestination } from "../../features/communities/destination";
-import { useChannelList, useRelayConnection } from "../../features/relay/react";
+import {
+  useChannelRoster,
+  useRelayConnection,
+} from "../../features/relay/react";
 import type { ChannelQueries } from "../../features/relay/contracts";
 import type { KeyBinding } from "../../features/shortcuts/bindings";
 import {
@@ -766,7 +769,7 @@ function CommunitySearch({
  * tab usually has it by the time it's chosen. The store shares one read, and
  * leaving search lets it finish for next time. */
 function PreloadDirectory({ channels }: { channels: ChannelQueries }) {
-  const ready = useChannelList(channels).status === "ready";
+  const ready = useChannelRoster(channels).status === "ready";
   useEffect(() => {
     if (ready) channels.readDirectory?.().catch(() => {});
   }, [ready, channels]);

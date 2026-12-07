@@ -172,6 +172,18 @@ import {
   type CodexRoutes,
   type ProviderConfig,
 } from "./gateway";
+import {
+  EMPTY_LIST,
+  type McpInherited,
+  type McpList,
+  mcpFailureNote,
+  mcpValues,
+  mcpPaused,
+  reportMcpFailures,
+  startList,
+  untilMcpSettled,
+  valuesOf,
+} from "../../features/agents/mcp-servers";
 
 const scopedKey = (scope: Config["scope"], channel: string, root?: string) =>
   JSON.stringify([
@@ -465,6 +477,93 @@ type Server = {
    * that turn's model input, if it said. */
   explainer?(threadId: string): () => string | undefined;
 };
+type Startup = {
+  servers: Map<string, Readonly<{ status: string; error: string | null }>>;
+  /** The agent's own servers it started with, once its agent is known. */
+  expected?: readonly string[];
+  /** Reports the thread's failures, once its agent is known. */
+  report?: () => Readonly<Record<string, string>>;
+  waited?: boolean;
+};
+/** Each app-server's threads' MCP servers as they start, from the moment it
+ * says, which can be before `thread/start` answers. */
+const startups = new WeakMap<AppServer, Map<string, Startup>>();
+/** Keeps each thread's MCP server startup, from app-server's own push
+ * messages: asking it for status starts failed servers again. */
+function watchMcpStartup(rpc: AppServer) {
+  const startup = new Map<string, Startup>();
+  startups.set(rpc, startup);
+  rpc.onMessage(({ method, params }) => {
+    if (method !== "mcpServer/startupStatus/updated") return;
+    const { threadId, name, status, error } = (params ?? {}) as Record<
+      string,
+      unknown
+    >;
+    if (typeof threadId !== "string" || typeof name !== "string") return;
+    if (typeof status !== "string") return;
+    const thread: Startup = startup.get(threadId) ?? { servers: new Map() };
+    startup.set(threadId, thread);
+    thread.servers.set(name, {
+      status,
+      error: typeof error === "string" ? error : null,
+    });
+    thread.report?.();
+  });
+}
+/** Releases a thread, and what it knew of its servers: a resume starts
+ * them again. */
+function releaseThread(rpc: AppServer, threadId: string) {
+  startups.get(rpc)?.delete(threadId);
+  // A status pushed while it unsubscribes would bring the entry back.
+  return rpc
+    .releaseThread(threadId)
+    .finally(() => startups.get(rpc)?.delete(threadId));
+}
+const failedOf = (thread: Startup) =>
+  Object.fromEntries(
+    [...thread.servers]
+      .filter(([, s]) => s.status === "failed")
+      .map(([name, s]) => [name, s.error ?? "unknown error"]),
+  );
+/** Has a thread report its agent's failed servers from now on. */
+function bindStartup(
+  rpc: AppServer,
+  threadId: string,
+  agent: string,
+  { list, values }: Readonly<{ list: McpList; values: Record<string, string> }>,
+) {
+  const known = startups.get(rpc);
+  const startup: Startup = known?.get(threadId) ?? { servers: new Map() };
+  known?.set(threadId, startup);
+  startup.expected = list.servers.map((s) => s.name);
+  startup.report = () =>
+    reportMcpFailures(agent, list, failedOf(startup), values);
+  startup.report();
+}
+/** A turn's context of the thread's failed servers. Its first turn waits,
+ * briefly, for them to start, so the agent hears of one that failed. */
+async function mcpContext(
+  rpc: AppServer,
+  threadId: string,
+  signal: AbortSignal,
+) {
+  const startup = startups.get(rpc)?.get(threadId);
+  if (!startup) return {};
+  const expected = startup.expected ?? [];
+  if (expected.length && !startup.waited) {
+    await untilMcpSettled(
+      () =>
+        expected.some(
+          (name) =>
+            (startup.servers.get(name)?.status ?? "starting") === "starting",
+        ),
+      signal,
+    );
+    startup.waited = true;
+  }
+  const note = mcpFailureNote(startup.report?.() ?? {});
+  return note ? { "buzz.mcp": { kind: "application", value: note } } : {};
+}
 export type SessionView = { key: string; status: string; detail: string };
 /** A saved binding, newest first, for the owner's transcript list, with the
  * channel's name and kind when this community lists it. */
@@ -1155,7 +1254,7 @@ export class CodexRuntime {
         throw error;
       } finally {
         await bridge?.close();
-        await rpc.releaseThread(thread.threadId).catch(() => undefined);
+        await releaseThread(rpc, thread.threadId).catch(() => undefined);
       }
     });
   }
@@ -1548,6 +1647,7 @@ export class CodexRuntime {
                 throw error;
             });
           server.threads.delete(threadId);
+          startups.get(server.rpc)?.delete(threadId);
         }
     })();
     return stopped;
@@ -1730,6 +1830,27 @@ export class CodexRuntime {
       })
     );
   }
+  /** The servers in the owner's Codex config, which its agents run too:
+   * read in the agent's workspace, as a launch reads it, less the ones the
+   * config turns off, whose names stay `taken` from the agent's servers. */
+  async inheritedMcp(
+    agent: Readonly<{ protection?: unknown; config?: unknown }>,
+  ): Promise<{ servers: readonly McpInherited[]; taken: readonly string[] }> {
+    if (agent.protection || this.target) return { servers: [], taken: [] };
+    const server = this.shared();
+    await server.opening;
+    const cwd = await this.workspace(config(agent.config).workspace);
+    const read = await server.rpc.request<{
+      config: { mcp_servers?: Record<string, { enabled?: unknown }> };
+    }>("config/read", { cwd });
+    const own = read.config.mcp_servers ?? {};
+    return {
+      servers: Object.entries(own)
+        .filter(([, server]) => server?.enabled !== false)
+        .map(([name]) => ({ name, source: "From your Codex config" })),
+      taken: Object.keys(own),
+    };
+  }
   /** Whether `rpc` is an unprotected server's, shared or an agent's own. */
   private ordinary(rpc: AppServer) {
     if (this.server?.rpc === rpc) return true;
@@ -1754,6 +1875,7 @@ export class CodexRuntime {
   private openOwn(agent: AgentKey) {
     this.assertRetired(agent, true);
     const rpc = new AppServer((call) => this.tool(call));
+    watchMcpStartup(rpc);
     const open = () => rpc.open(this.spawnOrdinary(agent), defaults.workspace);
     // Like a shared replacement, it starts once a disconnected shared
     // process, which may still run this agent's work, has exited.
@@ -1784,6 +1906,7 @@ export class CodexRuntime {
   private shared() {
     if (this.server) return this.server;
     const rpc = new AppServer((call, tokens) => this.tool(call, tokens));
+    watchMcpStartup(rpc);
     // Threads set their own cwd; the process just needs a directory that exists.
     const open = () => rpc.open(this.spawnOrdinary(), defaults.workspace);
     const previous = this.closingSharedServer;
@@ -2346,7 +2469,7 @@ export class CodexRuntime {
         await Promise.all([opened?.close(), drained]);
         if (media !== opened) await media?.close();
         if (loaded) {
-          await server.rpc.releaseThread(loaded.threadId).catch(() => {});
+          await releaseThread(server.rpc, loaded.threadId).catch(() => {});
           await loaded.bridge?.close();
         }
         delete lane.voice;
@@ -3390,6 +3513,8 @@ export class CodexRuntime {
       once.threadId = started.thread.id;
       bridge?.bind(once.threadId);
       server.threads.set(once.threadId, agent.key);
+      bindStartup(rpc, once.threadId, agent.pubkey, prepared.mcp);
+      const mcp = await mcpContext(rpc, once.threadId, signal);
       signal.throwIfAborted();
       if (!delivery.current()) return { ok: true };
       const turnStarted = await rpc.request<{ turn: { id: string } }>(
@@ -3400,13 +3525,16 @@ export class CodexRuntime {
           model,
           effort,
           ...summary,
-          additionalContext: turnContext(
-            agent,
-            settings,
-            team,
-            memory,
-            this.repositories(scope),
-          ),
+          additionalContext: {
+            ...turnContext(
+              agent,
+              settings,
+              team,
+              memory,
+              this.repositories(scope),
+            ),
+            ...mcp,
+          },
         },
       );
       once.turnId ??= turnStarted.turn.id;
@@ -3440,9 +3568,11 @@ export class CodexRuntime {
       if (threadId && server.threads.get(threadId) === agent.key) {
         await this.terminals(server.rpc, threadId).catch(() => undefined);
         server.threads.delete(threadId);
+        startups.get(server.rpc)?.delete(threadId);
         await server.rpc
           .request("thread/unsubscribe", { threadId })
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => startups.get(server.rpc)?.delete(threadId));
       }
       entry.onces.delete(once);
       release();
@@ -4198,7 +4328,7 @@ export class CodexRuntime {
     // Protected when it has a policy, bound or not yet.
     agent: Pick<
       AgentHandle,
-      "key" | "name" | "pubkey" | "relay" | "promptSections"
+      "key" | "name" | "pubkey" | "relay" | "owner" | "promptSections"
     > & {
       protection?: unknown;
     },
@@ -4219,20 +4349,47 @@ export class CodexRuntime {
       };
     }>("config/read", { cwd: workspace });
     const { model, effort } = await this.turnModel(rpc, settings, pick, synced);
-    const mcp = Object.fromEntries(
-      Object.entries(normalized.config.mcp_servers ?? {}).map(
-        ([name, server]) => [
+    const own = normalized.config.mcp_servers ?? {};
+    // A protected agent, or one whose list is paused, runs none of the
+    // user's servers and none of its own; otherwise only the user's servers
+    // the owner turned on run.
+    // CLI overrides replace this table, so the user's servers go back in as
+    // read; disabled ones still need a transport.
+    const list =
+      agent.protection || mcpPaused(settings)
+        ? undefined
+        : // Every config name, even one turned off, is kept from the
+          // agent's servers: Codex merges an entry key by key over it.
+          startList(settings, Object.keys(own));
+    const on = new Set(list?.enabledInherited);
+    const values = list?.servers.length ? await mcpValues(agent.pubkey) : {};
+    const mcp = {
+      ...Object.fromEntries(
+        Object.entries(own).map(([name, server]) => [
           name,
-          // CLI overrides replace this table; disabled servers still need a transport.
-          {
-            ...(typeof server.command === "string"
-              ? { command: server.command }
-              : { url: server.url }),
-            enabled: false,
-          },
-        ],
+          on.has(name)
+            ? // As read, less the fields it leaves unset.
+              Object.fromEntries(
+                Object.entries(server).filter(([, v]) => v !== null),
+              )
+            : {
+                ...(typeof server.command === "string"
+                  ? { command: server.command }
+                  : { url: server.url }),
+                enabled: false,
+              },
+        ]),
       ),
-    );
+      // Values go in this message, which is where app-server takes them.
+      ...Object.fromEntries(
+        (list?.servers ?? []).map((s) => [
+          s.name,
+          s.transport === "stdio"
+            ? { command: s.command, args: s.args, env: valuesOf(s, values) }
+            : { url: s.url, http_headers: valuesOf(s, values) },
+        ]),
+      ),
+    };
     const features = normalized.config.features;
     const disabled = (features?.hooks ?? features?.codex_hooks) === false;
     const hooks =
@@ -4299,6 +4456,7 @@ export class CodexRuntime {
       base,
       choices,
       providers: normalized.config as ProviderConfig,
+      mcp: { list: list ?? EMPTY_LIST, values },
     };
   }
   /** The thread params for a local gateway turn under `binding`: `params`
@@ -4525,6 +4683,7 @@ export class CodexRuntime {
       threadId = started.thread.id;
       bridge?.bind(threadId);
       server.threads.set(threadId, agent.key);
+      bindStartup(rpc, threadId, agent.pubkey, prepared.mcp);
       signal.throwIfAborted();
       await rpc.request("thread/name/set", {
         threadId: threadId,
@@ -4564,7 +4723,7 @@ export class CodexRuntime {
         notice,
       };
     } catch (error) {
-      if (threadId) await rpc.releaseThread(threadId).catch(() => {});
+      if (threadId) await releaseThread(rpc, threadId).catch(() => {});
       await bridge?.close();
       throw error;
     }
@@ -4794,14 +4953,17 @@ export class CodexRuntime {
           ...request.wake,
           text: (await request.wakeText?.()) ?? request.wake.text,
         };
-        const additionalContext = turnContext(
-          agent,
-          settings,
-          request.team,
-          memory,
-          this.repositories(request.scope),
-          updates,
-        );
+        const additionalContext = {
+          ...turnContext(
+            agent,
+            settings,
+            request.team,
+            memory,
+            this.repositories(request.scope),
+            updates,
+          ),
+          ...(await mcpContext(server.rpc, threadId, signal)),
+        };
         signal.throwIfAborted();
         if (request.current && !request.current()) {
           restoreNotes(request);
@@ -5114,9 +5276,8 @@ export class CodexRuntime {
       try {
         // Loaded-thread rejoin ignores config overrides while subscribed.
         if (active.threadId && !seat)
-          await server.rpc
-            .releaseThread(active.threadId)
-            .catch(async (error) => {
+          await releaseThread(server.rpc, active.threadId).catch(
+            async (error) => {
               if (turnMayBeRunning && !followed.sawCompletion)
                 return server.rpc.close("thread unsubscribe");
               if (
@@ -5127,7 +5288,8 @@ export class CodexRuntime {
                 this.status(agent.key, key, "Needs attention", message(error));
               if (error instanceof RequestTimeout)
                 await server.rpc.closeIfUnresponsive();
-            });
+            },
+          );
       } finally {
         followed.stop();
         try {

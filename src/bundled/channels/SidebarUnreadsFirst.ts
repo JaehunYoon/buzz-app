@@ -66,9 +66,9 @@ export function unreadsFirst<T>(
 }
 
 /**
- * Unmuted conversations that need you (see `needsYou`). The one you open stays
- * in the set until you leave it, so reading it doesn't pull it out from under
- * you.
+ * Unmuted conversations that need you (see `needsYou`). The one you open keeps
+ * its place until you leave it: reading it doesn't pull it out from under you,
+ * and a message arriving in it doesn't pull it to the top.
  */
 export function useWaitingChannels(
   unread: RelaySession["unread"],
@@ -92,6 +92,7 @@ export function useWaitingChannels(
     if (held.current.open !== open)
       held.current = { open, held: !!open && waiting.has(open) };
     if (open && held.current.held && !quiet.has(open)) waiting.add(open);
+    else if (open) waiting.delete(open);
     return waiting;
   }, [inbox, muted, open]);
 }

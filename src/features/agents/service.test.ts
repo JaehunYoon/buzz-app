@@ -1,4 +1,5 @@
 import { createHuddleVoices } from "../huddle/voice";
+import type { McpList } from "./mcp-servers";
 import type { RelayData } from "../relay/service";
 import { AcpProcess } from "../agent-harness/acp/process";
 import { forwardRef, lazy, memo } from "react";
@@ -26,6 +27,7 @@ import { followUpQueue } from "../messages/follow-up-queue";
 import { registerAttention } from "./attention-command";
 import { canMessageAgent, createAgentChoices, deletingAgent } from "./choices";
 import { createAgentLibrary } from "./library";
+import * as destinations from "../communities/destination";
 import type { AttentionSource } from "./attention-sources";
 import { appClient } from "../../buzz-mcp/app-client";
 import { ClaudeDefaults } from "../../bundled/claude-code/defaults";
@@ -58,6 +60,7 @@ import { PublishRejected } from "../relay/outbox";
 import { attentionD, revision } from "./attention-relay";
 import type { AttentionValue } from "./attention";
 import {
+  afterAll,
   afterEach,
   assert,
   beforeAll,
@@ -491,6 +494,7 @@ async function setup({
     run,
     emit: fake.emit,
     confirm: fake.confirm,
+    listing: fake.listing,
     connect: fake.connect,
     readsCommunity: fake.readsCommunity,
     signIn: fake.signIn,
@@ -570,6 +574,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+});
+// Services the tests leave running can still log a failed background step
+// after the last test; one reaching Vitest as its worker closes fails the run.
+afterAll(() => {
+  for (const level of ["log", "info", "warn", "error", "debug"] as const)
+    vi.spyOn(console, level).mockImplementation(() => {});
 });
 
 it("creates an agent in the community shown, with its type's defaults, and publishes its profile", async () => {
@@ -1441,6 +1451,41 @@ it("keeps a team's imported members when the team cannot be saved, and changes n
   expect(service.find(carrow)).toBeDefined();
   expect(storage.getItem("buzz.agents.teams.v1")).toBe(stored);
   expect(service.snapshot().teams).toEqual(teams);
+});
+
+it("saves MCP servers without config sync for a type with no synced settings", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const list: McpList = { servers: [], enabledInherited: ["tools"] };
+  await service.setMcp(bot, list);
+  expect(
+    (service.find(bot)?.config as { mcpServers?: unknown } | undefined)
+      ?.mcpServers,
+  ).toEqual(list);
+});
+
+it("refuses MCP servers for a synced type until its settings are bound", async () => {
+  const f = await setup();
+  f.plugin.agents.register({
+    id: "synced",
+    title: "Synced",
+    defaults: () => ({ config: { reply: "" } }),
+    syncedSettings: { schema: {}, withSynced: (config) => config },
+    run: vi.fn(),
+  } satisfies AgentType<Config>);
+  await f.service.create({ type: "example/synced", name: "Echo" });
+  // The community's config channels are here, but the settings aren't bound.
+  const save = vi.fn(async () => ({}));
+  internals(f.service).communityConfigs.set("https://relay.example.test", {
+    save,
+    binding: () => ({}),
+  } as never);
+  await expect(
+    f.service.setMcp(bot, { servers: [], enabledInherited: ["tools"] }),
+  ).rejects.toThrow("MCP servers can be set once this agent's config syncs");
+  expect(save).not.toHaveBeenCalled();
+  expect(f.service.find(bot)?.config).not.toHaveProperty("mcpServers");
+  await f.ctx.fiber.dispose();
 });
 
 it.each(["edit", "delete"])(
@@ -9597,6 +9642,184 @@ it("forgets records whose key is gone when identities load", async () => {
   expect(storage.getItem(`buzz.agent.v1:${bot}`)).toContain(bot);
 });
 
+it("preserves blocked agents' settings and teams without binding or publishing to their relays", async () => {
+  const resolve = destinations.communityDestination;
+  const policy = destinations.parseRelayPolicy(
+    JSON.stringify({
+      pinned: "relay.example.test",
+      allowlist: ["other.example.test"],
+    }),
+  );
+  const gate = vi
+    .spyOn(destinations, "communityDestination")
+    .mockImplementation((value) => resolve(value, undefined, policy));
+  const storage = memoryStorage();
+  const saved = JSON.stringify({
+    pubkey: bot,
+    attention: {},
+    timers: {},
+    config: { reply: "saved" },
+  });
+  storage.setItem(`buzz.agent.v1:${bot}`, saved);
+  const teams = [
+    {
+      id: "kept",
+      name: "Kept",
+      instructions: "Keep settings",
+      members: [bot, sibling],
+    },
+  ];
+  await writeTeams(storage, teams);
+  const fixture = await setup({
+    storage,
+    identities: [
+      {
+        pubkey: bot,
+        relay: "wss://blocked.example",
+        owner: viewer,
+        type: "example/echo",
+        name: "Blocked",
+        deleted: false,
+      },
+      {
+        pubkey: sibling,
+        relay: "wss://other.example.test",
+        home: "wss://blocked.example",
+        owner: viewer,
+        type: "example/echo",
+        name: "Allowed membership",
+        deleted: false,
+      },
+    ],
+  });
+  try {
+    await fixture.service.refresh();
+    expect(storage.getItem(`buzz.agent.v1:${bot}`)).toBe(saved);
+    expect(readTeams(storage)).toEqual(teams);
+    expect(fixture.communities.open).not.toHaveBeenCalledWith(
+      "https://blocked.example",
+    );
+    expect(fixture.communities.open).not.toHaveBeenCalledWith(
+      "wss://blocked.example",
+    );
+    expect(
+      fixture.native.publishProfile.mock.calls.every(
+        ([row]) => row.relay !== "wss://blocked.example",
+      ),
+    ).toBe(true);
+  } finally {
+    await fixture.ctx.fiber.dispose();
+    gate.mockRestore();
+  }
+});
+
+it.each([
+  ["refuses Delete before saving anything", true],
+  ["deletes as before with no config", false],
+])("%s when its home is blocked", async (_, synced) => {
+  const resolve = destinations.communityDestination;
+  const policy = destinations.parseRelayPolicy(
+    JSON.stringify({ pinned: "relay.example.test", allowlist: [] }),
+  );
+  const gate = vi
+    .spyOn(destinations, "communityDestination")
+    .mockImplementation((value) => resolve(value, undefined, policy));
+  const subject: Subject = {
+    owner: viewer,
+    community: "https://blocked.example",
+    subject: bot,
+    channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+    type: "buzz.agent.instructions",
+  };
+  const fixture = await setup({
+    binding: () =>
+      synced ? { instructions: { mode: "synced", subject } } : {},
+    identities: [
+      {
+        pubkey: bot,
+        relay: "wss://relay.example.test",
+        home: "wss://blocked.example",
+        owner: viewer,
+        type: "example/echo",
+        name: "Away",
+        deleted: false,
+      },
+    ],
+  });
+  try {
+    await fixture.service.refresh();
+    if (synced) {
+      await expect(fixture.service.remove(bot)).rejects.toThrow(
+        "Away can't be deleted here: its home community's relay is not allowed by this build's relay policy.",
+      );
+      expect(fixture.native.beginDelete).not.toHaveBeenCalled();
+    } else {
+      await fixture.service.remove(bot);
+      expect(fixture.native.beginDelete).toHaveBeenCalledOnce();
+    }
+  } finally {
+    await fixture.ctx.fiber.dispose();
+    gate.mockRestore();
+  }
+});
+
+it("finds a blocked home's synced config by its canonical origin and refuses Delete", async () => {
+  const resolve = destinations.communityDestination;
+  const policy = destinations.parseRelayPolicy(
+    JSON.stringify({ pinned: "relay.example.test", allowlist: [] }),
+  );
+  const gate = vi
+    .spyOn(destinations, "communityDestination")
+    .mockImplementation((value) => resolve(value, undefined, policy));
+  const storage = memoryStorage();
+  // Saved under the canonical origin while the home was allowed.
+  const subject: Subject = {
+    owner: viewer,
+    community: "https://blocked.example",
+    subject: bot,
+    channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+    type: "buzz.agent.instructions",
+  };
+  const store = new AgentConfigStore(storage);
+  const head = finalizeEvent(
+    {
+      kind: 45010,
+      created_at: 1,
+      content: JSON.stringify({ version: 1, text: "confirmed" }),
+      tags: [["op", "create"]],
+    },
+    generateSecretKey(),
+  ) as RelayEvent;
+  store.applyRead(subject, store.capture(subject), {
+    kind: "head",
+    event: head,
+  });
+  const fixture = await setup({
+    storage,
+    identities: [
+      {
+        pubkey: bot,
+        relay: "wss://blocked.example",
+        owner: viewer,
+        type: "example/echo",
+        name: "Home",
+        deleted: false,
+      },
+    ],
+  });
+  try {
+    await fixture.service.refresh();
+    expect(fixture.service.memberships(bot)[0]?.key).toBe(bot);
+    await expect(fixture.service.remove(bot)).rejects.toThrow(
+      "Home can't be deleted here: its home community's relay is not allowed by this build's relay policy.",
+    );
+    expect(fixture.native.beginDelete).not.toHaveBeenCalled();
+  } finally {
+    await fixture.ctx.fiber.dispose();
+    gate.mockRestore();
+  }
+});
+
 it("starts with the old shared records when a full store refuses their move", async () => {
   const storage = memoryStorage();
   const shared = JSON.stringify({
@@ -12335,6 +12558,103 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(readInterrupted(second.storage)).toEqual({
       [bot]: { [asked.id]: channel },
     });
+  });
+
+  it("previews a mention in a private channel known only from disk once discovery confirms it", async () => {
+    const storage = await stopped(mention());
+    const asked = eventDto(
+      message(author, "saved", "Echo, go on", nowSeconds(), [["p", bot]]),
+    );
+    await writeInterrupted(storage as AgentStore, bot, { [asked.id]: "saved" });
+    const second = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [asked],
+    });
+    await settle();
+    const [agent] = second.service.snapshot().interrupted;
+    if (!agent) throw new Error("Echo is not interrupted");
+    // A cold start, before the saved roster is the discovered list.
+    second.listing("loading");
+    let events: readonly RelayEvent[] | undefined;
+    const read = second.service
+      .readInterrupted(agent, new AbortController().signal)
+      .then((found) => {
+        events = found;
+      });
+    await settle();
+    expect(events).toBeUndefined();
+    second.listing("ready");
+    await read;
+    expect(events?.map((event) => event.id)).toEqual([asked.id]);
+    // Previewing must not make the channel the viewer's for agent routing.
+    expect(second.session.channels.resolve).toHaveBeenCalledWith(
+      ["saved"],
+      expect.objectContaining({ viewerLookup: false }),
+    );
+  });
+
+  it("fails a preview whose saved channel a passing failure left unconfirmed, and reads it again", async () => {
+    const storage = await stopped(mention());
+    const asked = eventDto(
+      message(author, "saved", "Echo, go on", nowSeconds(), [["p", bot]]),
+    );
+    await writeInterrupted(storage as AgentStore, bot, { [asked.id]: "saved" });
+    const second = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [asked],
+    });
+    await settle();
+    const [agent] = second.service.snapshot().interrupted;
+    if (!agent) throw new Error("Echo is not interrupted");
+    const resolve = second.session.channels.resolve;
+    if (!resolve) throw new Error("No channel resolve");
+    vi.mocked(resolve).mockRejectedValueOnce(new Error("Relay unavailable"));
+    await expect(
+      second.service.readInterrupted(agent, new AbortController().signal),
+    ).rejects.toThrow("Relay unavailable");
+    const events = await second.service.readInterrupted(
+      agent,
+      new AbortController().signal,
+    );
+    expect(events.map((event) => event.id)).toEqual([asked.id]);
+  });
+
+  it("stops previewing when its session is replaced before discovery, and reads again in the next", async () => {
+    const asked = mention();
+    const second = await setup({
+      storage: await stopped(asked),
+      identities: [echo],
+      resumes: true,
+      history: [asked],
+    });
+    await settle();
+    const [agent] = second.service.snapshot().interrupted;
+    if (!agent) throw new Error("Echo is not interrupted");
+    second.listing("loading");
+    const read = second.service.readInterrupted(
+      agent,
+      new AbortController().signal,
+    );
+    second.reconnecting();
+    await expect(read).rejects.toThrow();
+    second.listing("ready");
+    second.connect(true);
+    await settle();
+    // A channel it cannot confirm hides only its own rows.
+    const resolve = second.session.channels.resolve;
+    if (!resolve) throw new Error("No channel resolve");
+    vi.mocked(resolve).mockRejectedValueOnce(
+      new Error("Channel metadata capacity unavailable"),
+    );
+    const events = await second.service.readInterrupted(
+      agent,
+      new AbortController().signal,
+    );
+    expect(events.map((event) => event.id)).toEqual([asked.id]);
   });
 
   it("is forgotten when the owner does not resume it", async () => {
@@ -24103,7 +24423,7 @@ it.each([
         serveMcp,
       } as unknown as import("../host/service").Host);
       const owner = f.ctx.extend({
-        pluginOwner: { id: "buzz.agents", revision: "one" },
+        pluginOwner: bundledOwner({ id: "buzz.agents", revision: "one" }),
       });
       expect(f.service.canConnectExternal(bot)).toBe(false);
       await expect(
@@ -24196,8 +24516,20 @@ it.each(["community selection", "reconnect", "identity", "runtime", "revoke"])(
     } as unknown as import("../host/service").Host);
     await f.service.create({ type: "example/echo", name: "Echo" });
     await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
-    const owner = f.ctx.extend({
+    // Any plugin can name the agents plugin's id; only the bundled one counts.
+    const forged = f.ctx.extend({
       pluginOwner: { id: "buzz.agents", revision: "one" },
+    });
+    await expect(
+      forged.agents.connectExternal(
+        bot,
+        new AbortController().signal,
+        () => {},
+        ["agent"],
+      ),
+    ).rejects.toThrow("Authorize external apps in Buzz.");
+    const owner = f.ctx.extend({
+      pluginOwner: bundledOwner({ id: "buzz.agents", revision: "one" }),
     });
     const controller = new AbortController();
     const admitted = vi.fn();
@@ -24302,6 +24634,7 @@ describe("full external agent access", () => {
           schema: { type: "string", enum: ["calm", "busy"] },
           read: () => ({ value: mood }),
           write,
+          subscribe: () => () => {},
         },
       ]),
     });
@@ -24325,7 +24658,7 @@ describe("full external agent access", () => {
     await f.service.create({ type: "example/echo", name: "Echo" });
     await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
     const owner = f.ctx.extend({
-      pluginOwner: { id: "buzz.agents", revision: "one" },
+      pluginOwner: bundledOwner({ id: "buzz.agents", revision: "one" }),
     });
     const server = await owner.agents.connectExternal(
       bot,
@@ -26555,6 +26888,34 @@ describe("synced teams", () => {
       expect(f.saveTeam).not.toHaveBeenCalled();
       expect(f.storage.get(TEAM_MOVES_KEY)).toBeFalsy();
     });
+
+    it("keeps a team local when an agent's other saved community is blocked by the relay policy", async () => {
+      const resolve = destinations.communityDestination;
+      const policy = destinations.parseRelayPolicy(
+        JSON.stringify({ pinned: "relay.example.test", allowlist: [] }),
+      );
+      const gate = vi
+        .spyOn(destinations, "communityDestination")
+        .mockImplementation((value) => resolve(value, undefined, policy));
+      try {
+        const t = await local([{ ...mine, members: [alder] }]);
+        const f = await ready(
+          [here(alder), here(alder, "wss://blocked.example")],
+          t.storage,
+        );
+        await vi.waitFor(() =>
+          expect(f.service.teamSync("local-1")).toEqual({
+            local: "communities",
+          }),
+        );
+        await settle();
+        expect(f.saveTeam).not.toHaveBeenCalled();
+        expect(f.storage.get(TEAM_MOVES_KEY)).toBeFalsy();
+        expect(f.storage.get(teamsKey)).toContain("Mine");
+      } finally {
+        gate.mockRestore();
+      }
+    });
   });
 
   it("imports over an edited local copy with its edits, moving templates before removing it", async () => {
@@ -27110,6 +27471,7 @@ describe("Buzz settings", () => {
         schema: { type: "string", enum: ["calm", "busy"] },
         read: () => ({ value }),
         write,
+        subscribe: () => () => {},
       },
     ]);
     return { deviceSettings, write };
@@ -27141,6 +27503,11 @@ describe("Buzz settings", () => {
     expect(write).toHaveBeenCalledExactlyOnceWith("busy");
     expect(agent.settings?.get("example.mood").value).toBe("busy");
     expect(f.plugin.agents.handle(bot)).not.toHaveProperty("settings");
+    // cordis's proxy reads any property of the service, private ones too,
+    // and the runners make handles that hold the registry.
+    const fields = f.plugin.agents as unknown as Record<string, unknown>;
+    expect(fields.deviceSettings).toBeUndefined();
+    expect(fields.runners).toBeUndefined();
   });
 
   it.each(["the call's turn signal aborts", "the agent is removed"])(

@@ -9,6 +9,7 @@ import {
 } from "../conversation/typing-presentation";
 import { useChannelIdentityNames } from "../identity-names/react";
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -327,7 +328,7 @@ function ChooserItems({ items }: { items: () => ReactNode }) {
 
 /** Incoming conversation activity over existing stores. It reads only the
  * missing profiles of the people it names; no capture. */
-export function TypingIndicator({
+export const TypingIndicator = memo(function TypingIndicator({
   session,
   channelId,
   threadRootId,
@@ -799,7 +800,7 @@ export function TypingIndicator({
       )}
     </>
   );
-}
+});
 
 type NavigateActivity = (
   target: string,

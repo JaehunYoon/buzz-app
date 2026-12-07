@@ -49,7 +49,6 @@ import {
   setSidebarUnreadsFirst,
   useSidebarUnreadsFirst,
 } from "./SidebarUnreadsFirst";
-import { isChannelSectionKey } from "./sidebar-sections";
 import { SidebarCardFrame } from "./SidebarCardFrame";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
@@ -407,7 +406,7 @@ export function SidebarSection({
     >
       <NavigationSectionHeading
         disclosure
-        revealActions={isChannelSectionKey(sectionKey) ? "overlay" : true}
+        revealActions
         actions={inSubnav ? undefined : headingActions}
       >
         {nameEditor && !inSubnav ? (

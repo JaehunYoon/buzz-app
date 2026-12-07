@@ -74,15 +74,21 @@ export function ComposerAttachments({
     document.documentElement.hasAttribute("data-keyboard-navigation");
   // Items present when the composer mounts are a returning draft, not new picks.
   const shown = items.length + gifs.length > 0;
+  const [mounted, setMounted] = useState(shown);
+  if (shown && !mounted) setMounted(true);
   const [restored, setRestored] = useState(shown);
   if (restored && !shown) setRestored(false);
   if (selected && (!active || !items.some((item) => item.id === selected)))
     setSelected(undefined);
+  if (!mounted && !selected) return null;
   return (
     <>
       <AnimatePresence
-        initial={false}
-        {...(onExitComplete ? { onExitComplete } : {})}
+        initial={!restored}
+        onExitComplete={() => {
+          setMounted(false);
+          onExitComplete?.();
+        }}
       >
         {shown && (
           <motion.section

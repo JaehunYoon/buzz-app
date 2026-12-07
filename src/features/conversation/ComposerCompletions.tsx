@@ -48,6 +48,7 @@ import {
 import type { CompletionEditor } from "./useCompletionEditor";
 import styles from "./Completions.module.css";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
+import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 
 /** The editor retains focus, so keyboard selection must open its own hint. */
 function EmojiCompletionName({
@@ -62,8 +63,17 @@ function EmojiCompletionName({
   const name = useRef<HTMLSpanElement>(null);
   const [truncated, setTruncated] = useState(false);
   const [hovered, setHovered] = useState(false);
+  // Measure truncation and mount ResizeObserver + Tooltip only for the active
+  // (selected) row instead of every unselected/offscreen suggestion. Mounting
+  // on selection (not pointerenter) avoids unmounting the label span before
+  // pointermove bubbles to the option row.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Text can change overflow without resizing the label's box.
   useLayoutEffect(() => {
+    if (!selected) {
+      setTruncated(false);
+      setHovered(false);
+      return;
+    }
     const element = name.current;
     if (!element) return;
     const measure = () =>
@@ -72,11 +82,47 @@ function EmojiCompletionName({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [label]);
+  }, [selected, label]);
+  // When pointermove selects an unselected row, Tooltip mounts after the
+  // initial pointerenter; preserve HELPFUL_HINT_REST_MS while resting over it.
+  useEffect(() => {
+    if (!selected || keyboardSelected) return;
+    const element = name.current;
+    if (!element) return;
+    let timer: number | undefined;
+    const clear = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const leave = () => {
+      clear();
+      setHovered(false);
+    };
+    element.addEventListener("pointerleave", leave);
+    if (!hovered && element.matches(":hover")) {
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (name.current?.matches(":hover")) setHovered(true);
+      }, HELPFUL_HINT_REST_MS);
+    }
+    return () => {
+      clear();
+      element.removeEventListener("pointerleave", leave);
+    };
+  }, [selected, keyboardSelected, hovered]);
+  if (!selected) {
+    return (
+      <span ref={name} className={styles.name}>
+        {label}
+      </span>
+    );
+  }
   return (
     <Tooltip
       content={label}
-      open={truncated && selected && (keyboardSelected || hovered)}
+      open={truncated && (keyboardSelected || hovered)}
       onOpenChange={setHovered}
       follow={keyboardSelected ? "trigger" : "pointer"}
     >

@@ -8,7 +8,7 @@ html[data-sidebar-page-direction] {
 }
 
 /* Keep the floating button on top and stationary while the lists move. */
-[data-sidebar-frame]:has([data-sidebar-page-snapshot])
+[data-sidebar-frame][data-sidebar-page-transitioning]
 [data-sidebar-floating-action] {
   view-transition-name: sidebar-page-action;
 }

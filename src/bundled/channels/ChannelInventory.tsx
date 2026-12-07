@@ -394,8 +394,33 @@ export function ChannelInventory({
   const activeFiltered = Object.values(
     preferences.data?.filters ?? {},
   ).includes("active");
+  // Scope roster activity tracking to channels sitting in sections whose sort
+  // or Active filter actually reads lastActivityAt/activityKnown. Background
+  // traffic in A-Z channels then leaves ChannelInventory and its sections idle.
+  const activityChannel = useMemo<
+    boolean | ((channel: ChannelSummary) => boolean)
+  >(() => {
+    if (pluginSorted) return true;
+    const data = preferences.data;
+    const stars = new Set(data?.starred);
+    const groupIds = new Set(data?.sections.map((group) => group.id));
+    const filters = data?.filters;
+    const needsActivity = (key: string) =>
+      sidebarSortNeedsActivity(sectionSort(key)) ||
+      filters?.[key.startsWith("group:") ? `section:${key.slice(6)}` : key] ===
+        "active";
+    return (channel: ChannelSummary) => {
+      if (stars.has(channel.id)) return needsActivity("starred");
+      const assigned = data?.assignments[channel.id];
+      const home = sidebarHome(channel);
+      if (assigned && groupIds.has(assigned)) {
+        return needsActivity(`group:${assigned}`) || needsActivity(home);
+      }
+      return needsActivity(home);
+    };
+  }, [pluginSorted, preferences.data, sectionSort]);
   const list = useChannelRoster(queries.channels, {
-    activity: true,
+    activity: activityChannel,
     preview: pluginSorted,
     // Otherwise Recent order is the only reader of activity; most messages
     // land in a chat that already leads, so they leave the sidebar alone.

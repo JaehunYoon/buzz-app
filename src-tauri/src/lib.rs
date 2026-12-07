@@ -42,7 +42,6 @@ mod enterprise_adapter_url;
 #[cfg(test)]
 #[path = "enterprise_auth_build.rs"]
 mod enterprise_auth_build;
-#[cfg(test)]
 mod enterprise_relay_url;
 mod host_command;
 mod host_files;
@@ -107,6 +106,7 @@ mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
+mod relay_policy;
 mod saved_downloads;
 mod sign_out;
 mod speech;
@@ -972,6 +972,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_release,
         agent_env::agent_env_status,
         agent_env::agent_env_set,
+        agent_env::agent_mcp_env_status,
+        agent_env::agent_mcp_env_values,
+        agent_env::agent_mcp_env_set,
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,

@@ -96,7 +96,6 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
               // below it, hidden or shown, so revealing them moves nothing.
               const below = header.hasAttribute("data-actions-row");
               const labelRow = below ? slot : frame;
-              const isTeam = element.getAttribute("aria-label") === "Team";
               // Every card's caret follows its title.
               const caretGap = chevron.left - label.right;
               return {
@@ -113,9 +112,7 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
                   disclosure.right === slot.right &&
                   (below
                     ? actions.top >= slot.bottom - 0.5
-                    : isTeam
-                      ? Math.abs(slot.right - frame.right) < 0.5
-                      : slot.right <= actions.left + 0.5) &&
+                    : slot.right <= actions.left + 0.5) &&
                   getComputedStyle(header.lastElementChild).pointerEvents ===
                     "none",
                 actionsContained:
@@ -149,7 +146,7 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
   await resize.press("Home");
   await page.setViewportSize({ width: 1440, height: 1200 });
   const channels = summaries[0];
-  // The space immediately before the overlaid actions toggles the section.
+  // The space immediately before the shown actions toggles the section.
   await channels.hover({ position: { x: 12, y: 10 } });
   const target = await channels.boundingBox();
   const firstActionLeft = await channels.evaluate(

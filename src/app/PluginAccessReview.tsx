@@ -9,6 +9,7 @@ import { Button } from "../shared/design-system/ui/Button";
 import {
   GlobeIcon,
   FolderOpenIcon,
+  GearIcon,
   PlugIcon,
   TerminalWindowIcon,
   MonitorIcon,
@@ -174,6 +175,24 @@ function hostDeclarations(
                 public addresses, such as those reached through a company VPN,
                 so the plugin has to refuse those itself. Sites see your IP
                 address.
+              </p>
+            ),
+          },
+        ]
+      : []),
+    ...(manifest.host?.deviceSettingWrites
+      ? [
+          {
+            key: "deviceSettingWrites",
+            signature: "Device settings: change Buzz's own preferences",
+            title: "Buzz settings:",
+            label: "Change Buzz settings on this device",
+            hint: "Can change Buzz's appearance, clock, name and conversation preferences, as if you changed them in Settings.",
+            icon: GearIcon,
+            details: (
+              <p className="m-0">
+                These are the settings your agents can change for you. Every
+                plugin can read them; this lets the plugin change them too.
               </p>
             ),
           },
