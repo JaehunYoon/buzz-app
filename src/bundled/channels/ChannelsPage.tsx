@@ -509,7 +509,6 @@ function ChannelWorkspace({
   // A started join focuses the composer when membership makes it writable,
   // however that membership arrives. Opening another channel drops the intent.
   const [joiningChannel, setJoiningChannel] = useState<string>();
-  const [membersChannel, setMembersChannel] = useState<string>();
   const membersTrigger = useRef<HTMLButtonElement>(null);
   const membersHeaderTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -536,7 +535,7 @@ function ChannelWorkspace({
     (id: string) => {
       setSelected(id);
       writeView(scope, "selected-channel", id);
-      if (navigator && viewer) {
+      if (viewer) {
         void navigator.open({
           version: 1,
           kind: "conversation",
@@ -553,7 +552,7 @@ function ChannelWorkspace({
   // A send or open that finishes behind the Settings modal must not navigate
   // away from Settings, which would discard its unsaved edits.
   const behindSettings = () =>
-    navigator?.snapshot().entry.target.kind === "settings";
+    navigator.snapshot().entry.target.kind === "settings";
   // A Solo start that finishes behind Settings stays put; a fresh draft
   // replaces the submitted one so its prompt cannot be started again. The
   // replacement never claims focus for the visit's original request, which
@@ -877,9 +876,7 @@ function ChannelWorkspace({
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
   const membersOpen =
-    (navigator ? membersRequested : membersChannel === current?.id) &&
-    !!current &&
-    current.channelType !== "solo";
+    membersRequested && !!current && current.channelType !== "solo";
   useLayoutEffect(() => {
     // Solo chats have no Members surface. Canonicalize an old/handwritten route
     // before a child reader can complete it, retaining its exact message address.
@@ -921,14 +918,7 @@ function ChannelWorkspace({
   // The conversation that thread belongs to: this one, unless a link to
   // another's thread opened it here.
   const inlineChannelId = addressed?.inlineChannel ?? currentId;
-  useEffect(() => {
-    setMembersChannel((id) => (id === currentId ? id : undefined));
-  }, [currentId]);
   const setMembersOpen = (open: boolean) => {
-    if (!navigator) {
-      setMembersChannel(open ? currentId : undefined);
-      return;
-    }
     if (
       !navigation ||
       navigation.signal.aborted ||
@@ -1055,13 +1045,13 @@ function ChannelWorkspace({
         const active =
           visit === "current"
             ? matchesConversation(
-                navigator?.snapshot().entry.target,
+                navigator.snapshot().entry.target,
                 scope,
                 channel.id,
               )
             : !origin?.aborted;
         // Unarchive restores the open chat; every other action leaves it.
-        if (action !== "unarchive" && active && navigator)
+        if (action !== "unarchive" && active)
           void navigator.open(
             soloSuccessor(
               scope,
@@ -1406,8 +1396,8 @@ function ChannelWorkspace({
   }>(undefined);
   const visitPanel = useCallback(
     (entry: PanelOpening) => {
-      const { id, target } = navigator?.snapshot().entry ?? {};
-      if (!navigator || target?.kind !== "conversation") return;
+      const { id, target } = navigator.snapshot().entry;
+      if (target.kind !== "conversation") return;
       // Opening now would revisit or stack on the retiring visit. The panel
       // takes its own visit once the return lands.
       if (pendingReturn.current?.from === id) {
@@ -1434,8 +1424,8 @@ function ChannelWorkspace({
     entries = tabState.entries,
     closing: readonly ConversationTab[] = [],
   ): OpenTarget | undefined => {
-    const target = navigator?.snapshot().entry.target;
-    if (target?.kind !== "conversation") return;
+    const target = navigator.snapshot().entry.target;
+    if (target.kind !== "conversation") return;
     // A tab's visit can hold the thread read inline over the conversation.
     // Closing the tab leaves that thread open, unless it is the one closing.
     const inline =
@@ -1549,8 +1539,8 @@ function ChannelWorkspace({
       ),
       ...also,
     ];
-    const target = navigator?.snapshot().entry.target;
-    if (!threads.length || target?.kind !== "conversation") return ids;
+    const target = navigator.snapshot().entry.target;
+    if (!threads.length || target.kind !== "conversation") return ids;
     return (visit, id) =>
       ids.includes(id) ||
       threads.some((tab) =>
@@ -1564,7 +1554,6 @@ function ChannelWorkspace({
     entries = tabState.entries,
   ) => {
     keptTabReturn.current = undefined;
-    if (!navigator) return;
     const keep =
       pane === "main" ? tabState.getMainSelected() : tabState.getSelected();
     const keptTab = tabState.tabs.find((tab) => tab.id === keep);
@@ -1712,7 +1701,7 @@ function ChannelWorkspace({
             ? "side"
             : "main";
       const fallback = closeTarget(pane, remaining, tabs);
-      if (!navigator || !fallback) return;
+      if (!fallback) return;
       const visits = threadDismissal(
         tabs,
         entries.flatMap((entry) =>
@@ -1744,7 +1733,7 @@ function ChannelWorkspace({
       // X is explicit dismissal; Back/Forward never comes through this path.
       // Retire this tab's addressed visits, including ones behind the cursor.
       const fallback = closeTarget(tabPane(tab), undefined, [tab]);
-      if (navigator && fallback) {
+      if (fallback) {
         dismissContent(threadDismissal([tab]), fallback, tabPane(tab));
       }
       const trigger = threadTrigger.current;
@@ -1773,9 +1762,9 @@ function ChannelWorkspace({
           channelId: tab.channelId,
         }),
       run: (tab) => {
-        const current = navigator?.snapshot().entry;
-        const target = current?.target;
-        if (!navigator || target?.kind !== "conversation" || !currentId) return;
+        const current = navigator.snapshot().entry;
+        const target = current.target;
+        if (target.kind !== "conversation" || !currentId) return;
         const pane = tabPane(tab);
         // The sheet reads over the conversation, so the main pane shows it,
         // whichever tab it showed before.
@@ -1800,7 +1789,7 @@ function ChannelWorkspace({
           void navigator.open(inline);
       },
     },
-    onRetryNavigation: () => void navigator?.retry(),
+    onRetryNavigation: () => void navigator.retry(),
     onOpenDrawer: () => setSettings(undefined),
     continuingVisit,
     navigationSignal: navigation?.signal,
@@ -2191,12 +2180,11 @@ function ChannelWorkspace({
       tabState.leaveVisit();
       // Retire transient details first; selecting the thread is the last word.
       open(undefined);
-      const target = navigator?.snapshot().entry.target;
+      const target = navigator.snapshot().entry.target;
       // Inline opens the thread over this conversation's composer, unless it
       // already has a tab, which is focused instead: never both.
       if (
-        navigator &&
-        target?.kind === "conversation" &&
+        target.kind === "conversation" &&
         placeIn(
           { kind: "thread" },
           inlineHost.current,
@@ -2233,10 +2221,9 @@ function ChannelWorkspace({
         threadPane,
       );
       if (
-        navigator &&
         viewer &&
         !(
-          target?.kind === "conversation" &&
+          target.kind === "conversation" &&
           target.channelId === channelId &&
           target.messageId === messageId &&
           target.threadRootId === threadRootId
@@ -2306,7 +2293,7 @@ function ChannelWorkspace({
     // A visit that names a tab beside the sheet leaves that tab to the side
     // pane's own selection.
     const dismissal = inlineDismissal(
-      navigator?.snapshot().entry.target,
+      navigator.snapshot().entry.target,
       rootId,
       !!routedThread,
     );
@@ -2316,12 +2303,12 @@ function ChannelWorkspace({
   // to the root it read, so the thread isn't read or drawn again.
   const resolvedInline = useRef<{ root: string; key: string }>(undefined);
   const resolveInlineRoot = (from: string, root: string) => {
-    const entry = navigator?.snapshot().entry;
+    const entry = navigator.snapshot().entry;
     const tab = inlineChannelId
       ? threadTab(tabState.tabs, inlineChannelId, root)
       : undefined;
-    const dismissal = canonicalInline(entry?.target, from, root, !!tab);
-    if (!entry || !dismissal) return;
+    const dismissal = canonicalInline(entry.target, from, root, !!tab);
+    if (!dismissal) return;
     resolvedInline.current = { root, key: from };
     // A tab already shows the thread: it is selected, at the message the
     // link named. Another conversation's tab has no visit to select it, so
@@ -2349,10 +2336,10 @@ function ChannelWorkspace({
   // inline visits. The draft is keyed by thread, so it follows, and the reply
   // it is aimed at is kept with it: the tab focuses the reply box as it is.
   const moveInlineToTab = (rootId: string) => {
-    const entry = navigator?.snapshot().entry;
-    const target = entry?.target;
+    const entry = navigator.snapshot().entry;
+    const target = entry.target;
     const dismissal = inlineToTab(target, rootId);
-    if (!entry || !dismissal || target?.kind !== "conversation") return;
+    if (!dismissal || target.kind !== "conversation") return;
     tabState.leaveVisit();
     tabState.openThreadTab(
       target.inlineChannel ?? target.channelId,
@@ -2374,8 +2361,8 @@ function ChannelWorkspace({
   // where it goes. Opening another replaces it with a visit of its own.
   const showLayer = useCallback(
     (layer: OpenLayer) => {
-      const target = navigator?.snapshot().entry.target;
-      if (!navigator || target?.kind !== "conversation") return;
+      const target = navigator.snapshot().entry.target;
+      if (target.kind !== "conversation") return;
       void navigator.open(layerVisit(target, layer));
     },
     [navigator],
@@ -2386,12 +2373,11 @@ function ChannelWorkspace({
   const dismissLayer = useCallback(
     (fallback?: OpenTarget, only?: OpenLayer) => {
       const dismissal = layerDismissal(
-        navigator?.snapshot().entry.target,
+        navigator.snapshot().entry.target,
         fallback,
         only,
       );
-      if (navigator && dismissal)
-        navigator.dismiss(dismissal.visits, dismissal.fallback);
+      if (dismissal) navigator.dismiss(dismissal.visits, dismissal.fallback);
     },
     [navigator],
   );
@@ -2467,8 +2453,8 @@ function ChannelWorkspace({
       openingTrigger:
         navigation && !navigation.traversal ? panelTrigger.current : null,
       moveToSidePanel: () => {
-        const entry = navigator?.snapshot().entry;
-        if (entry?.target.kind !== "conversation") return;
+        const entry = navigator.snapshot().entry;
+        if (entry.target.kind !== "conversation") return;
         const target = entry.target;
         const { layer: _layer, ...under } = target;
         const moved = leaving(opening);
@@ -2500,7 +2486,7 @@ function ChannelWorkspace({
   const layerTarget = addressed?.layer;
   const layerChannel = addressed?.channelId;
   const layerAddress = useMemo<LayerAddress | undefined>(() => {
-    if (!navigator || !layerChannel) return undefined;
+    if (!layerChannel) return undefined;
     const channelId = layerTarget?.channelId ?? layerChannel;
     return {
       open:
@@ -2521,7 +2507,7 @@ function ChannelWorkspace({
       dismiss: (layer) => dismissLayer(undefined, layer),
       renderPanel: (layer) => renderLayerRef.current(layer),
     };
-  }, [navigator, layerTarget, layerChannel, showLayer, dismissLayer]);
+  }, [layerTarget, layerChannel, showLayer, dismissLayer]);
   const openThread = useCallback(
     (messageId: string, threadRootId: string, intent?: "reply") => {
       if (currentId)
@@ -2660,7 +2646,6 @@ function ChannelWorkspace({
         const id = `conversation:${linkedChat.id}`;
         // Inline opens no tabs: the link goes to the chat.
         if (
-          navigator &&
           viewer &&
           placeIn(
             { kind: "chat" },
@@ -2696,7 +2681,7 @@ function ChannelWorkspace({
         parsed?.format === "plugin" &&
         linkedPanel?.pluginId === parsed.pluginId &&
         linkedPanel.addressable;
-      if (isBuzzLink(url) && navigator && viewer && !pluginPanel) {
+      if (isBuzzLink(url) && viewer && !pluginPanel) {
         const target = buzzLinkTarget(url, {
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
@@ -2856,7 +2841,7 @@ function ChannelWorkspace({
     !requestedThread &&
     !membersOpen &&
     !fullscreenMedia &&
-    (navigation?.focus ?? navigator?.snapshot().attempt.focus) !== "preserve" &&
+    (navigation?.focus ?? navigator.snapshot().attempt.focus) !== "preserve" &&
     tabState.tabs.some(
       (tab) =>
         tab.kind === "thread" &&
@@ -3295,7 +3280,7 @@ function ChannelWorkspace({
                 current.channelType !== "solo"
               ) &&
               // The bound request arrives after the composer's first render.
-              (navigation?.focus ?? navigator?.snapshot().attempt.focus) !==
+              (navigation?.focus ?? navigator.snapshot().attempt.focus) !==
                 "preserve" &&
               !current.readOnly &&
               !requestedMessage &&
@@ -3432,8 +3417,7 @@ function ChannelWorkspace({
           session={queries}
           channelId={current.id}
           communities={communities}
-          // Routed Members is a navigation visit; without a navigator it is local.
-          visit={!!navigator}
+          visit
           close={() => setMembersOpen(false)}
           trigger={
             membersTrigger.current?.isConnected
@@ -3443,7 +3427,7 @@ function ChannelWorkspace({
           canOpenLink={canOpenLink}
           {...(agents ? { agents } : {})}
           onOpenLink={(url, returnFocus) => openLink(url, { returnFocus })}
-          onOpenMessage={navigator && viewer ? openLink : undefined}
+          onOpenMessage={viewer ? openLink : undefined}
         />
       )}
       <Panel
@@ -3553,11 +3537,7 @@ function ChannelWorkspace({
                     : undefined,
                 );
                 // A failure behind Settings must not navigate away from it.
-                if (
-                  showing.current === channelId &&
-                  navigator &&
-                  !behindSettings()
-                )
+                if (showing.current === channelId && !behindSettings())
                   // The chat was never made: its draft takes its place.
                   void navigator.open(soloDraftTarget(scope, draft), {
                     replace: true,
@@ -3643,9 +3623,7 @@ function ChannelWorkspace({
                         {drawer.launchers}
                         <ChannelHeaderMenu
                           startChat={
-                            navigator &&
-                            current &&
-                            canStartLinkedChat(queries) ? (
+                            current && canStartLinkedChat(queries) ? (
                               <StartLinkedChat
                                 session={queries}
                                 navigation={navigator}
@@ -3721,15 +3699,9 @@ function ChannelWorkspace({
                               data-tab-pane-toggle=""
                               size="toolbar"
                               aria-label="Toggle tab pane"
-                              title={
-                                showingChannelPanel
-                                  ? "Close tab pane"
-                                  : "Open tab pane"
-                              }
-                              aria-expanded={!!showingChannelPanel}
-                              onClick={() =>
-                                tabState.setPaneOpen(!showingChannelPanel)
-                              }
+                              title="Open tab pane"
+                              aria-expanded={false}
+                              onClick={() => tabState.setPaneOpen(true)}
                               icon={
                                 <SidebarRightIcon
                                   size="1rem"

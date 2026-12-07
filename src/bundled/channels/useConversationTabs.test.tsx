@@ -346,7 +346,7 @@ it("retained offline tabs can close and open threads without activating connecte
   expect(
     h.result.current.workspace.openConversationLink("alpha", "activity"),
   ).toBe(false);
-  act(() => h.result.current.workspace.closeTab(entry));
+  act(() => h.result.current.workspace.items[0]?.close());
   expect(h.result.current.state.entries).toEqual([]);
   act(() =>
     h.result.current.workspace.openConversationThread("beta", "root", "root"),
@@ -697,7 +697,11 @@ it("an app tab moves to the main pane and back, staying open there", () => {
   expect(h.result.current.workspace.selectedMain).toBe("app:app:one");
   // The side pane's next tab is selected and active in its place.
   expect(h.result.current.state.selected).toBe("link:link:a");
-  expect(h.result.current.workspace.opened?.target).toBe("link:a");
+  expect(h.result.current.workspace.selectedTab).toBe("link:link:a");
+  expect(h.result.current.workspace.items[0]).toMatchObject({
+    id: "link:link:a",
+    instance: expect.objectContaining({ target: "link:a" }),
+  });
   // Opening a thread retires transient tabs, not one moved to main.
   act(() => h.result.current.workspace.open(undefined));
   expect(ids(h.result.current.workspace.mainItems)).toEqual(["app:app:one"]);
@@ -1657,7 +1661,7 @@ it.each(["main", "side"] as const)(
     const relay = {
       snapshot: () => ({ status: "connecting", session }),
     } as unknown as RelayData;
-    const onCloseThread = vi.fn();
+    const onCloseTabs = vi.fn();
     let state!: ReturnType<typeof useChannelTabState>;
     let beta!: ReturnType<typeof useChannelTabState>;
     let workspace!: ReturnType<typeof useConversationTabs>;
@@ -1684,7 +1688,7 @@ it.each(["main", "side"] as const)(
           messageId: "first",
           navigation: {} as never,
         },
-        onCloseThread,
+        onCloseTabs,
       });
       const simple = (
         items: { id: string; label: string; close?: () => void }[],
@@ -1767,10 +1771,21 @@ it.each(["main", "side"] as const)(
     const closedSnapshot = state;
     act(() => expect(workspace.closeAllTabs()).toBe(false));
     expect(state).toBe(closedSnapshot);
-    expect(onCloseThread).toHaveBeenCalledTimes(1);
-    expect(onCloseThread.mock.calls[0]?.[0]).toMatchObject({
-      messageId: "first",
-    });
+    expect(onCloseTabs).toHaveBeenCalledTimes(1);
+    expect(onCloseTabs).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({ messageId: "first" }),
+        expect.objectContaining({ messageId: "second" }),
+      ],
+      [
+        expect.objectContaining({
+          panel,
+          channelId: "alpha",
+          target: "profile",
+        }),
+      ],
+      undefined,
+    );
     act(() =>
       workspace.open(
         { panel, channelId: "alpha", target: "fresh-profile" },
@@ -1925,7 +1940,7 @@ it.each([
     const relay = {
       snapshot: () => ({ status: "connecting", session }),
     } as unknown as RelayData;
-    const onCloseThread = vi.fn();
+    const onCloseTabs = vi.fn();
     let state!: ReturnType<typeof useChannelTabState>;
     let beta!: ReturnType<typeof useChannelTabState>;
     let workspace!: ReturnType<typeof useConversationTabs>;
@@ -1952,7 +1967,7 @@ it.each([
           messageId: "first",
           navigation: {} as never,
         },
-        onCloseThread,
+        onCloseTabs,
       });
       const tabMenu = {
         key: "alpha",
@@ -2033,9 +2048,27 @@ it.each([
     ]);
     const tab = screen.getByRole("tab", { name: kept });
     expect(tab).toHaveAttribute("aria-selected", "true");
-    expect(state.thread).toBeUndefined();
-    // The routed thread is retired only when it is one of those closed.
-    expect(onCloseThread).toHaveBeenCalledTimes(kept === "First" ? 0 : 1);
+    expect(onCloseTabs).toHaveBeenCalledTimes(1);
+    expect(onCloseTabs).toHaveBeenCalledWith(
+      kept === "First"
+        ? [expect.objectContaining({ messageId: "second" })]
+        : kept === "Second"
+          ? [expect.objectContaining({ messageId: "first" })]
+          : [
+              expect.objectContaining({ messageId: "first" }),
+              expect.objectContaining({ messageId: "second" }),
+            ],
+      kept === "Profile"
+        ? []
+        : [
+            expect.objectContaining({
+              panel,
+              channelId: "alpha",
+              target: "profile",
+            }),
+          ],
+      tab.getAttribute("data-tab-value"),
+    );
     expect(beta.tabs.map((item) => item.id)).toEqual(["thread:beta:other"]);
     // Nothing else is left to close; the repeat changes nothing.
     const closedSnapshot = state;

@@ -83,7 +83,6 @@ type State = {
   /** The current visit's selection was already captured as it was left. */
   left?: boolean;
   paneOpen: boolean;
-  thread: { channelId: string; messageId: string } | undefined;
   settings:
     | { id: string; channelId: string | undefined; focusRequest?: string }
     | undefined;
@@ -105,7 +104,6 @@ const snapshotOf = (state: State): VisitSelection => ({
       state.tabs.some((tab) => tabPane(tab) === "side") ||
       sideEntries(state).length ||
       state.settings ||
-      state.thread ||
       state.sideDrawer
     ),
 });
@@ -123,7 +121,6 @@ const empty: State = {
   tabs: [],
   selected: "thread",
   paneOpen: true,
-  thread: undefined,
   settings: undefined,
 };
 /** Specialized readers opt into native profile history without changing catch-all panels. */
@@ -960,16 +957,6 @@ export function useChannelTabState(
       })),
     [update],
   );
-  const setThread = useCallback(
-    (thread: State["thread"]) =>
-      update((s) =>
-        s.thread?.channelId === thread?.channelId &&
-        s.thread?.messageId === thread?.messageId
-          ? s
-          : { ...s, thread },
-      ),
-    [update],
-  );
   const setSettings = useCallback(
     (settings: { channelId: string | undefined } | undefined) =>
       update((s) => ({
@@ -1005,7 +992,6 @@ export function useChannelTabState(
           mainSelected: main ? keep : undefined,
           // A launcher's side panel is not a tab, so a pane showing one stays.
           paneOpen: side || (s.paneOpen && !!s.sidePanel),
-          thread: undefined,
           settings,
         };
       }),
@@ -1104,7 +1090,6 @@ export function useChannelTabState(
       leaveVisit,
       selectMain,
       select,
-      setThread,
       setSettings,
       setPaneOpen,
       selectThread,
@@ -1130,7 +1115,6 @@ export function useChannelTabState(
       leaveVisit,
       selectMain,
       select,
-      setThread,
       setSettings,
       setPaneOpen,
       selectThread,

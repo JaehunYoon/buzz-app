@@ -1,5 +1,8 @@
 import { createNavigationController } from "../../features/navigation/controller";
-import { createMemoryHistory } from "../../features/navigation/history";
+import {
+  createMemoryHistory,
+  homeTarget,
+} from "../../features/navigation/history";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import closeRequest from "../../../src-tauri/src/close-request.js?raw";
@@ -94,8 +97,10 @@ function relayQuery(
   ];
 }
 const owners: ReturnType<typeof createRelaySession>[] = [];
-const visitSnapshot = { entry: { id: "visit" }, attempt: {} };
-const threadVisitSnapshot = { entry: { id: "thread-visit" }, attempt: {} };
+const visitSnapshot = {
+  entry: { id: "visit", target: homeTarget },
+  attempt: {},
+};
 beforeEach(() => {
   // jsdom has no layout/ResizeObserver. Only geometry is substituted; the page,
   // composer, session, tab store and menu interaction are production owners.
@@ -122,7 +127,9 @@ afterEach(() => {
 
 async function page(
   type: "stream" | "solo" = "stream",
-  navigator?: Navigation,
+  navigator?:
+    | Navigation
+    | ((navigation: PageNavigation | undefined) => Navigation),
   routed = false,
   appComponent?: RegisteredPanel["component"],
   sidebarPreferences?: RelaySession["sidebarPreferences"],
@@ -288,15 +295,17 @@ async function page(
         passThrough: () => () => {},
       }
     : undefined;
+  const resolvedNavigator =
+    typeof navigator === "function"
+      ? navigator(navigation)
+      : (navigator ??
+        createNavigationController(createMemoryHistory()).navigation);
   const view = (navigation: PageNavigation | undefined) => (
     <ToastProvider>
       <ChannelsPage
         relay={relay}
         panels={panels}
-        navigator={
-          navigator ??
-          createNavigationController(createMemoryHistory()).navigation
-        }
+        navigator={resolvedNavigator}
         navigation={navigation}
         focus={focus}
       />
@@ -896,11 +905,18 @@ it.each(["side", "main"] as const)(
     const open = vi.fn(async () => ({ status: "opened" as const }));
     const h = await page(
       "stream",
-      {
-        open,
-        snapshot: () => threadVisitSnapshot,
-        subscribe: () => () => {},
-      } as unknown as Navigation,
+      (visit) => {
+        if (!visit) throw new Error("Routed visit unavailable");
+        const snapshot = {
+          entry: { id: visit.entryId, target: visit.target },
+          attempt: {},
+        };
+        return {
+          open,
+          snapshot: () => snapshot,
+          subscribe: () => () => {},
+        } as unknown as Navigation;
+      },
       true,
     );
     const root = h.root;

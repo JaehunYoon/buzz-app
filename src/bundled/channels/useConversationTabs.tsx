@@ -1155,25 +1155,16 @@ export function useConversationTabs({
         closing.length ||
         tabState.entries.some((entry) => panelTabId(entry) !== keep) ||
         (tabState.settings && keep !== "settings") ||
-        tabState.thread ||
         unselected
       )
     )
       return false;
-    const addressed = closing.find(
-      (tab) =>
-        tab.kind === "thread" &&
-        routed?.channelId === tab.channelId &&
-        routed.messageId === tab.messageId,
-    );
     entryList.current = entryList.current.filter(
       (entry) => panelTabId(entry) === keep,
     );
     opening.current = entryList.current[0];
     tabState.closeTabs(keep);
-    if (onCloseTabs) onCloseTabs(closing, closingEntries, keep);
-    else if (addressed?.kind === "thread")
-      onCloseThread?.(addressed, false, true);
+    onCloseTabs?.(closing, closingEntries, keep);
     return true;
   };
 
@@ -1214,10 +1205,6 @@ export function useConversationTabs({
     hasPanelTab,
     renderLayerPanel,
     open,
-    opened,
-    panel,
-    panelTabs,
-    selectOpening,
     selectPanelTab,
     afterClose,
     closePane: () => {
@@ -1225,7 +1212,6 @@ export function useConversationTabs({
       focusSplit.current = true;
       tabState.setPaneOpen(false);
     },
-    closeTab,
     closeAllTabs: () => closeTabsExcept(),
     closeOtherTabs: (id: string) => closeTabsExcept(id),
     selectedTab,
