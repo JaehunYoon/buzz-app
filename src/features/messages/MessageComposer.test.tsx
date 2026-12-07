@@ -18052,24 +18052,42 @@ it("keeps waiting before sending into a DM that may be your agent's when agent d
 });
 
 it.each([
-  ["holds", true],
-  ["refuses", { refuse: "Not in this DM." }],
-  ["allows", false],
+  ["holds", "DM", true],
+  ["refuses", "DM", { refuse: "Not in this DM." }],
+  ["allows", "DM", false],
+  // As the app ships: both switches off, where a Solo send still runs gates.
+  ["holds", "Solo", true],
+  ["refuses", "Solo", { refuse: "Not in this DM." }],
+  ["allows", "Solo", false],
 ] as const)(
-  "a send gate that %s an untagged message to your own working agent's DM decides before it is queued",
-  async (verdict, answer) => {
+  "a send gate that %s a message to your own working agent's %s chat decides before it is queued",
+  async (verdict, chat, answer) => {
+    const solo = chat === "Solo";
+    // A Solo message is tagged, so its text opens with the agent's mention.
+    const typed = solo ? "@Honey Use the other repo" : "Use the other repo";
+    if (solo) {
+      followUpRelease.durableIntents = false;
+      followUpRelease.agentDmQueue = false;
+    }
     localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
     const h = mount({}, undefined, "viewer");
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
     const list = {
       status: "ready",
       channels: [
-        {
-          id: "channel",
-          name: "Honey",
-          channelType: "dm",
-          members: ["viewer", first.pubkey],
-        },
+        solo
+          ? {
+              id: "channel",
+              channelType: "solo",
+              creator: "viewer",
+              members: ["viewer", first.pubkey],
+            }
+          : {
+              id: "channel",
+              name: "Honey",
+              channelType: "dm",
+              members: ["viewer", first.pubkey],
+            },
       ],
     };
     const real = h.session.agentChoices;
@@ -18121,13 +18139,18 @@ it.each([
         sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
       },
     });
-    act(() => h.commands().insertText("Use the other repo"));
+    if (solo) h.retarget({ ownSoloConversation: true, requireMention: true });
+    act(() => {
+      if (solo) h.commands().insertMention(first);
+      h.commands().insertText("Use the other repo");
+    });
+    if (solo) await choicesLoaded();
     h.submit();
     await waitFor(() => expect(hold).toHaveBeenCalledOnce());
     expect(hold.mock.calls[0]?.[0]).toMatchObject({
       channelId: "channel",
-      text: "Use the other repo",
-      recipients: [],
+      text: typed,
+      recipients: solo ? [first.pubkey] : [],
     });
     if (verdict === "allows") {
       // Allowed, it waits on the turn like any queued message, then sends once.
@@ -18138,7 +18161,7 @@ it.each([
         for (const listener of listeners) listener();
       });
       await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-      expect(h.messages.send.mock.calls[0]?.[1]).toBe("Use the other repo");
+      expect(h.messages.send.mock.calls[0]?.[1]).toBe(typed);
       expect(hold).toHaveBeenCalledOnce();
       return;
     }
@@ -18159,7 +18182,7 @@ it.each([
     expect(h.messages.send).not.toHaveBeenCalled();
     expect(hold).toHaveBeenCalledOnce();
     if (verdict === "refuses")
-      expect(screen.getByRole("textbox")).toHaveValue("Use the other repo");
+      expect(screen.getByRole("textbox")).toHaveValue(typed);
   },
 );
 
@@ -18167,21 +18190,37 @@ it.each([
   ["refuses", { refuse: "Not in this DM." }],
   ["holds", true],
   ["allows", false],
+  // As the app ships: both switches off, in a Solo chat.
+  ["refuses", { refuse: "Not in this DM." }, "Solo"],
 ] as const)(
   "asks a send gate again when a queued DM's text is edited, and it %s the change",
-  async (_name, answer) => {
+  async (_name, answer, chat = "DM") => {
+    const solo = chat === "Solo";
+    // A Solo message is tagged, so its text opens with the agent's mention.
+    const typed = solo ? "@Honey Use the other repo" : "Use the other repo";
+    if (solo) {
+      followUpRelease.durableIntents = false;
+      followUpRelease.agentDmQueue = false;
+    }
     localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
     const h = mount({}, undefined, "viewer");
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
     const list = {
       status: "ready",
       channels: [
-        {
-          id: "channel",
-          name: "Honey",
-          channelType: "dm",
-          members: ["viewer", first.pubkey],
-        },
+        solo
+          ? {
+              id: "channel",
+              channelType: "solo",
+              creator: "viewer",
+              members: ["viewer", first.pubkey],
+            }
+          : {
+              id: "channel",
+              name: "Honey",
+              channelType: "dm",
+              members: ["viewer", first.pubkey],
+            },
       ],
     };
     const real = h.session.agentChoices;
@@ -18235,13 +18274,18 @@ it.each([
         sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
       },
     });
-    act(() => h.commands().insertText("Use the other repo"));
+    if (solo) h.retarget({ ownSoloConversation: true, requireMention: true });
+    act(() => {
+      if (solo) h.commands().insertMention(first);
+      h.commands().insertText("Use the other repo");
+    });
+    if (solo) await choicesLoaded();
     h.submit();
     await waitFor(() => expect(hold).toHaveBeenCalledOnce());
     expect(hold.mock.calls[0]?.[0]).toMatchObject({
       channelId: "channel",
-      text: "Use the other repo",
-      recipients: [],
+      text: typed,
+      recipients: solo ? [first.pubkey] : [],
     });
     await screen.findByRole("region", { name: "Queued follow-ups" });
     await waitFor(() =>
@@ -18260,7 +18304,7 @@ it.each([
     expect(hold.mock.calls[1]?.[0]).toMatchObject({
       channelId: "channel",
       text: "restricted text",
-      recipients: [],
+      recipients: solo ? [first.pubkey] : [],
     });
     const queue = followUpQueue(h.session);
     if (answer === false)
@@ -18278,9 +18322,7 @@ it.each([
       expect(await screen.findByText("Not in this DM.")).toBeTruthy();
       expect(h.input().value).toBe("restricted text");
       expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
-      expect(queue.snapshot().map((row) => row.text)).toEqual([
-        "Use the other repo",
-      ]);
+      expect(queue.snapshot().map((row) => row.text)).toEqual([typed]);
     }
     act(() => {
       activity = { ...activity, local: [{ ...working, state: "done" }] };
