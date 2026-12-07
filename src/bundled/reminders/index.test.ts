@@ -597,7 +597,6 @@ async function launch(options: Launch) {
     },
     {
       prepared: true,
-      warm: false,
       ...(options.roster === "capped" ? { maxDiscoveryBytes: 240_000 } : {}),
     },
   );

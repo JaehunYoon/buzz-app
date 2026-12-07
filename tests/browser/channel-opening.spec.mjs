@@ -41,7 +41,7 @@ test("cold opening bypasses held DM labels; warm switching paints without a head
   app.relay.holdEose("alpha");
   app.relay.holdEose("beta");
   // Establish a cold target deterministically: let the actual label read own
-  // the background slot before preferences release the roster warmer. Hold the
+  // the background slot before sidebar preferences finish decoding. Hold the
   // host decoder, not a reader slot; demand and all production owners stay real.
   const preferences = Promise.withResolvers();
   let preferencesPending = false;

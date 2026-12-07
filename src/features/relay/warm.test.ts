@@ -30,24 +30,10 @@ function memoryDisk(records: SavedHead[]): HeadPersistence {
     close: vi.fn(),
   };
 }
-function setup(
-  options: Parameters<typeof createRelaySession>[1] = {},
-  starred?: readonly string[],
-) {
+function setup(options: Parameters<typeof createRelaySession>[1] = {}) {
   const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
-  if (starred)
-    scripted.transport = {
-      ...scripted.transport,
-      decodeSidebarPreferences: async () => ({
-        sections: [],
-        assignments: {},
-        muted: [],
-        starred: Object.freeze([...starred]),
-      }),
-    };
   const store = createRelaySession(scripted.transport, {
     prepared: true,
-    warm: true,
     ...options,
   });
   return { ...scripted, store, queries: store.session.channels };
@@ -70,6 +56,8 @@ describe("roster warming", () => {
     next().respond(discovery(["a", "b"]));
     await flush();
     expect(store.retainedChannels()).toEqual([]);
+    expect(pending).toHaveLength(0);
+    queries.warm?.([]);
     expect(warmed(pending)).toEqual(["a"]);
     next().respond(empty("a"));
     await flush();
@@ -125,6 +113,7 @@ describe("roster warming", () => {
     queries.ensureList();
     next().respond(discovery(["a", "b"]));
     await flush();
+    queries.warm?.([]);
     next().respond(empty("a"));
     await flush();
     next().respond(empty("b"));
@@ -133,6 +122,7 @@ describe("roster warming", () => {
     queries.refreshList?.();
     next().respond(discovery(["a", "b"]));
     await flush();
+    queries.warm?.([]);
     expect(pending).toHaveLength(0);
   });
 
@@ -142,6 +132,7 @@ describe("roster warming", () => {
     queries.ensureList();
     next().respond(discovery(["a"]));
     await flush();
+    queries.warm?.([]);
     next().respond(empty("a"));
     await flush();
     queries.ensure("a");

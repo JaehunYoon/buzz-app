@@ -4011,16 +4011,6 @@ export function createRelaySession(
       liveSnapshot = { ...liveSnapshot, status: "error", error: String(error) };
     }
     publishLive();
-    warmRoster();
-  };
-  /** Warm every channel's head before it is opened: starred first, then the
-   * rest by recency. The account preferences own the starred set, so warming
-   * waits for them to settle; a slow read delays warmth, never demand loading. */
-  const warmRoster = () => {
-    if (closed || !options.warm) return;
-    const prefs = sidebarPreferences.queries.snapshot();
-    if (prefs.status === "idle" || prefs.status === "loading") return;
-    channels.queries.warm?.(prefs.data?.starred ?? []);
   };
   // Live heads invalidate reads. Their payloads never supply migration data.
   const sidebarHeads = new Map<string, Pick<RelayEvent, "id" | "created_at">>();
@@ -4057,10 +4047,6 @@ export function createRelaySession(
       sidebarPreferences.invalidate();
     }
   };
-  const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
-  // Starred-first warming needs the account preferences without waiting for
-  // the sidebar page to mount and observe them.
-  if (options.warm) void sidebarPreferences.queries.ensure();
   let refreshedGeneration = -1;
   /** When unread was last asked for a full repair: a connection's first
    * establishment, then the recovery tick's backstop. */
@@ -4680,7 +4666,6 @@ export function createRelaySession(
       memberAdministration.dispose();
       stopInterests();
       stopHintGuard();
-      stopWarmPreferences();
       for (const view of [...artifactSyncs]) view.dispose();
       artifactSyncs.clear();
       traffic?.dispose();

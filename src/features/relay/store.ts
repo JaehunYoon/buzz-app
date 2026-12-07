@@ -179,8 +179,6 @@ export type ChannelStoreOptions = {
   cachedOnly?: boolean;
   /** Prioritize the previous conversation; other saved heads restore in background. */
   initialChannelId?: string | undefined;
-  /** Warm every roster channel's head in the background before it is opened. */
-  warm?: boolean;
   /** A reload: skips the saved startup roster, so nothing saved authorizes
    * a channel before the relay does. */
   revalidate?: boolean;

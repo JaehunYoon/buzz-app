@@ -428,8 +428,6 @@ export function provideRelay(
             ...(ownerMentionStore ? { ownerMentionStore } : {}),
             ...(presenceActivity ? { presenceActivity } : {}),
             prepared: true,
-            // Keep intent preparation, but do not fetch every unopened channel.
-            warm: false,
             ...(reloading ? { revalidate: true } : {}),
             initialChannelId: readView<string | undefined>(
               transportPartition(transport),

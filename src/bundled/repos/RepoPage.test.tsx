@@ -153,21 +153,18 @@ function setup(
       filters.some((filter) => matchesEvent(event, filter)),
     ),
   );
-  const store = createRelaySession(
-    {
-      viewer: owner,
-      relayAuthor: owner,
-      scope: scope.communityOrigin,
-      query,
-      media: () => undefined,
-      ...(gitAvailable ? { projectGit: { read: readGit } } : {}),
-      subscribe(callbacks) {
-        live = callbacks;
-        return { update() {}, retry() {}, dispose() {} };
-      },
+  const store = createRelaySession({
+    viewer: owner,
+    relayAuthor: owner,
+    scope: scope.communityOrigin,
+    query,
+    media: () => undefined,
+    ...(gitAvailable ? { projectGit: { read: readGit } } : {}),
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
     },
-    { warm: false },
-  );
+  });
   let connection: RelaySnapshot = {
     status: "ready",
     scope: `${scope.communityOrigin}:${owner}`,

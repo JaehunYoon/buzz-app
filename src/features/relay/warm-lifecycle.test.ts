@@ -35,30 +35,20 @@ async function setup(
 ) {
   const h = scriptedTransport(viewer.pubkey, relay.pubkey);
   let live!: LiveCallbacks;
-  let starred: readonly string[] = [];
   const transport = {
     ...h.transport,
     subscribe(callbacks: LiveCallbacks) {
       live = callbacks;
       return { update() {}, retry() {}, dispose() {} };
     },
-    decodeSidebarPreferences: async () => ({
-      sections: [],
-      assignments: {},
-      starred,
-      muted: [],
-    }),
     query: vi.fn((...args: Parameters<typeof h.transport.query>) =>
       args[0].some((filter) => filter.kinds?.includes(0))
         ? Promise.resolve([profile(viewer, { name: "Viewer" })])
-        : args[0].some((filter) => filter.kinds?.includes(30078))
-          ? Promise.resolve([])
-          : h.transport.query(...args),
+        : h.transport.query(...args),
     ),
   };
   const store = createRelaySession(transport, {
     prepared: true,
-    warm: true,
     ...options,
   });
   owners.push(store);
@@ -66,16 +56,13 @@ async function setup(
   queries.ensureList();
   h.next().respond(discovery(ids));
   await flush();
+  queries.warm?.([]);
   return {
     ...h,
     store,
     queries,
     transport,
     live,
-    async setStars(ids: readonly string[]) {
-      starred = ids;
-      await store.session.sidebarPreferences.refresh();
-    },
   };
 }
 
@@ -97,10 +84,11 @@ it.each([
       });
       request.respond(head(id));
       await flush();
+      h.queries.warm?.([]);
     }
     expect(h.store.diagnostics().heads.entries).toBeLessThan(3);
-    // Every response and its preview notification has settled; no live events or
-    // reconnects are needed to provoke the old self-replenishing queue.
+    // Every response and its preview notification has settled; re-warming
+    // must not provoke the old self-replenishing queue.
     expect(h.pending).toHaveLength(0);
     clock += 61_000; // Expiry is not a fresh optional obligation either.
     h.queries.refresh?.("c");
@@ -109,6 +97,7 @@ it.each([
     expect(
       h.queries.list().channels.find((channel) => channel.id === "c")?.preview,
     ).toBe("Changed preview");
+    h.queries.warm?.([]);
     expect(h.pending).toHaveLength(0);
     // Eviction is not a new warm obligation, but opening that channel still reads.
     h.queries.ensure("a");
@@ -128,6 +117,7 @@ it("finishes a 65-channel populated roster with the production cache limits", as
     expect(request.filters[0]?.["#h"]).toEqual([id]);
     request.respond(head(id));
     await flush();
+    h.queries.warm?.([]);
   }
   expect(h.store.diagnostics().heads.entries).toBe(64);
   expect(h.pending).toHaveLength(0);
@@ -136,7 +126,7 @@ it("finishes a 65-channel populated roster with the production cache limits", as
 it("warms newly eligible channels and updates queued starred-first ordering without restarting completed work", async () => {
   const h = await setup(["a", "b", "c"], { maxHeads: 1 });
   const first = h.next();
-  await h.setStars(["c"]);
+  h.queries.warm?.(["c"]);
   first.respond(head("a"));
   await flush();
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["c"]);
@@ -149,6 +139,7 @@ it("warms newly eligible channels and updates queued starred-first ordering with
   h.queries.refreshList?.();
   h.next().respond(discovery(["a", "b", "c", "d"]));
   await flush();
+  h.queries.warm?.(["c"]);
   expect(h.pending).toHaveLength(1);
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["d"]);
   h.next().respond(head("d"));
@@ -163,6 +154,7 @@ it("does not automatically retry a failed optional head when another preview cha
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["b"]);
   h.next().respond(head("b"));
   await flush();
+  h.queries.warm?.([]);
   expect(h.pending).toHaveLength(0);
   h.queries.ensure("a");
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["a"]);
@@ -184,7 +176,7 @@ it.each(["clear", "dispose"])(
     expect(h.pending).toHaveLength(0);
     expect(h.store.diagnostics().heads.entries).toBe(0);
     if (boundary === "clear") {
-      await h.store.session.sidebarPreferences.ensure();
+      h.queries.warm?.([]);
       expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["a"]);
       h.next().respond(head("a"));
       await flush();
@@ -212,12 +204,14 @@ it.each(["a", "b"])(
       h.next().respond(head(id));
       await flush();
     }
+    h.queries.warm?.([]);
     expect(h.pending).toHaveLength(0);
     expect(
       h.queries.list().channels.some((channel) => channel.id === revoked),
     ).toBe(false);
     const added = roster(relay, revoked, [viewer.pubkey], 1_700_000_002);
     h.live.receive([added]);
+    h.queries.warm?.([]);
     expect(h.pending[0]?.filters[0]?.["#h"]).toEqual([revoked]);
     h.next().respond(head(revoked));
     await flush();
@@ -241,8 +235,9 @@ it("warms an archived channel only after it becomes starred", async () => {
     }),
   ]);
   await flush();
+  h.queries.warm?.([]);
   expect(h.pending).toHaveLength(0);
-  await h.setStars(["a"]);
+  h.queries.warm?.(["a"]);
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["a"]);
   h.next().respond(head("a"));
   await flush();
@@ -258,9 +253,11 @@ it("forgets warming eligibility after authoritative roster denial, then permits 
   expect(first.signal?.aborted).toBe(true);
   first.respond(head("a"));
   await flush();
+  h.queries.warm?.([]);
   expect(h.pending).toHaveLength(0);
   expect(h.store.diagnostics().heads.entries).toBe(0);
   h.live.receive([roster(relay, "a", [viewer.pubkey], 1_700_000_002)]);
+  h.queries.warm?.([]);
   await vi.waitFor(() => expect(h.pending).toHaveLength(1));
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["a"]);
   h.next().respond(head("a"));
@@ -283,10 +280,12 @@ it("drops an archived queued channel, then warms it after unarchiving", async ()
       ],
     }),
   ]);
+  h.queries.warm?.([]);
   first.respond(head("a"));
   await flush();
   expect(h.pending).toHaveLength(0);
   h.live.receive([metadata(relay, "b", "b", 1_700_000_002)]);
+  h.queries.warm?.([]);
   expect(h.pending[0]?.filters[0]?.["#h"]).toEqual(["b"]);
   h.next().respond(head("b"));
   await flush();

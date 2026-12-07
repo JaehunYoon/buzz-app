@@ -33,7 +33,7 @@ export const workload = {
   observers: { thread: 1, profiles: 1 },
   transport: "production-broker-client/synthetic-loopback-http",
   storage: "memory",
-  start: "authorized-session/production-head-warming-complete",
+  start: "authorized-session/intent-head-prepared",
   cold: "empty-thread-and-profile-cache",
   warm: "same-session-after-cold/dispose-and-reopen",
 } as const;
@@ -138,7 +138,7 @@ type Request = {
 };
 
 /** Only the HTTP responder is synthetic. Client parse/verify/yield and engine
- * admission, warming, folding, paging and profile demand are production code. */
+ * admission, preparation, folding, paging and profile demand are production code. */
 export async function threadSample(
   data: ThreadData,
   mount: (
@@ -276,7 +276,7 @@ export async function threadSample(
     let traffic!: LiveCallbacks;
     let journal: ReadJournal | undefined;
     const heads = new Map<string, SavedHead>();
-    const warmed = deferred();
+    const prepared = deferred();
     const owner = createRelaySession(
       {
         ...transport,
@@ -287,16 +287,15 @@ export async function threadSample(
       },
       {
         readStateFloor: () => 0,
-        // Match service.ts production options; no production defaults are changed.
+        // Enable intent head preparation, matching service.ts.
         prepared: true,
-        warm: true,
         persistence: {
           async read() {
             return [...heads.values()];
           },
           async write(head) {
             heads.set(head.channelId, head);
-            if (head.profiles.length === 1) warmed.resolve();
+            if (head.profiles.length === 1) prepared.resolve();
           },
           async remove(id) {
             heads.delete(id);
@@ -327,7 +326,8 @@ export async function threadSample(
         { kinds: [39002], "#p": [data.viewer.pubkey], limit: 1 },
       ]),
     );
-    await deadline(warmed.promise);
+    owner.session.channels.prepare?.("a");
+    await deadline(prepared.promise);
     const setupMs = performance.now() - setupStart;
     const setupRequests = requests.splice(0);
     // Discovery, the head, and its author's profile and status.
