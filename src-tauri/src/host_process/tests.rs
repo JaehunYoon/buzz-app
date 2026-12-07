@@ -1583,6 +1583,7 @@ fn a_chosen_spawn_runs_its_first_argument_from_the_childs_path() {
                 None,
                 None,
                 None,
+                None,
             )
         };
         let (sender, mut received) = mpsc::unbounded_channel();
@@ -1633,6 +1634,7 @@ fn a_chosen_spawn_never_runs_a_file_only_in_its_working_folder() {
                 Some(workspace.path().to_string_lossy().into_owned()),
                 Some(HashMap::from([("PATH".into(), path.clone())])),
                 Channel::new(|_| Ok(())),
+                None,
                 None,
                 None,
                 None,
