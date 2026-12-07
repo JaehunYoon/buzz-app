@@ -18,6 +18,7 @@ import {
   type AddedTool,
   addedKey,
   turnNote,
+  addedToolsForSession,
 } from "../../buzz-mcp/session-tools";
 import {
   AgentSessions,
@@ -275,7 +276,7 @@ export class AcpRuntime {
     /** Agent storage, where what each session started with is kept. */
     private readonly agentStore: AgentStore = localStore(storage),
   ) {
-    this.added = () => added().filter((tool) => !tool.operation);
+    this.added = () => addedToolsForSession(added());
   }
 
   private get spawn(): Spawn {
