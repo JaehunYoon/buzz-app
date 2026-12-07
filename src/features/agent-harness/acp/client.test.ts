@@ -640,9 +640,9 @@ describe("a session with a steering hook", () => {
     await expect(Promise.all([first, second])).resolves.toHaveLength(2);
   });
 
-  it.each([true, false])(
-    "settles a stopped saved steer without blocking the next turn (receipt: %s)",
-    async (reply) => {
+  it.each(["saved receipt", "saved timeout", "ordinary receipt"] as const)(
+    "settles a stopped steer without blocking or changing the next turn (%s)",
+    async (mode) => {
       vi.useFakeTimers();
       const harness = fakeHarness({ hold: true, holdSteer: true });
       const acp = await start(
@@ -672,11 +672,15 @@ describe("a session with a steering hook", () => {
         const first = session.send("first");
         await vi.advanceTimersByTimeAsync(0);
         const delivered = vi.fn();
+        const receivedAfterStop = vi.fn();
         const acknowledged = vi.fn();
         const settled = vi.fn();
         const second = session
           .send("second", {
-            dispatching: async () => true,
+            ...(mode !== "ordinary receipt" && {
+              dispatching: async () => true,
+              receivedAfterStop,
+            }),
             delivered,
             acknowledged,
           })
@@ -688,15 +692,23 @@ describe("a session with a steering hook", () => {
         const third = session.send("third");
         harness.turns[0]?.finish(undefined, "cancelled");
         await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
-        expect(settled).not.toHaveBeenCalled();
-        expect(harness.turns.map((turn) => turn.text)).toEqual(["first"]);
-
-        if (reply) harness.steerReplies[0]?.();
-        await vi.advanceTimersByTimeAsync(1);
-        if (reply) {
-          expect(delivered).toHaveBeenCalledOnce();
+        if (mode !== "ordinary receipt") {
+          expect(settled).not.toHaveBeenCalled();
+          expect(harness.turns.map((turn) => turn.text)).toEqual(["first"]);
         } else {
-          expect(delivered).not.toHaveBeenCalled();
+          expect(harness.turns.map((turn) => turn.text)).toEqual([
+            "first",
+            "third",
+          ]);
+        }
+
+        if (mode !== "saved timeout") harness.steerReplies[0]?.();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(delivered).not.toHaveBeenCalled();
+        if (mode === "saved receipt") {
+          expect(receivedAfterStop).toHaveBeenCalledOnce();
+        } else if (mode === "saved timeout") {
+          expect(receivedAfterStop).not.toHaveBeenCalled();
           expect(settled).toHaveBeenCalledWith(
             expect.objectContaining({
               ok: false,

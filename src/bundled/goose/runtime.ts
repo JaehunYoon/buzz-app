@@ -1175,6 +1175,7 @@ export class GooseRuntime {
             acceptProject?.();
             received?.();
           },
+          ...(dispatching && received ? { receivedAfterStop: received } : {}),
           ...(dispatching
             ? {
                 dispatching: (input: string) =>

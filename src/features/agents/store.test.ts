@@ -35,6 +35,44 @@ const record: AgentRecord = {
   config: { word: "hi" },
 };
 
+it.each(["sequential", "concurrent"] as const)(
+  "preserves independent retry fences across %s settings writes",
+  async (mode) => {
+    const disk = sharedFiles();
+    const interest = { type: "interest", instructions: "Check in." } as const;
+    const first = "interest/first";
+    const second = "interest/second";
+    const original = setAttention(
+      setAttention(record, first, interest, 1),
+      second,
+      interest,
+      1,
+    );
+    await writeRecord(disk.open(), original);
+    const holder = disk.open();
+    const stale = disk.open();
+    const left = cancelTimerReservations(
+      setAttention(original, first, { ...interest, paused: true }, 2),
+    );
+    const right = setAttention(
+      original,
+      second,
+      { ...interest, paused: true },
+      3,
+    );
+    const saving = writeRecord(holder, left, original);
+    if (mode === "sequential") await saving;
+    await Promise.all([saving, writeRecord(stale, right, original)]);
+
+    const saved = await readSavedRecord(disk.open(), pubkey);
+    expect(saved?.timerRetryCancellationId).toBe(left.timerRetryCancellationId);
+    expect(saved?.interestPauseIds).toEqual({
+      [first]: left.interestPauseIds?.[first],
+      [second]: right.interestPauseIds?.[second],
+    });
+  },
+);
+
 it.each(["Attention", "Interest"] as const)(
   "preserves %s retry fences through an older settings write",
   async (setting) => {

@@ -540,8 +540,10 @@ export class AcpSession {
             said,
             activity.dispatching ? { replyMs: REQUEST_TIMEOUT_MS } : undefined,
           );
-          activity.delivered?.();
-          if (live()) this.acknowledge(activity, waiter);
+          if (live()) {
+            activity.delivered?.();
+            this.acknowledge(activity, waiter);
+          } else activity.receivedAfterStop?.();
           return;
         } catch (error) {
           // A saved wake's steer may have gone in: never send it again.

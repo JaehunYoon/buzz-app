@@ -283,10 +283,42 @@ function timerRetryFences(
   };
 }
 
-function withRetryFences(record: AgentRecord, text: string | null) {
+function readRetryFences(text: string | null): TimerRetryFences | undefined {
   const saved = parsed(text);
-  if (!saved || typeof saved !== "object" || Array.isArray(saved))
-    return record;
+  if (saved && typeof saved === "object" && !Array.isArray(saved))
+    return saved as TimerRetryFences;
+}
+
+function mergeRetryFences(
+  latest: TimerRetryFences,
+  prior: TimerRetryFences,
+  next: TimerRetryFences,
+): TimerRetryFences {
+  const timerRetryCancellationId =
+    next.timerRetryCancellationId === prior.timerRetryCancellationId
+      ? latest.timerRetryCancellationId
+      : next.timerRetryCancellationId;
+  const interestPauseIds = { ...latest.interestPauseIds };
+  const before = prior.interestPauseIds ?? {};
+  const after = next.interestPauseIds ?? {};
+  for (const slug of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (before[slug] === after[slug]) continue;
+    if (after[slug] === undefined) delete interestPauseIds[slug];
+    else interestPauseIds[slug] = after[slug];
+  }
+  return {
+    ...(typeof timerRetryCancellationId === "string" && {
+      timerRetryCancellationId,
+    }),
+    ...((next.interestPauseIds || Object.keys(interestPauseIds).length) && {
+      interestPauseIds,
+    }),
+  };
+}
+
+function withRetryFences(record: AgentRecord, text: string | null) {
+  const saved = readRetryFences(text);
+  if (!saved) return record;
   const {
     timerRetryCancellationId: _,
     interestPauseIds: __,
@@ -294,7 +326,7 @@ function withRetryFences(record: AgentRecord, text: string | null) {
   } = record;
   return {
     ...settings,
-    ...timerRetryFences(saved as TimerRetryFences, record.attention),
+    ...timerRetryFences(saved, record.attention),
   };
 }
 
@@ -677,14 +709,24 @@ export async function writeRecord(
   // Older writers replace the settings record but leave this key alone.
   // Save cancellation first so a partial write cannot reenable a retry.
   const fenceKey = timerRetryFencesKey(record.pubkey);
-  const fences = JSON.stringify(timerRetryFences(record, record.attention));
-  const prior = JSON.stringify(
-    timerRetryFences(previous, previous?.attention ?? {}),
-  );
-  if (fences !== prior || (fences !== "{}" && storage.get(fenceKey) === null)) {
-    const saved = await storage.read(fenceKey);
-    if (saved !== fences && (fences !== prior || saved === null))
-      await storage.set(fenceKey, fences);
+  const fences = timerRetryFences(record, record.attention);
+  const prior = timerRetryFences(previous, previous?.attention ?? {});
+  const next = JSON.stringify(fences);
+  const changed = next !== JSON.stringify(prior);
+  if (changed || (next !== "{}" && storage.get(fenceKey) === null)) {
+    let saved = await storage.read(fenceKey);
+    while (changed || saved === null) {
+      const merged = JSON.stringify(
+        mergeRetryFences(readRetryFences(saved) ?? prior, prior, fences),
+      );
+      if (merged === saved) break;
+      if (!storage.compareAndSwap) {
+        await storage.set(fenceKey, merged);
+        break;
+      }
+      saved = await storage.compareAndSwap(fenceKey, saved, merged);
+      if (saved === merged) break;
+    }
   }
   const text = recordText(record);
   const key = recordKey(record.pubkey);

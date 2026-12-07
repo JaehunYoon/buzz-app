@@ -150,6 +150,8 @@ export type ActivityReceipt = Readonly<{
   refresh?: (fresh?: boolean) => Promise<string>;
   /** The harness confirmed that it took the prompt or steer. */
   delivered?: () => void;
+  /** Records a saved steer receipt after its activity has stopped. */
+  receivedAfterStop?: () => void;
   /** Final guarded handoff, before the prompt or steer transport call. */
   accepted?: () => void;
   /** A saved wake's handoff mark (`Delivery.dispatching`), awaited with the
