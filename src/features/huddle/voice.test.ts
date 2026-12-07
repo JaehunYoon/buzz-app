@@ -6,6 +6,7 @@ import type {
   RegisteredAgentType,
 } from "../agents/service";
 import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
 import type { LiveListener } from "../relay/incoming";
 import { keypair, signed } from "../relay/testing";
 import type { RelayData, RelaySnapshot } from "../relay/service";
@@ -73,6 +74,7 @@ function setup(owner = "owner") {
     room: "room",
     muted: false,
     participants: [owner, "stranger"],
+    launchConversation: { channelId: "parent" },
     destination: {
       viewer: owner,
       scope: "scope",
@@ -656,6 +658,44 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
 
+it.each(["off", "origin"] as const)(
+  "updates the running voice seat when late proof selects %s",
+  async (policy) => {
+    const f = setup();
+    f.start();
+    await vi.waitFor(() => expect(f.connections.size).toBe(2));
+    const previous = required(f.seatArgs.get("a"));
+    expect(previous.transcriptDisabled).toBe(true);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: { channelId: "parent" },
+      ...(policy === "off" && { huddleTranscription: "off" }),
+    });
+    await vi.waitFor(() => {
+      const seat = required(f.seatArgs.get("a"));
+      expect(seat.conversation.channelId).toBe("parent");
+      expect(seat.transcriptDisabled === true).toBe(policy === "off");
+      expect(previous.signal.aborted).toBe(true);
+    });
+  },
+);
+
+it("keeps a verified older Huddle in its parent Codex session without publishing transcripts", async () => {
+  const f = setup();
+  const root = "bc".repeat(32);
+  f.registerCodex();
+  f.call({ launchConversation: { channelId: "parent", root } });
+  f.room({ huddle: true, parentChannelId: "parent" });
+  f.start();
+  await vi.waitFor(() => expect(f.connections.size).toBe(2));
+  const seat = required(f.seatArgs.get("a"));
+  expect(seat.conversation).toEqual({ channelId: "parent", root });
+  expect(seat.transcriptDisabled).toBe(true);
+  f.call({ cleanHangup: true });
+  expect(seat.resumeOnClose?.()).toBe(true);
+});
+
 it("forwards only typed messages in the active Huddle conversation", async () => {
   const h = setup(typedSender.pubkey);
   const root = "ab".repeat(32);
@@ -673,7 +713,7 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
   const stop = required(seat.subscribeTypedMessages)(receive);
   const event = (
     content: string,
-    source: string,
+    source: string | undefined,
     thread: string,
     sender = typedSender,
   ) =>
@@ -684,14 +724,31 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       tags: [
         ["h", "parent"],
         ["e", thread, "", "reply"],
-        [MESSAGE_SOURCE_TAG, source],
+        ...(source === undefined ? [] : [[MESSAGE_SOURCE_TAG, source]]),
       ],
     });
   const typed = event("Typed in the Huddle thread", "typed", root);
+  const legacy = event("Typed from an older client", undefined, root);
+  const quote = {
+    id: "ee".repeat(32),
+    channelId: "origin",
+    authorId: typedSender.pubkey,
+    authorName: "John",
+    createdAt: 9,
+    content: "The release is paused.",
+  };
+  const forwarded = signed(typedSender, {
+    kind: 9,
+    created_at: 10,
+    content: forwardBody(quote, "Please discuss"),
+    tags: [["h", "parent"], ["e", root, "", "reply"], forwardTag(quote)],
+  });
   h.live({
     events: [
       typed,
       typed,
+      forwarded,
+      legacy,
       event("A member’s typed message", "typed", root, keypair()),
       event("Already spoken", "huddle-transcript", root),
       event("Another thread", "typed", "ce".repeat(32)),
@@ -706,13 +763,14 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       }),
     ],
   });
-  expect(receive).toHaveBeenCalledExactlyOnceWith({
-    speaker: "John",
-    text: typed.content,
-  });
+  expect(receive.mock.calls).toEqual([
+    [{ id: typed.id, speaker: "John", text: typed.content }],
+    [{ id: forwarded.id, speaker: "John", text: forwarded.content }],
+    [{ id: legacy.id, speaker: "John", text: legacy.content }],
+  ]);
   stop();
   h.live({ events: [event("After stop", "typed", root)] });
-  expect(receive).toHaveBeenCalledTimes(1);
+  expect(receive).toHaveBeenCalledTimes(3);
 });
 
 it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
@@ -736,6 +794,9 @@ it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
       expect(f.seatArgs.get("a")).toMatchObject({
         conversation:
           type === "buzz.codex/codex" ? origin : { channelId: "room" },
+        ...(type === "buzz.codex/codex" && {
+          launchConversation: { channelId: "parent", root },
+        }),
         transcriptDestination: origin,
         ownerTranscriptDisabled: true,
       }),

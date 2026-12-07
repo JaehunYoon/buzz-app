@@ -197,3 +197,34 @@ it("corrects an unconfirmed partial edit even when the final repeats the acknowl
     vi.useRealTimers();
   }
 });
+
+it("retracts an in-flight partial when the provider finishes with silence", async () => {
+  const id = "a".repeat(64);
+  let complete!: (value: { id: string; created_at: number }) => void;
+  const publish = vi
+    .fn(async (_event: AgentEventTemplate) => ({ id, created_at: 1 }))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+  const transcript = streamVoiceTranscript(
+    { channelId: "conversation" },
+    new AbortController().signal,
+    () => true,
+    publish,
+    async () => false,
+  );
+  transcript.append("Provisional words");
+  const final = transcript.finish(" ");
+  complete({ id, created_at: 1 });
+  await expect(final).resolves.toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: 5,
+      tags: expect.arrayContaining([["e", id]]),
+    }),
+  );
+});

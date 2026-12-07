@@ -49,6 +49,13 @@ export function HuddleDiscussionView({
   }, [newest]);
   return (
     <div className={styles.discussion}>
+      {discussion.postingLocation && (
+        <p className={styles.notice}>
+          Posting to {discussion.postingLocation}.
+          {discussion.conversation &&
+            " Anyone with access to this conversation can read messages sent here."}
+        </p>
+      )}
       <div
         ref={log}
         tabIndex={-1}
@@ -137,6 +144,7 @@ export function HuddleDiscussionView({
               day={false}
               retry={undefined}
               layout="thread"
+              smallAvatar
             />
             {["failed", "unknown"].includes(row.delivery) && (
               <p role="status" className="text-secondary">
@@ -184,12 +192,6 @@ export function HuddleDiscussionView({
       )}
       {discussion.writable ? (
         <div ref={composerHost} className={styles.composer}>
-          {discussion.conversation && (
-            <p className={styles.notice}>
-              Anyone with access to the original conversation can read messages
-              sent here.
-            </p>
-          )}
           {composer}
         </div>
       ) : (

@@ -521,11 +521,6 @@ export function every(seconds: number) {
   const { count, unit } = interval(seconds);
   return count === 1 ? `Every ${unit}` : `Every ${plural(count, unit)}`;
 }
-/** `release-triage` reads as "Release triage". */
-export const interestTitle = (id: string) => {
-  const words = id.replace(/[-_]+/g, " ").trim() || id;
-  return words.charAt(0).toUpperCase() + words.slice(1);
-};
 
 /** One line for a watch, for rows and the peek. */
 export function describeWatch(

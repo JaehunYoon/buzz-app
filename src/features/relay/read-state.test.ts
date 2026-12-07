@@ -31,6 +31,8 @@ import {
   type ReadStateSigning,
 } from "./read-state-host";
 import { acceptReadStatePublish } from "./transport";
+import { PublishNotSent } from "./outbox";
+import { ApiPaused } from "./http-admission";
 import vectors from "../../../tests/fixtures/read-state-vectors.json";
 
 const owners: ReturnType<typeof createReadState>[] = [];
@@ -298,6 +300,48 @@ describe("durable read-state owner", () => {
     expect(owner.snapshot().status).toBe("reconciled");
     expect(f.journal()?.pending).toBeUndefined();
     expect(f.host.publish).toHaveBeenCalledTimes(1);
+  });
+  it("sends a save the relay did not take again on its own", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = fixture();
+    const owner = f.make();
+    await owner.ready;
+    await owner.read("room", 12, () => true);
+    const refused = () => new PublishNotSent("Relay request failed (503)");
+    f.host.publish
+      .mockRejectedValueOnce(refused())
+      .mockRejectedValueOnce(new ApiPaused(5000))
+      .mockRejectedValueOnce(refused())
+      .mockRejectedValueOnce(refused());
+    await owner.flush();
+    expect(owner.snapshot()).toMatchObject({
+      status: "error",
+      error: "Relay request failed (503)",
+    });
+    const pending = f.journal()?.pending?.event.id;
+    // The resend keeps the refusal showing; it does not flash pending.
+    const statuses: string[] = [];
+    owner.subscribe(() => statuses.push(owner.snapshot().status));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.host.publish).toHaveBeenCalledTimes(2);
+    expect(statuses).not.toContain("pending");
+    // A paused request lane is waited out, past the 2 s backoff step.
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(f.host.publish).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.host.publish).toHaveBeenCalledTimes(3);
+    // A stream drop cancels the armed resend.
+    owner.stale();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(f.host.publish).toHaveBeenCalledTimes(3);
+    // Not sent while unobserved: no resend is armed until the stream is back.
+    await owner.flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(f.host.publish).toHaveBeenCalledTimes(4);
+    await owner.flush();
+    await vi.waitFor(() => expect(owner.snapshot().status).toBe("reconciled"));
+    expect(f.host.publish).toHaveBeenCalledTimes(5);
+    expect(f.host.publish.mock.calls[4]?.[0].id).toBe(pending);
   });
   it("does not sign/publish after a durability failure", async () => {
     const f = fixture();

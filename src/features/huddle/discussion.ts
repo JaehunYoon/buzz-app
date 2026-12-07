@@ -1,4 +1,5 @@
 import { huddleRoom } from "./lifecycle";
+import { huddlePostingLocation } from "./bridge";
 import type { RelaySession } from "../relay/session";
 import type {
   Attachment,
@@ -14,6 +15,7 @@ import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 export type HuddleDiscussion = {
   composer?: string | undefined;
   conversation?: ChannelSummary["huddleTranscript"];
+  postingLocation?: string;
   version: number;
   historyLimited: boolean;
   status: "loading" | "ready" | "error";
@@ -63,6 +65,7 @@ export function createHuddleDiscussion(
   let resolved = false;
   let legacyVerified = false;
   let loading = 0;
+  let verifiedParent: string | undefined;
   let sending = false;
   let sent = 0;
   let error: string | undefined;
@@ -73,17 +76,16 @@ export function createHuddleDiscussion(
       changed();
     }
   };
-  const stopList = session.channels.subscribeList(notify);
   const stopProfiles = session.profiles.subscribe(notify);
-  async function load() {
+  async function load(resolveRoom = true) {
     const attempt = ++loading;
     error = undefined;
     resolved = false;
     try {
-      await session.channels.resolve?.([room], { signal: controller.signal });
+      if (resolveRoom)
+        await session.channels.resolve?.([room], { signal: controller.signal });
       if (disposed || attempt !== loading) return;
-      const metadata = channel();
-      if (metadata?.parentChannelId === undefined && session.relayAuthor) {
+      if (channel()?.parentChannelId === undefined && session.relayAuthor) {
         // Legacy rooms have no parent marker. Only the relay's signed audio
         // lifecycle can establish this link; a user-authored card is not proof.
         const events = await session.read(
@@ -108,11 +110,10 @@ export function createHuddleDiscussion(
             huddleRoom(event) === room,
         );
       }
+      const metadata = channel();
+      if (!routeMatches(metadata)) destination = conversationFor(metadata);
+      verifiedParent = metadata?.parentChannelId;
       resolved = true;
-      destination =
-        metadata?.huddleTranscription === "room"
-          ? undefined
-          : metadata?.huddleTranscript;
       if (destination && destination.channelId !== parent)
         throw new Error("Invalid Huddle conversation");
       if (!available()) {
@@ -130,6 +131,7 @@ export function createHuddleDiscussion(
           subthread: nested,
         });
         stopWindow = thread.subscribe(notify);
+        notify();
         await thread.refresh(
           nested
             ? { messageId: anchor, sourceThreadId: destination.root }
@@ -152,12 +154,26 @@ export function createHuddleDiscussion(
   const channel = () =>
     session.channels.get?.(room) ??
     session.channels.list().channels.find((c) => c.id === room);
+  const conversationFor = (metadata: ChannelSummary | undefined) =>
+    metadata?.huddleTranscription === "room"
+      ? undefined
+      : metadata?.huddleTranscript;
+  const routeMatches = (metadata: ChannelSummary | undefined) => {
+    const next = conversationFor(metadata);
+    return (
+      metadata?.parentChannelId === verifiedParent &&
+      next?.channelId === destination?.channelId &&
+      next?.root === destination?.root &&
+      next?.parentId === destination?.parentId
+    );
+  };
   const available = () => {
     const c = channel();
     const parentChannel = destination && session.channels.get?.(parent);
     return (
       resolved &&
       !!c &&
+      routeMatches(c) &&
       (!destination ||
         (!!parentChannel &&
           !parentChannel.cached &&
@@ -196,16 +212,48 @@ export function createHuddleDiscussion(
     return session.channels.window(target());
   };
   void load();
+  const stopList = session.channels.subscribeList(() => {
+    notify();
+    const metadata = channel();
+    if (
+      !metadata?.huddle ||
+      metadata.parentChannelId !== parent ||
+      routeMatches(metadata)
+    )
+      return;
+    queueMicrotask(() => {
+      const latest = channel();
+      if (
+        !disposed &&
+        latest?.huddle &&
+        latest.parentChannelId === parent &&
+        !routeMatches(latest)
+      )
+        void load(false);
+    });
+  });
   return {
     available,
     writable,
+    conversation: () => destination,
     snapshot(): HuddleDiscussion {
       const window = timeline();
       const profiles = session.profiles.snapshot();
       const rows = visibleMessages(window.rows);
+      const accessible = available();
+      const origin =
+        destination && session.channels.get?.(destination.channelId);
+      const postingLocation = origin
+        ? huddlePostingLocation(
+            Array.from(origin.name).slice(0, 1000).join(""),
+            origin.channelType,
+            !!destination?.root,
+          )
+        : "the temporary Huddle channel";
       return {
         version,
         ...(destination && { conversation: destination }),
+        ...(accessible && { postingLocation }),
         historyLimited:
           (rows.length >= 200 && window.hasMore) || rows.length > 200,
         status:
@@ -219,7 +267,7 @@ export function createHuddleDiscussion(
         sending,
         sent,
         hasMore: resolved && window.hasMore && rows.length < 200,
-        rows: (available() ? rows : []).slice(-200).map((r) => {
+        rows: (accessible ? rows : []).slice(-200).map((r) => {
           const profile = profiles.get(r.authorId);
           const pictureUrl = avatarSource(profile?.picture);
           const picture = avatarMedia(pictureUrl, session.media);
@@ -356,7 +404,13 @@ export function createHuddleDiscussion(
           error = "Couldn’t discard this message.";
           notify();
         });
-      else if (writable()) session.outbox?.retry(id, writable);
+      else if (writable()) {
+        const conversation = destination;
+        session.outbox?.retry(
+          id,
+          () => destination === conversation && writable(),
+        );
+      }
     },
     retry: () => {
       const window = timeline();

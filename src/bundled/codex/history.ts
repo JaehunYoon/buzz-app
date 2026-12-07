@@ -1,3 +1,4 @@
+import { readEventPages } from "../../features/relay/event-pages";
 import { readSubthread } from "../../features/relay/subthread";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
@@ -26,6 +27,11 @@ async function conversationMessages(
   read: (filters: readonly ReadFilter[]) => Promise<readonly EventData[]>,
   profiles?: Pick<AgentReads, "profiles" | "profile" | "authorNames">,
   signingAuthority?: string,
+  /** Messages this Codex thread was already given: they are left out, and the
+   * ones given now are added to `pending` for the caller to keep once the
+   * turn is delivered. Like Claude's, an edit to a message already given is
+   * not given again. */
+  cursor?: { shown: ReadonlySet<string>; pending: string[] },
 ) {
   const { channelId, root } = conversation;
   const filter = {
@@ -48,7 +54,7 @@ async function conversationMessages(
           },
           { ...filter, "#e": [conversation.sourceRoot ?? root], limit: 50 },
         ]
-      : [{ ...filter, limit: 50 }],
+      : [{ ...filter, ...(!event && { top_level: true }), limit: 50 }],
   );
   const cutoff = event && {
     id: event.id,
@@ -94,6 +100,7 @@ async function conversationMessages(
         : !!event || !message.threadRootId,
     )
     .slice(-50)
+    .filter(({ message }) => !cursor?.shown.has(message.id))
     .map(({ message, original, revision }) =>
       withNames(
         {
@@ -111,6 +118,7 @@ async function conversationMessages(
                 url,
               ]),
             ),
+            root,
           ),
         },
         profiles?.authorNames?.(message.authorId),
@@ -130,14 +138,12 @@ async function projectMessages(
 ) {
   const ids = events.map((message) => message.id);
   const changes = ids.length
-    ? await read([
-        {
-          kinds: [40003, 5, 9005],
-          "#h": [channelId],
-          "#e": ids,
-          limit: 500,
-        },
-      ])
+    ? await readEventPages(read, {
+        kinds: [40003, 5, 9005],
+        "#h": [channelId],
+        "#e": ids,
+        limit: 500,
+      })
     : [];
   const owners = new Map<string, { owner: string; profile: RelayEvent }>();
   const authors = [
@@ -184,6 +190,7 @@ export async function conversationHistory(
   read: (filters: readonly ReadFilter[]) => Promise<readonly EventData[]>,
   profiles?: Pick<AgentReads, "profiles" | "profile" | "authorNames">,
   signingAuthority?: string,
+  cursor?: { shown: ReadonlySet<string>; pending: string[] },
 ) {
   const messages = await conversationMessages(
     event,
@@ -191,7 +198,10 @@ export async function conversationHistory(
     read,
     profiles,
     signingAuthority,
+    cursor,
   );
+  cursor?.pending.push(...messages.map(({ id }) => id));
+  if (cursor?.shown.size && !messages.length) return "";
   const section = conversation.root ? "thread-context" : "conversation-context";
   const text = quoted({
     note: `Recent context, not new requests. Previously supplied context may repeat. Up to 50 messages, ${CONTENT_LIMIT} characters each.`,

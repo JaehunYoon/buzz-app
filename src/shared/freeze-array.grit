@@ -17,11 +17,19 @@ or {
   `Object.freeze($list.sort($...))`
 } as $call where {
   $call <: within or {
-    `function $_($_) { $_ }`,
-    `($_) => $_`,
+    JsFunctionDeclaration(),
+    JsFunctionExpression(),
+    JsArrowFunctionExpression(),
     JsMethodClassMember(),
     JsMethodObjectMember(),
-    JsConstructorClassMember()
+    JsGetterClassMember(),
+    JsGetterObjectMember(),
+    JsSetterClassMember(),
+    JsSetterObjectMember(),
+    JsConstructorClassMember(),
+    JsPropertyClassMember(modifiers=$modifiers) where {
+      $modifiers <: not contains JsStaticModifier()
+    }
   } ,
   register_diagnostic(span=$call, message="Freeze arrays with freezeArray from shared/freeze-array.ts; Object.freeze makes them slow to read in JavaScriptCore.", severity="error")
 }

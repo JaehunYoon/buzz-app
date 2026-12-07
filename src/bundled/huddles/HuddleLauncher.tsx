@@ -11,9 +11,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ChannelLauncherProps } from "../../features/panels/service";
-import type {
-  HuddleDestination,
-  HuddleTranscription,
+import {
+  huddleCreatesCard,
+  huddlePostingLocation,
+  type HuddleDestination,
 } from "../../features/huddle/bridge";
 import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
@@ -26,10 +27,8 @@ import {
   LinkIcon,
   UsersIcon,
 } from "../../shared/design-system/icons";
-import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { Select } from "../../shared/design-system/ui/Select";
-import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
-import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
+import { Switch } from "../../shared/design-system/ui/Switch";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -211,8 +210,6 @@ export function HuddleLauncher(props: Props) {
   if (confirming && confirming !== target) setConfirming(undefined);
   const proceed = useRef<HTMLButtonElement>(null);
   const [transcribe, setTranscribe] = useState(true);
-  const [transcriptTarget, setTranscriptTarget] =
-    useState<Exclude<HuddleTranscription, "off">>("origin");
   const active = ["connecting", "connected", "leaving"].includes(call.phase);
   const sameDestination =
     call.destination?.scope === context.scope &&
@@ -280,24 +277,22 @@ export function HuddleLauncher(props: Props) {
     setConfirming(undefined);
     prompt?.close();
   };
+  const postTo = huddlePostingLocation(
+    parent?.name ?? context.channelName,
+    parent?.channelType,
+    !!context.root || huddleCreatesCard(parent?.channelType),
+  );
+  const microphoneNotice = voiceAgent
+    ? `Your microphone will turn on and ${voiceAgent.name} will join automatically and hear your audio.`
+    : soloAgents?.length
+      ? `Your microphone will turn on. ${new Intl.ListFormat().format(soloAgents)} will join automatically and hear your audio.`
+      : "Your microphone will turn on.";
   const confirmation = confirming === target && (
-    <Dialog
-      open
-      size="compact"
-      footerGap="compact"
-      dismissOnOutsideClick={false}
-      title="Start a huddle"
-      description={
-        voiceAgent
-          ? `Your microphone will turn on and ${voiceAgent.name} will join automatically and hear your audio.`
-          : soloAgents?.length
-            ? `Your microphone will turn on. ${new Intl.ListFormat().format(soloAgents)} will join automatically and hear your audio.`
-            : "Your microphone will turn on."
-      }
+    <AlertDialog
+      title="Start a huddle?"
+      description={`${microphoneNotice} ${transcribe ? "Chat and transcripts go to" : "Chat goes to"} ${postTo}.`}
       initialFocus={proceed}
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
+      onClose={close}
       actions={
         <>
           <Button onClick={close}>Cancel</Button>
@@ -309,7 +304,7 @@ export function HuddleLauncher(props: Props) {
               if (!available() || active) return;
               const destination = {
                 ...context,
-                transcription: transcribe ? transcriptTarget : "off",
+                transcription: transcribe ? "origin" : "off",
               } as const;
               if (soloInvitees) void huddles.start(destination, soloInvitees);
               else void huddles.start(destination);
@@ -320,46 +315,12 @@ export function HuddleLauncher(props: Props) {
         </>
       }
     >
-      <SettingsGroup layout="form">
-        <SwitchPreferenceRow
-          label="Live transcript"
-          description="Post speech as messages during the call."
-          checked={transcribe}
-          onCheckedChange={setTranscribe}
-        />
-        <Select
-          label="Chat location"
-          description={
-            transcribe
-              ? "Typed messages and the transcript go here."
-              : "With the transcript off, chat stays here."
-          }
-          variant="field"
-          value={transcribe ? transcriptTarget : "origin"}
-          disabled={!transcribe}
-          groups={[
-            {
-              label: "",
-              options: [
-                {
-                  value: "origin",
-                  label: "Original conversation",
-                  description: "Keep the chat with the Huddle card.",
-                },
-                {
-                  value: "room",
-                  label: "Temporary channel",
-                  description: "Open a separate chat from the Huddle card.",
-                },
-              ],
-            },
-          ]}
-          onValueChange={(value) =>
-            setTranscriptTarget(value === "room" ? "room" : "origin")
-          }
-        />
-      </SettingsGroup>
-    </Dialog>
+      <Switch
+        label="Transcription"
+        checked={transcribe}
+        onCheckedChange={setTranscribe}
+      />
+    </AlertDialog>
   );
   if (props.menu) {
     const select = props.menu;
@@ -440,9 +401,11 @@ function ActiveHuddle({
     available() &&
     huddles.snapshot().id === callId &&
     huddles.snapshot().phase === "connected";
-  // Existing Buzz channel links preserve membership checks. Joining remains an
-  // explicit headphone click in the destination, never automatic mic capture.
-  const link = `buzz://channel/${encodeURIComponent(context.channelId)}`;
+  // Buzz links open the originating conversation through its membership checks.
+  // Joining still requires the recipient to choose Join in that conversation.
+  const link = context.root
+    ? `buzz://message?${new URLSearchParams({ channel: context.channelId, id: context.root, thread: context.root })}`
+    : `buzz://channel/${encodeURIComponent(context.channelId)}`;
   return (
     <>
       <fieldset

@@ -114,7 +114,11 @@ export interface Outbox {
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
    * toward its admission. */
-  replace?(input: OutboxInput, retired: readonly string[]): Promise<string>;
+  replace?(
+    input: OutboxInput,
+    retired: readonly string[],
+    active?: () => boolean,
+  ): Promise<string>;
   /** Establish durable recovery, then synchronously consume its source while
    * holding the receipt's shared dismissal lock. */
   recover(
@@ -1378,8 +1382,12 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active, { hold }).id,
-    async replace(input: OutboxInput, retired: readonly string[]) {
-      const next = enqueue(input, undefined, undefined, { retiring: retired });
+    async replace(
+      input: OutboxInput,
+      retired: readonly string[],
+      active?: () => boolean,
+    ) {
+      const next = enqueue(input, undefined, active, { retiring: retired });
       await next.persisted;
       return next.id;
     },
