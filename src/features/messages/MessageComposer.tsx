@@ -665,6 +665,11 @@ function untouchedDraft(draft: MentionDraft) {
   );
 }
 
+/** A saved draft that loads as empty, including a legacy recipient prefill. */
+function emptySavedDraft(draft: MentionDraft) {
+  return untouchedDraft(draft) || legacyFollowupDraft(draft);
+}
+
 /** The link that opens a conversation, or a thread in it. */
 function conversationLink(channelId: string, threadRootId?: string) {
   return threadRootId
@@ -2547,7 +2552,7 @@ function Composer({
           (draftBefore !== null &&
             (savedDraft === undefined ||
               savedDraft === "oversized" ||
-              !untouchedDraft(mentionDraft(savedDraft.value)))) ||
+              !emptySavedDraft(mentionDraft(savedDraft.value)))) ||
           (filesBefore !== null &&
             (savedFiles === undefined ||
               savedFiles === "oversized" ||
