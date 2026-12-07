@@ -2262,6 +2262,22 @@ it("changes part of a message or note with edits", async () => {
     }),
   ).rejects.toThrow(/no note other/);
   expect(published).toHaveLength(2);
+  // An empty edits list is a skipped field.
+  await callTool(client, { channel: "chan" }, "edit", {
+    id: mine,
+    text: "Hi, they said.",
+    edits: [],
+  });
+  expect(published).toHaveLength(3);
+  // Null is a skipped field; an edit that empties the message is refused.
+  await expect(
+    callTool(client, { channel: "chan" }, "edit", {
+      id: mine,
+      text: null,
+      edits: [{ find: "Hi, they said.", replace: " " }],
+    }),
+  ).rejects.toThrow(/empty/);
+  expect(published).toHaveLength(3);
   // Another edit that lands meanwhile is reported, not edited over again.
   const rival = event({ id: "9".repeat(64), kind: 40003, content: "Hi." });
   effective.mockResolvedValueOnce(latest).mockResolvedValueOnce(rival);
@@ -2271,7 +2287,7 @@ it("changes part of a message or note with edits", async () => {
       edits: [{ find: "they", replace: "we" }],
     }),
   ).rejects.toThrow(/conflict.*another edit/);
-  expect(published).toHaveLength(3);
+  expect(published).toHaveLength(4);
 });
 
 it("deletes memory only at the version it was shown, and never core", async () => {

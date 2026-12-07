@@ -899,6 +899,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // no conflict to retry on: edits apply to the text the relay serves now.
     const changed = edits && applyEdits(effective.content, edits, false);
     const content = changed ? changed.text : required(args, "text");
+    // As the composer refuses an empty message.
+    if (changed && !content.trim())
+      throw new Error("The edits would leave the message empty.");
     if (changed) await checkCodeBlocks(content);
     const after = (effective.created_at + 1) * 1000;
     if (after - Date.now() > 5000)
@@ -3975,13 +3978,16 @@ type TextEdit = { find: string; replace: string; all: boolean };
 /** The edits a call gives, checked; undefined when it gives the whole text
  * in `field` or path instead. */
 function textEdits(args: Args, field: string): TextEdit[] | undefined {
-  if (args.edits === undefined) return undefined;
+  // Models that fill every optional field send null, "" or [] for the ones
+  // they skip; an empty edits list is no patch anyone meant to send.
+  const given = args.edits;
+  if (given == null || given === "" || (Array.isArray(given) && !given.length))
+    return undefined;
   for (const key of [field, "path"])
-    if (args[key] !== undefined)
-      throw new Error(`Pass edits or ${key}, not both.`);
-  if (!Array.isArray(args.edits) || !args.edits.length)
+    if (args[key] != null) throw new Error(`Pass edits or ${key}, not both.`);
+  if (!Array.isArray(given))
     throw new Error("edits must be a list of at least one edit.");
-  return args.edits.map((item: unknown, index) => {
+  return given.map((item: unknown, index) => {
     const edit = (item ?? {}) as Record<string, unknown>;
     if (typeof edit.find !== "string" || !edit.find)
       throw new Error(`edit ${index + 1} needs find.`);
