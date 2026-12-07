@@ -4,6 +4,7 @@ import {
   CHANNEL_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
 import { MENTION_PROMPT } from "../../features/agent-harness/base-prompt";
+import { ownerLine } from "../claude-code/prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import {
   type ConversationWake,
@@ -38,11 +39,12 @@ export type Conversation = {
 export const rootOf = (event: EventData) =>
   threadReference(event)?.rootId ?? event.id;
 export function developerInstructions(
-  agent: Pick<AgentHandle, "name" | "pubkey">,
+  agent: Pick<AgentHandle, "name" | "pubkey"> &
+    Partial<Pick<AgentHandle, "owner">>,
   /** The base prompt, composed for the thread. */
   base: string,
 ) {
-  return `You are ${agent.name} (pubkey ${agent.pubkey}), a coding agent in Buzz.
+  return `You are ${agent.name} (pubkey ${agent.pubkey}), a coding agent in Buzz.${ownerLine(agent.owner)}
 The buzz namespace provides the shared Buzz tools, including messages, reactions, reads, uploads, canvas, and encrypted memory. Prefer these tools for Buzz operations. You may use the buzz CLI through the agent-specific BUZZ_CREDENTIAL_PROVIDER supplied by the runtime to this thread's shell commands. The host handles access and signing as this agent without exposing private keys. If that provider is unavailable or refuses an operation, use the available Buzz tools or report the blocker. Do not look for credentials, read private keys, change the provider, or pair the CLI as your owner. Use Codex's native coding tools in the workspace.
 
 ${base}`;
@@ -74,7 +76,7 @@ export function contextText(
   updates: string | null = "",
 ) {
   const core = coreMemorySection(memory);
-  const text = `You are ${agent.name} (pubkey ${agent.pubkey}).\nCurrent Buzz custom instructions replace all prior Buzz custom instructions. An empty section means no custom instructions apply.\n<agent-instructions>\n${settings.instructions}\n</agent-instructions>\n\nCurrent team sections replace all prior team sections. None means you are on no team.${team ? `\n${team}` : ""}${core ? `\n\nCurrent core memory replaces all prior core memory.\n${core}` : ""}`;
+  const text = `You are ${agent.name} (pubkey ${agent.pubkey}).${ownerLine(agent.owner)}\nCurrent Buzz custom instructions replace all prior Buzz custom instructions. An empty section means no custom instructions apply.\n<agent-instructions>\n${settings.instructions}\n</agent-instructions>\n\nCurrent team sections replace all prior team sections. None means you are on no team.${team ? `\n${team}` : ""}${core ? `\n\nCurrent core memory replaces all prior core memory.\n${core}` : ""}`;
   const community =
     settings.scope === "community"
       ? "\nThis is the agent's one shared community session. Each request's context replaces all earlier routing and delivery-mode instructions. Only a <realtime_delegation> turn is a spoken request; other requests follow their own posting instructions. Community scope grants no additional access."

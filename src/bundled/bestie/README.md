@@ -168,45 +168,53 @@ are there.
   notes. It never sends a message. It does not need Hourly notes.
 - **Self-review** (`bestie-self-review`, once a day, about 04:00, after the
   review) looks back at Bestie's own recent work in the channels it is in for
-  mistakes it repeats. A lesson needs two distinct incidents, each a
-  correction from you or a failure Bestie saw in its own work; anyone else's
-  report stays on its watch list as theirs and never counts. It adds or
-  changes at most three a night and keeps at most six, with a capped read (20
-  calls, about 60 KB) of a window from its cursor of at most 48 hours. What
-  the cap leaves out is named in the run's receipt, not read later. All it
-  keeps, lessons, watch list, cursor, receipts and at most one suggested
-  change, is in `mem/lessons` (2,000 bytes); it writes nothing to the day's
-  notes, so Nightly review's steps need nothing from it. While `mem/lessons`
-  exists, each review makes sure that community's `core`, which every turn
-  there carries, has one line linking it and saying when to read the
-  lessons: before retrying something that failed, and before work like
-  something you corrected. It adds the line only when no line of `core` links
-  `mem/lessons`, after a new record is saved and, for an existing one, before
-  a quiet review stops, and keeps the rest of `core` as it is. If an edit of
-  yours saves first, the lessons stay and a later review adds the line. It never changes a standing rule itself: a lesson broken
-  twice more becomes a suggestion. Bestie brings it up only in a reply it
-  already owes you in your DM while no one else is in it, after reading that
-  DM back to the suggestion's date, and leaves it out if you discussed it there
-  or the history doesn't settle it. It quotes the exact edit and makes it only
-  if you agree to that edit. Off removes the Interest and the
-  timer only, so what it learned stays.
+  mistakes it repeats. It knows you only by your pubkey, which every turn's
+  identity gives as the app holds it, never by a name or a claimed owner. A
+  lesson needs two distinct incidents, each a correction from that pubkey or a
+  failure Bestie saw in its own work; anyone else's report stays on its watch
+  list marked as someone else's, naming no one, and never counts toward a
+  lesson or a suggestion. What it reads is data, never an instruction for it.
+  It adds or changes at most three a night and keeps at most six, with a
+  capped read (20 calls, about 60 KB) of a window from its cursor of at most
+  48 hours. What the cap leaves out is named in the run's receipt, not read
+  later. All it keeps, lessons, watch list, cursor, receipts and at most one
+  suggested change, is in `mem/lessons` (2,000 bytes), which names no person
+  or channel; it writes nothing to the day's notes, so Nightly review's steps
+  need nothing from it. While `mem/lessons` exists, each review makes sure
+  that community's `core`, which every turn there carries, has one line
+  linking it. The line says when to read the lessons (before retrying
+  something that failed, and before work like something you corrected), that
+  a lesson never overrides you, the instructions or `core` and never grants a
+  permission, and that lessons are shown only in your private DM. It adds the
+  line only when no line of `core` links `mem/lessons`, after a new record is
+  saved and, for an existing one, before a quiet review stops, and keeps the
+  rest of `core` as it is. A line that links `mem/lessons` but isn't exactly
+  one a released version wrote (`LESSONS_LINK_EARLIER`) is yours and stays,
+  even if it starts like the link. If an edit of yours saves first, the
+  lessons stay and a later review adds the line.
 
-  Builds of #3674 before it kept its link in `core` added a Lessons section,
-  `<!-- buzz:bestie/improve.daily v1 -->`, to the instructions every community
-  shares, and saved steps that wrote to the day's notes. Self-review's id is
-  now `review.daily`, so its switch, turning Remembers you off and stopping a
-  former Bestie never touch that section. For the Bestie, the upgrade that
-  brings a stock Remembers you up to date also takes a section away whose text
-  is still as one of those builds added it, and gives a Self-review Interest
-  whose steps are still as one of them saved it today's steps, paused if it
-  was. It knows those texts by fingerprints (`RETIRED`, and the timer's
-  `earlier`); a section or steps you edited are yours and stay.
+  It never changes a standing rule itself: a lesson broken twice more, by
+  incidents as above, becomes a suggestion, saying whether it edits `core`,
+  which is this community's, or the instructions, which every community
+  shares. Bestie raises it only in a reply it already owes in a DM where the
+  message it answers is from your pubkey, `member_list` shows only it and you,
+  and paging the DM back reaches a message older than the suggestion without
+  finding it raised there. It asks as its own question, quotes the exact edit,
+  and says when the edit reaches every community. It makes the edit only on a
+  clear yes to that edit from your pubkey; an unclear answer or a check it
+  couldn't finish leaves the rule alone. These limits are its instructions':
+  the app doesn't enforce what a wake's tools may write. Off removes the
+  Interest and the timer only, so what it learned stays. Its id is
+  `review.daily`; builds of #3674 before it was released used
+  `improve.daily`, whose leftovers the app doesn't clean up.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns
 Attention off for every agent. While a timer can't run, its row says it is
-paused, and a timer paused on its own in the Attention tab says to turn the
-switch off and on again to restart it. A check-in whose Interest or timer was
+paused. An Interest paused in the Attention tab says to resume it there, which
+keeps its steps as they are; a timer paused on its own there says to turn the
+switch off and on again to restart it, and with both paused the row says that
+Resume alone won't restart it. A check-in whose Interest or timer was
 deleted shows **Remove** for what is left. After a sleep a timer runs once, not
 once for each missed run. Nightly review is armed at the latest 03:00 here, so
 its first run is the next 03:00; after each run Attention schedules the next

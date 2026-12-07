@@ -5618,7 +5618,10 @@ it("gives a resumed conversation the agent's current name", async () => {
   expect(f.starts()[1]?.params).toMatchObject({
     additionalContext: {
       "buzz.instructions": {
-        value: expect.stringMatching(/^You are Renamed \(pubkey /),
+        // With the owner's pubkey, which only the app can give.
+        value: expect.stringMatching(
+          /^You are Renamed \(pubkey [0-9a-f]{64}\)\. Your owner's pubkey is [0-9a-f]{64}\.\n/,
+        ),
       },
     },
   });

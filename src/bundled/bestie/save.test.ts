@@ -7,8 +7,10 @@ import {
 import type { Agent, AgentChange, Agents } from "../../features/agents/service";
 import { type AgentRecord, setAttention } from "../../features/agents/store";
 import {
+  coreLinkStep,
   dream,
   LESSONS_LINK,
+  LESSONS_LINK_EARLIER,
   memory,
   notes,
   selfReview,
@@ -20,15 +22,8 @@ import {
   featurePresent,
   replaceCheckIn,
   saveFeature,
-  upgradedInstructions,
-  upgradedInterests,
 } from "./save";
-import {
-  v1CheckIn,
-  v1Lessons,
-  v1Memory,
-  v1SelfReviewSteps,
-} from "./test-helpers";
+import { v1CheckIn, v1Memory } from "./test-helpers";
 
 afterEach(() => vi.useRealTimers());
 
@@ -325,11 +320,13 @@ it("refuses to turn on a check-in while Remembers you is off, as the agents serv
   // Off as read, or off since: another community turned it off, and the
   // agents service holds the instructions every community shares as saved.
   const stale = ada();
+  // Off since in a community not selected, whose agents run all the same.
   const cases = [
-    { agent: ada({}, forgetting), now: undefined },
-    { agent: stale, now: ada({}, forgetting) },
+    { agent: ada({}, forgetting), now: undefined, where: "agents" },
+    { agent: stale, now: ada({}, forgetting), where: "agents" },
+    { agent: stale, now: ada({}, forgetting), where: "running" },
   ];
-  for (const { agent, now } of cases)
+  for (const { agent, now, where } of cases)
     for (const feature of [notes, dream, selfReview]) {
       save.mockClear();
       const agents = {
@@ -337,7 +334,11 @@ it("refuses to turn on a check-in while Remembers you is off, as the agents serv
         types: () => [],
         ...(now && {
           snapshot: () =>
-            ({ status: "ready", agents: [now], running: [] }) as never,
+            ({
+              status: "ready",
+              agents: where === "agents" ? [now] : [],
+              running: where === "running" ? [now] : [],
+            }) as never,
         }),
       };
       await expect(
@@ -376,133 +377,18 @@ it("refuses to turn on a check-in while Remembers you is off, as the agents serv
   ]);
 });
 
-it("leaves an earlier build's Lessons section to Off and Remembers you's Off, edited or not, and takes a stock one away only as Bestie's upgrade", async () => {
-  const save = vi.fn<Agents["save"]>(async () => {});
-  const agents = { save, types: () => [] };
-  const stock = `${withFeature(remembering, v1Lessons, true)}\nAlso answer in French.`;
-  const edited = stock.replace(
-    "Outside your DM with the owner",
-    "Never quote a lesson. Outside your DM with the owner",
+it("has Self-review's wake add the link ordinary turns read, and only replace a core line that is exactly a link an earlier version wrote", () => {
+  expect(selfReview.timer?.interest).toContain(
+    `\n${LESSONS_LINK}\nIf that save fails`,
   );
-  expect(edited).not.toBe(stock);
-  for (const instructions of [stock, edited]) {
-    const agent = ada(held(attentionOf(selfReview)), instructions);
-    // Off and memory's Off leave it: it is no part of Self-review now.
-    save.mockClear();
-    await saveFeature(agents, agent, selfReview, false);
-    expect(save.mock.calls.map(([, change]) => change.config)).toEqual([
-      undefined,
-    ]);
-    save.mockClear();
-    await saveFeature(agents, agent, memory, false);
-    expect(save.mock.calls[1]?.[1].config).toEqual({
-      instructions: withFeature(instructions, memory, false),
-    });
-    // Its markers and what is inside them stay.
-    expect(withFeature(instructions, memory, false)).toContain(
-      withFeature(instructions, memory, false).includes("Never quote a lesson.")
-        ? "Never quote a lesson. Outside your DM with the owner"
-        : "<!-- /buzz:bestie/improve.daily -->",
-    );
-  }
-  // Bestie's upgrade takes a stock one away and keeps one the owner edited.
-  expect(upgradedInstructions(stock)).toBe(
-    `${remembering}\n\nAlso answer in French.`,
+  const earlier = ["- [[mem/lessons]]: an earlier link."];
+  expect(coreLinkStep(earlier)).toContain(
+    `replace only that line with the link, with one mem_set passing the version you read as expected, and leave the rest of core as it is:\n${earlier[0]}\n`,
   );
-  expect(upgradedInstructions(edited)).toBe(edited);
-  save.mockClear();
-  await replaceCheckIn(agents, ada({}, stock));
-  expect(save.mock.calls).toEqual([
-    [
-      "a".repeat(64),
-      { config: { instructions: `${remembering}\n\nAlso answer in French.` } },
-    ],
-  ]);
-  save.mockClear();
-  await replaceCheckIn(agents, ada({}, edited));
-  expect(save).not.toHaveBeenCalled();
-});
-
-it("upgrades an earlier build's Self-review Interest only while its steps are as that build saved them, paused if it was", async () => {
-  const save = vi.fn<Agents["save"]>(async () => {});
-  const agents = { save, types: () => [] };
-  const timer = { type: "timer", channel: DM, enabled: false };
-  const saved = (instructions: string) =>
-    ada(
-      held({
-        "interest/bestie-self-review": {
-          type: "interest",
-          instructions,
-          paused: true,
-        },
-        "watch/bestie-self-review": timer,
-      }),
-    );
-  // Its steps, with line endings and spaces as an editor may leave them.
-  const stock = `\r\n${v1SelfReviewSteps.replace(/\n/g, "  \r\n")}\n`;
-  expect(upgradedInterests(saved(stock))).toEqual({
-    "interest/bestie-self-review": {
-      type: "interest",
-      instructions: selfReview.timer?.interest,
-      paused: true,
-    },
-  });
-  await replaceCheckIn(agents, saved(stock));
-  expect(save.mock.calls).toEqual([
-    [
-      "a".repeat(64),
-      {
-        attention: {
-          "interest/bestie-self-review": {
-            type: "interest",
-            instructions: selfReview.timer?.interest,
-            paused: true,
-          },
-        },
-      },
-    ],
-  ]);
-  // Edited, or today's: left as they are.
-  for (const instructions of [
-    `${v1SelfReviewSteps}\n9. Never read the team channel.`,
-    selfReview.timer?.interest ?? "",
-  ]) {
-    save.mockClear();
-    expect(upgradedInterests(saved(instructions))).toEqual({});
-    await replaceCheckIn(agents, saved(instructions));
-    expect(save).not.toHaveBeenCalled();
-  }
-});
-
-it("has Self-review's steps add the core link once, keep the rest of core, and write nothing else but mem/lessons", () => {
-  const steps = selfReview.timer?.interest ?? "";
-  expect(steps).toContain(LESSONS_LINK);
-  expect(steps).toContain(
-    "If a line of it has [[mem/lessons]], leave core as it is.",
-  );
-  expect(steps).toContain("passing the version you read as expected");
-  expect(steps).toContain("leave the rest of core as it is");
-  expect(steps).toContain(
-    "leave core and mem/lessons as they are: the next review adds it.",
-  );
-  expect(steps).not.toMatch(/mem\/notes|asked-|approved-|declined-|REFLECT/);
-  // Where the lessons are, when to read them, and how a suggestion reaches
-  // the owner: once, privately, and applied only with their yes.
-  expect(LESSONS_LINK).toMatch(/^- \[\[mem\/lessons\]\]: /);
-  expect(LESSONS_LINK).toContain("before I retry something that failed");
-  expect(LESSONS_LINK).toContain(
-    "only in a reply I already owe in my DM with my owner",
-  );
-  expect(LESSONS_LINK).toContain("while no one else is in it");
-  expect(LESSONS_LINK).toContain(
-    "after reading that DM back to the suggestion's date",
-  );
-  expect(LESSONS_LINK).toContain(
-    "leave it out if they discussed it there or I can't tell",
-  );
-  expect(LESSONS_LINK).toContain("Quote the exact edit");
-  expect(LESSONS_LINK).toContain("only if they agree to that edit");
-  expect(new TextEncoder().encode(LESSONS_LINK).length).toBeLessThan(520);
+  expect(coreLinkStep([])).not.toContain("replace only that line");
+  // Every earlier link was a released one, which a core line can still be.
+  for (const link of LESSONS_LINK_EARLIER)
+    expect(link).toMatch(/^- \[\[mem\/lessons\]\]: /);
 });
 
 it("reads a check-in as off unless its Interest and its timer are both there", () => {

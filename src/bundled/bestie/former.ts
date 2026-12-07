@@ -6,7 +6,7 @@ import {
   featureState,
   LEGACY,
   memory,
-  withoutRetired,
+  upgradedFeature,
 } from "./features";
 import { privateChannels } from "./PrivateChannels";
 import {
@@ -16,8 +16,6 @@ import {
   instructionsOf,
   replaceCheckIn,
   saveFeature,
-  upgradedInstructions,
-  upgradedInterests,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 import { readView, writeView } from "../../shared/view-state";
@@ -317,15 +315,12 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
           other.pubkey === agent.pubkey && !inCommunity(other, relaySnapshot),
       );
       // Bestie's old hourly check-in is replaced, anyone else's stopped, and
-      // Bestie's stock memory section of an earlier version is upgraded, as
-      // are its stock Interests and retired sections of earlier builds.
+      // Bestie's stock memory section of an earlier version is upgraded.
       const replacing =
         agent.pubkey === current &&
         (LEGACY.some((feature) => featurePresent(agent, feature)) ||
-          Object.keys(upgradedInterests(agent)).length > 0 ||
-          withoutRetired(instructionsOf(agent)) !== instructionsOf(agent) ||
           (!timerOnly &&
-            upgradedInstructions(instructionsOf(agent)) !==
+            upgradedFeature(instructionsOf(agent), memory) !==
               instructionsOf(agent)));
       const on =
         agent.pubkey === current

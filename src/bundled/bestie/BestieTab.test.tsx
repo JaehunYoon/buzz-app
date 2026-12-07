@@ -987,6 +987,32 @@ it("says a check-in paused in Attention is paused, and how to restart it", async
     ada.key,
     { attention: { [INTEREST]: null, [TIMER]: null } },
   ]);
+  // Its Interest paused there, whose Resume keeps the steps, alone or with
+  // its timer, which Resume doesn't restart.
+  for (const [enabled, notice] of [
+    [true, "Paused in Attention. Resume it there; its steps stay as they are."],
+    [
+      false,
+      "Paused in Attention, with its timer off. Resume there won't restart it; turning Hourly notes off and on again here does, with this version's steps.",
+    ],
+  ] as const) {
+    cleanup();
+    render(
+      <Tab
+        agent={
+          {
+            ...paused,
+            attention: {
+              [INTEREST]: { value: { type: "interest", paused: true } },
+              [TIMER]: { value: { type: "timer", enabled } },
+            },
+          } as unknown as Agent
+        }
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "Hourly notes" })).toBeChecked();
+    expect(screen.getByText(notice)).toBeVisible();
+  }
 });
 
 it("shows a Former Bestie tab while a former Bestie has a setting on, with a way back", async () => {

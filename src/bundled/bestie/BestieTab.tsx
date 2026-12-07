@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { interestSlug, watchSlug } from "../../features/agents/attention";
+import {
+  interestPaused,
+  interestSlug,
+  watchSlug,
+} from "../../features/agents/attention";
 import type {
   Agent,
   AgentAddedTab,
@@ -446,15 +450,27 @@ function FeatureSwitch({
             ? "Only your Bestie checks in."
             : blocked && required && !checked
               ? `Turn on ${required.title} first.`
-              : // Paused on its own in the Attention tab, which can't resume a
-                // timer: saving it again here does.
-                checked && timer?.value.type === "timer" && !timer.value.enabled
-                ? `Paused in Attention. Turn ${feature.title} off and on again to restart it.`
-                : // Attention reads off while no plugin shows it, as when the
-                  // Watching plugin is off.
-                  checked && feature.timer && !agent.attentionEnabled
-                  ? "Paused: watches aren't running on this device. Turn on the Attention plugin."
-                  : feature.description
+              : // Its Interest paused in the Attention tab, whose Resume keeps
+                // the steps as they are, where turning it off here would not.
+                checked &&
+                  feature.timer &&
+                  interestPaused(agent.attention, feature.timer.id)
+                ? timer?.value.type === "timer" && !timer.value.enabled
+                  ? // Its timer off too, as the hourly check-in's upgrade
+                    // leaves them: Resume there restarts the Interest only.
+                    `Paused in Attention, with its timer off. Resume there won't restart it; turning ${feature.title} off and on again here does, with this version's steps.`
+                  : "Paused in Attention. Resume it there; its steps stay as they are."
+                : // Paused on its own in the Attention tab, which can't resume a
+                  // timer: saving it again here does.
+                  checked &&
+                    timer?.value.type === "timer" &&
+                    !timer.value.enabled
+                  ? `Paused in Attention. Turn ${feature.title} off and on again to restart it.`
+                  : // Attention reads off while no plugin shows it, as when the
+                    // Watching plugin is off.
+                    checked && feature.timer && !agent.attentionEnabled
+                    ? "Paused: watches aren't running on this device. Turn on the Attention plugin."
+                    : feature.description
         }
         checked={checked}
         // One left on can still be turned off.

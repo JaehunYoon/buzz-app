@@ -2524,7 +2524,13 @@ export class ClaudeRuntime {
             ...(home ? { workspace: home } : {}),
             repositories: this.repositories(this.reads(agent)?.scope),
             ...(entry.name
-              ? { agent: { name: entry.name, pubkey: pubkeyOf(agent) } }
+              ? {
+                  agent: {
+                    name: entry.name,
+                    pubkey: pubkeyOf(agent),
+                    ...(entry.handle && { owner: entry.handle.owner }),
+                  },
+                }
               : {}),
             instructions,
             team: entry.team,

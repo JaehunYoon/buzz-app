@@ -309,7 +309,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         repositories: sources.repositories(
           sources.relay(agent.key)?.snapshot().scope,
         ),
-        agent: { name: agent.name, pubkey: agent.pubkey },
+        agent: { name: agent.name, pubkey: agent.pubkey, owner: agent.owner },
         instructions,
         team: team ?? "",
         ...(memory === undefined ? {} : { memory }),
