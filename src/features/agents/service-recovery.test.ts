@@ -184,7 +184,7 @@ describe("saved wakes", () => {
     },
   );
 
-  it("uses the new provider for a mention queued during a parked wake write", async () => {
+  it("uses the new provider for a mention queued during retype with a pending wake write", async () => {
     vi.useFakeTimers();
     const { store, when } = gated();
     const ledger = new WakeLedger(store);
@@ -217,6 +217,8 @@ describe("saved wakes", () => {
     });
     const writing = runnerGate();
     const held = runnerGate();
+    const claiming = runnerGate();
+    const claimed = runnerGate<boolean>();
     const replacement = vi.fn(async () => {});
     f.plugin.agents.register({
       id: "replacement",
@@ -234,6 +236,12 @@ describe("saved wakes", () => {
       f.settleStartup();
       await vi.advanceTimersByTimeAsync(5_000);
       await writing.promise;
+      f.native.claim.mockImplementationOnce(() => {
+        claiming.resolve();
+        return claimed.promise;
+      });
+      const retyping = f.service.retype(bot, "example/replacement");
+      await claiming.promise;
       f.emit({
         events: [
           event("while-writing", {
@@ -245,12 +253,15 @@ describe("saved wakes", () => {
         ],
       });
       await vi.advanceTimersByTimeAsync(0);
-      await f.service.retype(bot, "example/replacement");
-      held.resolve();
+      expect(f.run).not.toHaveBeenCalled();
+      expect(replacement).not.toHaveBeenCalled();
+      claimed.resolve(true);
+      await retyping;
       await vi.advanceTimersByTimeAsync(0);
       expect(f.run).not.toHaveBeenCalled();
       expect(replacement).toHaveBeenCalledOnce();
     } finally {
+      claimed.resolve(true);
       held.resolve();
       await f.ctx.fiber.dispose();
       vi.useRealTimers();
@@ -575,6 +586,67 @@ describe("saved wakes", () => {
     );
     await second.ctx.fiber.dispose();
   });
+
+  it.each(["dispatching", "accepted"] as const)(
+    "admits a mention while a recovered %s wake's notice write stalls",
+    async (state) => {
+      const first = await start("keyed", memoryStorage(), async (delivery) => {
+        if (
+          (await delivery.dispatching?.({ payload: "input" })) &&
+          state === "accepted"
+        )
+          delivery.received?.();
+        delivery.workingUntil(never());
+      });
+      void first.plugin.agents.wake(bot, wake, guard);
+      await vi.waitFor(() =>
+        expect(wakeStates(first.storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state },
+        ]),
+      );
+      const { store, when } = gated(crashed(first.storage));
+      await first.ctx.fiber.dispose();
+      const started = runnerGate();
+      const release = runnerGate();
+      const part = state === "accepted" ? ".left" : ".outcome";
+      const writes = vi.fn();
+      when((key) => {
+        if (!key.endsWith(part)) return;
+        writes();
+        started.resolve();
+        return release.promise;
+      });
+      const next = await start("keyed", store);
+      try {
+        await started.promise;
+        next.emit({
+          events: [
+            event("during-wake-recovery", {
+              tags: [
+                ["h", channel],
+                ["p", bot],
+              ],
+            }),
+          ],
+        });
+        await vi.waitFor(() => expect(next.run).toHaveBeenCalledOnce());
+        expect(next.run.mock.calls[0]?.[0].trigger.type).toBe("mention");
+        expect(writes).toHaveBeenCalledOnce();
+        release.resolve();
+        await vi.waitFor(() =>
+          expect(
+            state === "accepted"
+              ? next.service.unfinishedWakes(bot)
+              : next.service.interruptedWakes(bot),
+          ).toMatchObject([{ occurrence: wake.occurrence }]),
+        );
+        expect(next.run).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        await next.ctx.fiber.dispose();
+      }
+    },
+  );
 
   it.each([false, true])(
     "reconciles a receipt saved while recovery marks the wake interrupted (completed %s)",
