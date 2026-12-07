@@ -2367,3 +2367,41 @@ async fn a_saved_sign_in_that_still_cant_be_checked_is_one_entry() {
     assert_eq!(saved_reasons(&marker), [endings::Reason::NotConfirmed]);
     assert_eq!(shown_reasons(&owner), [endings::Reason::NotConfirmed]);
 }
+
+/// A caller dropped while the record of the session it retired is being
+/// removed, as a cancelled relay read or upload drops it, doesn't lose why
+/// the session ended: the removal still records it.
+#[tokio::test]
+async fn an_ending_is_recorded_when_its_caller_is_dropped_mid_removal() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let session = record();
+    *store.raw.lock().unwrap() = Some(session.raw.clone());
+    let owner = marked(store.clone(), UNREACHABLE.into(), &marker);
+    {
+        let mut state = owner.state();
+        owner.install_session(&mut state, session.clone());
+        state.restored = true;
+    }
+    let (held, reached) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *store.remove_gate.lock().unwrap() = Some((held, released));
+    let worker = owner.clone();
+    let signing_out = tokio::spawn(async move { worker.sign_out(None).await });
+    tokio::task::spawn_blocking(move || reached.recv().unwrap())
+        .await
+        .unwrap();
+    signing_out.abort();
+    let _ = signing_out.await;
+    release.send(()).unwrap();
+    for _ in 0..200 {
+        if !saved_reasons(&marker).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(store.raw.lock().unwrap().is_none());
+    assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
+    assert_eq!(shown_reasons(&owner), [endings::Reason::SignedOut]);
+}

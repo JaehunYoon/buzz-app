@@ -931,7 +931,21 @@ impl FederatedIdentity {
     /// Remove the stored record of the session `revision` retired. Another
     /// Buzz copy may already have ended or replaced it: its refusal marker
     /// stays, so it can't restore here, and the newer session is left alone.
+    /// The removal and what it settles run in their own task, so a caller
+    /// dropped meanwhile (a cancelled relay read or upload drops its
+    /// `select!` branch) can't remove the record without recording why it
+    /// ended.
     async fn remove_retired(&self, session: Arc<Session>, revision: &str) {
+        let (owner, revision) = (self.clone(), revision.to_owned());
+        let removal = tokio::spawn(async move { owner.settle_removal(session, &revision).await });
+        // A panic in it is still the caller's, as before (`publish` checks).
+        match removal.await {
+            Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
+            _ => {}
+        }
+    }
+    /// Removes the retired session's record and settles what that found.
+    async fn settle_removal(&self, session: Arc<Session>, revision: &str) {
         let record = session.record.revision.clone();
         match self.remove(session).await {
             Ok(()) => self.ending_settled(&record, true),
