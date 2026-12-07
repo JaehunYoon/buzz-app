@@ -921,6 +921,15 @@ export function Welcome({
     pause(to);
   };
   /**
+   * Back to the connect choice from a sign-in it started, directly or through
+   * its key import's Sign in with Builderlab, holding the community it found
+   * without looking it up again.
+   */
+  const backToChoice = () => {
+    setFindingAccount(false);
+    pause("connect-choice");
+  };
+  /**
    * The waiting page's Cancel, and its Back once Buzz stopped waiting, which
    * is no failure: ends the sign-in and returns to the page that started it,
    * holding what it held, with nothing looked up again. Focus returns to the
@@ -934,7 +943,7 @@ export function Welcome({
     if (!finding || invited?.found) return;
     // A typed address returns to its field under Join with an invite link, which a kept
     // `finding` would look up again.
-    if (fromChoice.current) pause("connect-choice");
+    if (fromChoice.current) backToChoice();
     else setFinding(undefined);
   };
   /**
@@ -1090,6 +1099,11 @@ export function Welcome({
     if (!holdLink || link) appLink.current = forApp ? link : undefined;
     lookups.current++;
     expectedKey.current = undefined;
+    fromChoice.current = false;
+    // A failed join's page, left by Use a different account, can't show
+    // again when the next setup reaches done.
+    setJoinError(undefined);
+    setProfileStep(undefined);
     setOtherOptions(!!entry);
     if (!toInvited) {
       fromLink.current = false;
@@ -1352,6 +1366,11 @@ export function Welcome({
                     setFindingAccount(true);
                     if (current) switchAccount();
                     else {
+                      // When the connect choice led here, for a community
+                      // this Builderlab doesn't host, the sign-in's Cancel
+                      // returns to it; with no community held, `cancelSignIn`
+                      // ignores it, and every way back clears it.
+                      fromChoice.current = true;
                       setup.reset();
                       start(false);
                     }
@@ -1381,16 +1400,12 @@ export function Welcome({
                 return;
               }
               // Without a Builderlab sign-in, the found community led straight
-              // here, so there is no connect choice to return to.
-              if (!current && !connect) return backToLanding();
-              back(
-                !current
-                  ? "connect-choice"
-                  : linked
-                    ? "welcome-back"
-                    : "no-identity",
-                "import",
-              );
+              // here, so there is no connect choice to return to: an invite
+              // link waits under Join with an invite link, as from that choice.
+              if (!current && !connect) return backHoldingLink();
+              returnFocus.current = "import";
+              if (!current) return backToChoice();
+              pause(linked ? "welcome-back" : "no-identity");
             }}
             onImport={async (nsec) => {
               await importKey(identity, nsec);
@@ -1819,6 +1834,14 @@ export function Welcome({
             // before it runs could otherwise start setup.
             cancels.current++;
             login.cancel();
+            // Opened by the connect choice's key import, with the community
+            // it found still held: in the same render as the cancel, so the
+            // signed-out landing can't look it up again first. Focus returns
+            // to Use an existing key, which led here.
+            if (finding && !invited?.found) {
+              returnFocus.current = "import";
+              return backToChoice();
+            }
             onboardingTransition(() => {
               returnFocus.current = "returning";
               setFindingAccount(false);

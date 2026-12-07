@@ -51,43 +51,47 @@ export function useWelcomeIntro(welcome: boolean) {
         .catch(() => {});
     };
     let timer: number | undefined;
+    // A link can replace the landing at any step: a stale run stops after the
+    // step under way, without moving, showing or focusing the window the page
+    // after it showed.
+    const stale = Symbol("stale");
+    const live = async <T>(step: Promise<T>) => {
+      const value = await step;
+      if (cancelled) throw stale;
+      return value;
+    };
     const prepare = async () => {
       const window = getCurrentWindow();
-      const fullscreen = await window.isFullscreen();
-      if (cancelled) return;
-      await invoke("onboarding_preserve_window");
+      const fullscreen = await live(window.isFullscreen());
+      await live(invoke("onboarding_preserve_window"));
       if (!fullscreen) {
-        const cursor = await cursorPosition();
+        const cursor = await live(cursorPosition());
         const monitor =
-          (await monitorFromPoint(cursor.x, cursor.y)) ??
-          (await currentMonitor()) ??
-          (await primaryMonitor());
-        if (cancelled) return;
-        await window.unmaximize();
+          (await live(monitorFromPoint(cursor.x, cursor.y))) ??
+          (await live(currentMonitor())) ??
+          (await live(primaryMonitor()));
+        await live(window.unmaximize());
         if (!monitor) throw new Error("Display unavailable");
         // macOS maximize animates even when show follows its resolved promise.
         // Apply the display bounds directly while the window is still hidden.
-        await window.setPosition(monitor.workArea.position);
-        await window.setSize(monitor.workArea.size);
+        await live(window.setPosition(monitor.workArea.position));
+        await live(window.setSize(monitor.workArea.size));
       }
-      await window.show();
+      await live(window.show());
       shown = true;
-      await window.unminimize();
-      await window.setFocus();
-      if (cancelled) return;
+      await live(window.unminimize());
+      await live(window.setFocus());
       // Do not consume the one-time intro while another app still owns focus.
       const focusDeadline = performance.now() + 2000;
       while (
-        !cancelled &&
-        !(await window.isFocused()) &&
+        !(await live(window.isFocused())) &&
         performance.now() < focusDeadline
       ) {
-        await new Promise((resolve) =>
-          globalThis.window.setTimeout(resolve, 50),
+        await live(
+          new Promise((resolve) => globalThis.window.setTimeout(resolve, 50)),
         );
       }
-      if (cancelled) return;
-      if (!(await window.isFocused())) {
+      if (!(await live(window.isFocused()))) {
         finish();
         return;
       }
@@ -97,6 +101,8 @@ export function useWelcomeIntro(welcome: boolean) {
       timer = globalThis.window.setTimeout(finish, 8400);
     };
     void prepare().catch((error) => {
+      // A step that failed after the run went stale leaves the window, too.
+      if (cancelled) return;
       console.warn("Welcome intro preparation failed", error);
       finish();
     });
