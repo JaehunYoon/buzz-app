@@ -535,6 +535,13 @@ describe("the disabled Attention runner prototype", () => {
     vi.useFakeTimers({ now: 1_000_000 });
     const completions: string[] = [];
     const sessionIds = new Set<string>();
+    const firstMention = event("b1", {
+      pubkey: viewer,
+      tags: [
+        ["h", channel],
+        ["p", bot],
+      ],
+    });
     const authorize: AttentionPrototypeRoute = ({ agent, model }) => {
       if (agent.key !== bot || model !== "fast") return undefined;
       return async ({ sessionId, tools, history, instructions }) => {
@@ -567,19 +574,36 @@ describe("the disabled Attention runner prototype", () => {
               audience: "everyone",
             },
           },
+          {
+            id: "reply",
+            name: "send",
+            arguments: {
+              channel,
+              reply: firstMention.id,
+              text: "Threaded report",
+              audience: "everyone",
+            },
+          },
           inline,
           inline,
         ];
         if (history.length === calls.length) {
+          const anchored = instructions.includes(`thread ${firstMention.id}`);
+          if (!anchored)
+            expect(history[4]?.result).toMatchObject({
+              ok: false,
+              error: expect.stringContaining("top level"),
+            });
           expect(history.map(({ result }) => result.ok)).toEqual([
             true,
             false,
             false,
             false,
+            anchored,
             true,
             true,
           ]);
-          expect(history[4]?.result).toEqual(history[5]?.result);
+          expect(history[5]?.result).toEqual(history[6]?.result);
           completions.push(instructions);
         }
         return calls[history.length];
@@ -628,22 +652,23 @@ describe("the disabled Attention runner prototype", () => {
           since: 1,
           channels: [channel],
           channel,
+          root: firstMention.id,
           kinds: [9],
           tags: { t: ["deploy"] },
         },
       },
     });
-    f.emit({
-      events: [
-        event("b1", {
-          pubkey: viewer,
-          tags: [
-            ["h", channel],
-            ["p", bot],
-          ],
-        }),
-      ],
-    });
+    f.native.query.mockImplementation(async (_member, filters) =>
+      filters.some(
+        (filter) =>
+          "ids" in filter &&
+          Array.isArray(filter.ids) &&
+          filter.ids.includes(firstMention.id),
+      )
+        ? [firstMention]
+        : [],
+    );
+    f.emit({ events: [firstMention] });
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => expect(completions).toHaveLength(1));
@@ -678,17 +703,27 @@ describe("the disabled Attention runner prototype", () => {
     });
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
     expect(prepare.mock.calls.map(([input]) => input.invocationId)).toEqual([
-      event("b1").id,
+      firstMention.id,
       event("b3").id,
     ]);
     expect(f.run.mock.calls.map(([delivery]) => delivery.trigger.type)).toEqual(
       ["mention", "mention"],
     );
     expect(sessionIds.size).toBe(2);
-    const reports = (await published(f.native, 9)).filter(
-      ({ content }) => content === "Prototype report",
+    const reports = (await published(f.native, 9)).filter(({ content }) =>
+      ["Prototype report", "Threaded report"].includes(content),
     );
-    expect(reports).toHaveLength(2);
+    const reply = ["e", firstMention.id, "", "reply"];
+    expect(
+      reports.map(({ content, tags }) => ({
+        content,
+        links: tags.filter(([name]: string[]) => name === "e"),
+      })),
+    ).toEqual([
+      { content: "Prototype report", links: [] },
+      { content: "Threaded report", links: [reply] },
+      { content: "Prototype report", links: [reply] },
+    ]);
     expect(
       reports.every(
         ({ pubkey, tags }) =>

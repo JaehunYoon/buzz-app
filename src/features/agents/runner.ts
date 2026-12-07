@@ -3722,14 +3722,15 @@ export class AgentRunners {
           throw new Error(
             "No authorized Attention route for the configured model and account.",
           );
-        const flat =
+        const topLevel =
           anchor &&
-          (this.host.flatChannel?.(agent, anchor.channel) ??
-            (await this.host.soloChat(agent, anchor.channel, signal)));
+          (anchor.topLevel ||
+            (this.host.flatChannel?.(agent, anchor.channel) ??
+              (await this.host.soloChat(agent, anchor.channel, signal))));
         const context: BuzzToolContext = anchor
           ? {
               channel: anchor.channel,
-              ...(flat
+              ...(topLevel
                 ? { topLevel: true }
                 : anchor.root
                   ? { root: anchor.root }
