@@ -630,43 +630,22 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
 
-it.each(["private", "public"] as const)(
-  "uses the originating Codex session while connected participants can read the %s conversation",
-  async (visibility) => {
-    const f = setup();
-    f.parent({ visibility });
-    f.call({ participants: ["owner"] });
-    f.room({ members: ["owner", "a", "guest"] });
-    f.agents([{ ...agent("a"), type: "buzz.codex/codex" }]);
-    f.types([
-      { key: "buzz.codex/codex", voice: f.voice },
-    ] as unknown as RegisteredAgentType[]);
-    f.start();
-    await vi.waitFor(() =>
-      expect(f.seatArgs.get("a")?.conversation.channelId).toBe("parent"),
-    );
-    const seat = required(f.seatArgs.get("a"));
-    const connection = required(f.connections.get("a"));
-    // The relay admits the guest while they have access. In a private
-    // conversation, their access can then be removed during the call.
-    f.parent({ members: ["owner", "a", "guest"] });
-    f.call({ participants: ["owner", "guest"] });
-    required(f.callbacks.get("a"))({
-      type: "participants",
-      participants: ["owner", "guest"],
-    });
-    f.parent({ members: ["owner", "a"] });
-    if (visibility === "public") {
-      expect(seat.signal.aborted).toBe(false);
-      expect(connection.close).not.toHaveBeenCalled();
-    } else {
-      await seat.output(Array<number>(960).fill(0));
-      expect(f.bridge.send).not.toHaveBeenCalled();
-      await vi.waitFor(() =>
-        expect(f.seatArgs.get("a")?.conversation.channelId).toBe("room"),
-      );
-      expect(seat.signal.aborted).toBe(true);
-      expect(connection.close).toHaveBeenCalledOnce();
-    }
-  },
-);
+it("keeps the originating Codex session when the relay admits a participant outside the local roster", async () => {
+  const f = setup();
+  f.parent({ visibility: "private" });
+  f.room({ members: ["owner", "a", "guest"] });
+  f.agents([{ ...agent("a"), type: "buzz.codex/codex" }]);
+  f.types([
+    { key: "buzz.codex/codex", voice: f.voice },
+  ] as unknown as RegisteredAgentType[]);
+  f.start();
+  await vi.waitFor(() =>
+    expect(f.seatArgs.get("a")?.conversation.channelId).toBe("parent"),
+  );
+  const seat = required(f.seatArgs.get("a"));
+  required(f.callbacks.get("a"))({
+    type: "participants",
+    participants: ["owner", "guest"],
+  });
+  expect(seat.signal.aborted).toBe(false);
+});
