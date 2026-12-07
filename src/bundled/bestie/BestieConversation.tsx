@@ -88,9 +88,10 @@ import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
 import styles from "./PinnedBestie.module.css";
 
 /** Where a visit to the DM found focus when its page took the request: the
- * main content the opening row focused, or nothing. The claim lasts through
- * loading until the conversation uses it; a later click, focus move or
- * window blur ends it, so a DM that loads late never takes the keyboard. */
+ * main content the opening row focused, or nothing. The page holds the claim
+ * from its first render, so it lasts through every loading state until the
+ * conversation uses it. A later press, focus move or window blur ends it, so
+ * a DM that loads late never takes the keyboard. */
 export type VisitFocus = { navigation: PageNavigation; at: HTMLElement };
 export function useVisitFocus(navigation: PageNavigation | undefined) {
   const claim = useRef<VisitFocus | null>(null);
@@ -112,9 +113,12 @@ export function useVisitFocus(navigation: PageNavigation | undefined) {
       if (event.target !== at) end();
     };
     document.addEventListener("focusin", moved, true);
+    // A press on something that can't take focus leaves focus put.
+    document.addEventListener("pointerdown", end, true);
     window.addEventListener("blur", end);
     return () => {
       document.removeEventListener("focusin", moved, true);
+      document.removeEventListener("pointerdown", end, true);
       window.removeEventListener("blur", end);
       end();
     };

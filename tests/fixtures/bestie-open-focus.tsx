@@ -3,8 +3,10 @@
 // later still. Real Plugins rows and keys, in a minimal shell with
 // #main-content. Options: ?bestie starts on the DM, ?delay-dm holds the DM
 // behind a loading notice until bestieFixture.finishLoadingDM(), ?no-bestie
-// leaves Bestie out of the Plugins rows.
+// leaves Bestie out of the Plugins rows, ?account shows the registered Bestie
+// page, which reads the saved choice until bestieFixture.finishReadingBestie().
 import { StrictMode, useState, useSyncExternalStore } from "react";
+import { apply as applyBestie } from "../../src/bundled/bestie";
 import { Context } from "@deepseek-ai/cordis";
 import { createShortcutBindings } from "../../src/features/shortcuts/preferences";
 import { ShortcutsService } from "../../src/features/shortcuts/service";
@@ -83,12 +85,29 @@ const findings = search.has("details")
       ),
     ]
   : [];
+let finishReadingBestie: (agent: string) => void = () => {};
+const accountChoice = new Promise<string>(
+  (resolve) => (finishReadingBestie = resolve),
+);
+const agentsOnDevice = {
+  status: "ready" as const,
+  agents: [
+    {
+      pubkey: agent.pubkey,
+      name: "Bestie",
+      relayUrl: "wss://test.example",
+      owner: viewer.pubkey,
+    },
+  ],
+};
 const owner = createRelaySession(
   {
     viewer: viewer.pubkey,
     relayAuthor: authority.pubkey,
     scope: "https://test.example",
     media: () => undefined,
+    readMainAgent: async () => accountChoice,
+    writeMainAgent: async () => {},
     openDirectMessage: async () => {
       throw new Error("This fixture only exercises opening the forward dialog");
     },
@@ -120,6 +139,7 @@ const owner = createRelaySession(
               return [
                 metadata(authority, id, "Bestie DM", 1700000000, [
                   ["channel_type", "dm"],
+                  ["t", "dm"],
                 ]),
               ];
             if (filter.kinds?.includes(39002))
@@ -149,7 +169,14 @@ const owner = createRelaySession(
         )
       ).flat(),
   },
-  { outboxStorage: { load: () => [], save() {} } },
+  {
+    outboxStorage: { load: () => [], save() {} },
+    agentChoices: {
+      snapshot: () => agentsOnDevice,
+      subscribe: () => () => {},
+      refresh: async () => {},
+    },
+  },
 );
 await new Promise<void>((resolve) => {
   const unsubscribe = owner.session.channels.subscribeList(() => {
@@ -288,6 +315,24 @@ const navigationServices = {
   settingsCards: { subscribe: contribution.subscribe },
   relay,
 } as unknown as AppServices;
+let BestiePage: RegisteredPage["component"] = () => null;
+applyBestie({
+  agents: { registerTab() {} },
+  relay,
+  panels,
+  navigation: navigator,
+  conversation: { tools: contribution, inline: contribution },
+  settingsCards: {},
+  effect() {},
+  pages: {
+    register(page: RegisteredPage) {
+      BestiePage = page.component;
+    },
+  },
+} as never);
+Object.assign(window.bestieFixture, {
+  finishReadingBestie: () => finishReadingBestie(agent.pubkey),
+});
 function Shell() {
   const [dmReady, setDmReady] = useState(!search.has("delay-dm"));
   const [searchShown, setSearchShown] = useState(true);
@@ -346,7 +391,9 @@ function Shell() {
           tabIndex={-1}
           style={{ flex: 1, overflow: "hidden" }}
         >
-          {selected === BESTIE_PAGE && !dmReady ? (
+          {selected === BESTIE_PAGE && search.has("account") ? (
+            <BestiePage navigation={pageNavigation} />
+          ) : selected === BESTIE_PAGE && !dmReady ? (
             <p>Loading your Bestie…</p>
           ) : selected === BESTIE_PAGE ? (
             <BestieConversation

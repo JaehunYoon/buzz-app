@@ -149,6 +149,17 @@ test.describe("a DM that loads after the open", () => {
     await expect(page.locator("body")).toBeFocused();
   });
 
+  test("leaves them alone after a press that left focus put", async ({
+    page,
+  }) => {
+    await openLoading(page);
+    await page.getByText("Loading your Bestie…").click();
+    await expect(page.locator("#main-content")).toBeFocused();
+    await finishLoading(page);
+    await expect(composerOf(page)).not.toBeFocused();
+    await expect(page.locator("#main-content")).toBeFocused();
+  });
+
   test("leaves them alone after the window lost focus", async ({ page }) => {
     await openLoading(page);
     // Headless has no other app to switch to.
@@ -156,6 +167,60 @@ test.describe("a DM that loads after the open", () => {
     await finishLoading(page);
     await expect(composerOf(page)).not.toBeFocused();
     await expect(page.locator("#main-content")).toBeFocused();
+  });
+});
+
+test.describe("the Bestie page waiting for the saved choice", () => {
+  async function openReading(page) {
+    await page.goto(`${fixture}?account`);
+    await page.getByRole("textbox", { name: "Note" }).click();
+    await goToBestie(page);
+    await expect(page.getByText("Reading your saved choice.")).toBeVisible();
+    await expect(page.locator("#main-content")).toBeFocused();
+  }
+  async function finishReading(page) {
+    await page.evaluate(() => window.bestieFixture.finishReadingBestie());
+    await expect(composerOf(page)).toBeVisible();
+    await settle(page);
+  }
+
+  test("types in the DM when nothing moved focus meanwhile", async ({
+    page,
+  }) => {
+    await openReading(page);
+    await finishReading(page);
+    await expect(composerOf(page)).toBeFocused();
+  });
+
+  test("leaves the keys alone after a press on the notice", async ({
+    page,
+  }) => {
+    await openReading(page);
+    await page.getByText("Reading your saved choice.").click();
+    await expect(page.locator("#main-content")).toBeFocused();
+    await finishReading(page);
+    await expect(composerOf(page)).not.toBeFocused();
+    await expect(page.locator("#main-content")).toBeFocused();
+  });
+
+  test("leaves the keys alone after the window lost focus", async ({
+    page,
+  }) => {
+    await openReading(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await finishReading(page);
+    await expect(page.locator("#main-content")).toBeFocused();
+  });
+
+  test("leaves the keys alone after a field clicked meanwhile has gone", async ({
+    page,
+  }) => {
+    await openReading(page);
+    await sidebarSearch(page).click();
+    await page.evaluate(() => window.bestieFixture.dismissSidebarSearch());
+    await expect(page.locator("body")).toBeFocused();
+    await finishReading(page);
+    await expect(page.locator("body")).toBeFocused();
   });
 });
 

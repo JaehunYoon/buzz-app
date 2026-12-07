@@ -23,11 +23,7 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { bestieChat } from "./chat";
 import { BestieChooser } from "./BestieChooser";
-import {
-  BestieConversation,
-  useVisitFocus,
-  type VisitFocus,
-} from "./BestieConversation";
+import { BestieConversation, type VisitFocus } from "./BestieConversation";
 
 /** Account-saved Besties use their canonical verified DM. No saved choice means
  * the caller keeps Riley's hosted setup page. */
@@ -38,6 +34,7 @@ export function PinnedBestie({
   navigator,
   agents,
   navigation,
+  visitFocus,
 }: {
   relay: RelayData;
   host: ConversationHostServices;
@@ -45,10 +42,11 @@ export function PinnedBestie({
   navigator: Navigation;
   agents: Agents;
   navigation?: PageNavigation | undefined;
+  /** Held by the Bestie page, which shows before this loads; see useVisitFocus. */
+  visitFocus: React.RefObject<VisitFocus | null>;
 }) {
   const connection = useRelayConnection(relay);
   const { session, scope, viewer } = connection;
-  const visitFocus = useVisitFocus(navigation);
   const saved = useSavedAgent(session, scope ?? "");
   const active =
     connection.status === "ready" &&

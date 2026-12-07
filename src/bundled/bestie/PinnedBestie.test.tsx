@@ -43,6 +43,16 @@ import { readView, writeView } from "../../shared/view-state";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { PinnedBestie } from "./PinnedBestie";
+import { useVisitFocus } from "./BestieConversation";
+import type { ComponentProps } from "react";
+
+/** The Bestie page holds the visit's focus claim above PinnedBestie. */
+function HeldBestie(
+  props: Omit<ComponentProps<typeof PinnedBestie>, "visitFocus">,
+) {
+  const visitFocus = useVisitFocus(props.navigation);
+  return <PinnedBestie {...props} visitFocus={visitFocus} />;
+}
 import { bestieInlineTarget, bestieRoute, bestieThreadTarget } from "./routes";
 import { BestieNavigationProvider } from "../../app/shell/BestieNavigation";
 import { useBestieConversation } from "../../app/shell/bestie-context";
@@ -428,7 +438,7 @@ async function fixture({
       navigation?: PageNavigation | undefined;
     } = {}) => (
       <ToastProvider>
-        <PinnedBestie
+        <HeldBestie
           relay={relay}
           host={host}
           extensions={extensions}
@@ -442,7 +452,7 @@ async function fixture({
     mount: () =>
       render(
         <ToastProvider>
-          <PinnedBestie
+          <HeldBestie
             relay={relay}
             host={host}
             extensions={extensions}

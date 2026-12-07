@@ -18,6 +18,7 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { BestieChooser } from "./BestieChooser";
 import { PinnedBestie } from "./PinnedBestie";
+import { useVisitFocus } from "./BestieConversation";
 import { bestieRoute, bestieDetailRoute, bestieInlineRoute } from "./routes";
 import { onBestieMade } from "../agents/BestieChoice";
 import { bestieTab, formerBestieTab } from "./BestieTab";
@@ -116,6 +117,8 @@ function BestieDestination({
   agents: Agents;
   pageNavigation?: PageNavigation | undefined;
 }) {
+  // Held from the page's first render, through every loading state below.
+  const visitFocus = useVisitFocus(props.pageNavigation);
   const connection = useRelayConnection(relay);
   const saved = useSavedAgentState(connection.session, connection.scope ?? "");
   const established =
@@ -179,6 +182,7 @@ function BestieDestination({
       navigator={props.navigation}
       agents={props.agents}
       navigation={props.pageNavigation}
+      visitFocus={visitFocus}
     />
   ) : (
     <BestieStatus>
