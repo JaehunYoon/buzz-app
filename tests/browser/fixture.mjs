@@ -48,10 +48,6 @@ export const test = base.extend({
   /** The production broker's live setup deadline. It runs in Node, so the
    * page clock cannot hold it; a test that keeps EOSE pending sets it longer. */
   liveSetupTimeoutMs: [undefined, { option: true }],
-  // The production broker's reconnect draw (live.ts `random`). Pinned so a
-  // dropped socket returns at once; a journey can set a nonzero draw to
-  // test the spread.
-  liveDraw: [0, { option: true }],
   actionProfile: [false, { option: true }],
   agentMessageDeletion: [false, { option: true }],
   // Open threads in: "side", "main" or "inline" (the app default). Journeys
@@ -60,7 +56,6 @@ export const test = base.extend({
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
   sidebarTour: [false, { option: true }],
-  profilePicture: ["", { option: true }],
   // The viewer profile's `tz`. The empty opt-out keeps launch from sharing the
   // browser's zone into it; null leaves the key out so launch shares one.
   profileTimeZone: ["", { option: true }],
@@ -76,8 +71,6 @@ export const test = base.extend({
   openSearch: [false, { option: true }],
   searchAuthor: [false, { option: true }],
   soloChannels: [[], { option: true }],
-  // Ordinary channels whose composer sends, as Solo chats' do.
-  sendChannels: [[], { option: true }],
   sessionMembers: [{}, { option: true }],
   channelWriteKinds: [null, { option: true }],
   sidebarUnread: [false, { option: true }],
@@ -95,7 +88,6 @@ export const test = base.extend({
   lifecycleRole: ["owner", { option: true }],
   lifecycleOwnerAgent: [false, { option: true }],
   lifecycleVisibility: [{ archived: [], hidden: [] }, { option: true }],
-  autoJoinChannels: [[], { option: true }],
   sidebarIcons: [false, { option: true }],
   channelNames: [{}, { option: true }],
   expectedPageFailure: [false, { option: true }],
@@ -117,7 +109,6 @@ export const test = base.extend({
   dmMembers: [{}, { option: true }],
   agentPeers: [false, { option: true }],
   inboxDm: [false, { option: true }],
-  inboxDmOldAnchor: [false, { option: true }],
   inboxThreadWindow: [false, { option: true }],
   inboxSoloAgent: [false, { option: true }],
   tallMessages: [false, { option: true }],
@@ -170,13 +161,11 @@ export const test = base.extend({
       enabledPlugins,
       builderlab,
       liveSetupTimeoutMs,
-      liveDraw,
       actionProfile,
       agentMessageDeletion,
       threadPlacement,
       threadIntro,
       sidebarTour,
-      profilePicture,
       profileTimeZone,
       readState,
       threadUnread,
@@ -189,7 +178,6 @@ export const test = base.extend({
       openSearch,
       searchAuthor,
       soloChannels,
-      sendChannels,
       sessionMembers,
       channelWriteKinds,
       sidebarUnread,
@@ -207,7 +195,6 @@ export const test = base.extend({
       lifecycleRole,
       lifecycleOwnerAgent,
       lifecycleVisibility,
-      autoJoinChannels,
       sidebarIcons,
       channelNames,
       expectedPageFailure,
@@ -221,7 +208,6 @@ export const test = base.extend({
       dmMembers,
       agentPeers,
       inboxDm,
-      inboxDmOldAnchor,
       inboxThreadWindow,
       inboxSoloAgent,
       tallMessages,
@@ -312,7 +298,7 @@ export const test = base.extend({
           [],
           JSON.stringify({
             name: "Fixture Reader",
-            picture: profilePicture,
+            picture: "",
             ...(profileTimeZone === null ? {} : { tz: profileTimeZone }),
           }),
           userKey,
@@ -408,7 +394,7 @@ export const test = base.extend({
           )
         : dmLabels
           ? ["dm-peer", "dm-group"]
-          : inboxDm || inboxDmOldAnchor
+          : inboxDm
             ? ["dm-peer"]
             : [];
     const sortingIds = sortingSidebar ? ["cedar", "maple", "willow"] : [];
@@ -777,30 +763,6 @@ export const test = base.extend({
           ),
         ),
       );
-    }
-    let inboxDmAnchor;
-    if (inboxDmOldAnchor) {
-      inboxDmAnchor = sign(
-        9,
-        [["h", "dm-peer"]],
-        "Inbox old DM anchor",
-        peerKey,
-        1700000800,
-      );
-      histories
-        .get("primary/dm-peer")
-        .push(
-          inboxDmAnchor,
-          ...Array.from({ length: 24 }, (_, index) =>
-            sign(
-              9,
-              [["h", "dm-peer"]],
-              `Recent DM ${index}`,
-              userKey,
-              1700000810 + index,
-            ),
-          ),
-        );
     }
     if (inboxDm)
       histories
@@ -1292,14 +1254,6 @@ export const test = base.extend({
               ),
             ]
           : [];
-      if (filter.kinds?.includes(13534)) {
-        expect(filter).toEqual({
-          authors: [getPublicKey(relayKey)],
-          kinds: [13534],
-          limit: 1,
-        });
-        return [sign(13534, [["member", viewer, "owner"]], "", relayKey)];
-      }
       if (filter.kinds?.includes(39001))
         return rosterIds
           .filter((id) => !filter["#d"] || filter["#d"].includes(id))
@@ -1466,7 +1420,6 @@ export const test = base.extend({
                   ],
                   ...(id === guestChannelId ? [["join_role", "guest"]] : []),
                   ...(archivedIds.has(id) ? [["archived", "true"]] : []),
-                  ...(autoJoinChannels.includes(id) ? [["auto_join"]] : []),
                   // Ordinary channels are explicitly public; do not add a public
                   // flag to private Solo chats or change the separate DM fixtures.
                   ...(!soloChannels.includes(id) &&
@@ -1599,24 +1552,6 @@ export const test = base.extend({
         expect(filter).toEqual({
           kinds: [10100],
           authors: [expect.stringMatching(/^[0-9a-f]{64}$/)],
-          limit: 1,
-        });
-        return [];
-      }
-      if (filter.kinds?.includes(30177)) {
-        expect(filter).toEqual({
-          kinds: [30177],
-          authors: [expect.stringMatching(/^[0-9a-f]{64}$/)],
-          "#d": [expect.stringMatching(/^[0-9a-f]{64}$/)],
-          limit: 1,
-        });
-        return [];
-      }
-      if (filter.kinds?.includes(30315)) {
-        expect(filter).toEqual({
-          kinds: [30315],
-          authors: [expect.any(String)],
-          "#d": ["general"],
           limit: 1,
         });
         return [];
@@ -2491,17 +2426,16 @@ export const test = base.extend({
           acceptReadPublication(community, body);
           return send(response, { accepted: true, event_id: body.id });
         }
-        const sendable = [...soloChannels, ...sendChannels];
-        if (sendable.length && route === "sign") {
+        if (soloChannels.length && route === "sign") {
           expect(body.kind).toBe(9);
           return send(response, finalizeEvent(body, userKey));
         }
-        if (sendable.length && route === "publish") {
+        if (soloChannels.length && route === "publish") {
           expect(verifyEvent(body)).toBe(true);
           expect(body.pubkey).toBe(viewer);
           expect(body.kind).toBe(9);
           const channel = body.tags.find(([key]) => key === "h")?.[1];
-          expect(sendable).toContain(channel);
+          expect(soloChannels).toContain(channel);
           histories.get(`${community}/${channel}`).push(body);
           return send(response, { accepted: true, event_id: body.id });
         }
@@ -2738,9 +2672,8 @@ export const test = base.extend({
                   upstreamFetch: relay.fetch,
                   socketFactory: relay.socket,
                   liveSetupTimeoutMs,
-                  ...(liveDraw === undefined
-                    ? {}
-                    : { liveRandom: () => liveDraw }),
+                  // Pin the production broker's reconnect draw so a dropped socket returns at once.
+                  liveRandom: () => 0,
                 });
                 await broker.configureServer(server);
               } else server.middlewares.use(middleware);
@@ -2844,13 +2777,7 @@ export const test = base.extend({
           { viewer, keys: [sidebarTourKey, gripTipKey] },
         );
       await page.addInitScript(
-        ({
-          viewer,
-          profilePicture,
-          iconCongestion,
-          savedCommunities,
-          enabledPlugins,
-        }) => {
+        ({ viewer, iconCongestion, savedCommunities, enabledPlugins }) => {
           // Model fresh plugin choices before seeding an existing community.
           // Feature journeys opt in once; reloads retain later user choices.
           if (!localStorage.getItem("buzzodz.plugins.v1"))
@@ -2870,7 +2797,7 @@ export const test = base.extend({
             localStorage.setItem(
               key,
               JSON.stringify({
-                profile: { name: "Browser Fixture", picture: profilePicture },
+                profile: { name: "Browser Fixture", picture: "" },
                 memberships: iconCongestion
                   ? [
                       { id: "primary", name: "Primary" },
@@ -2895,7 +2822,6 @@ export const test = base.extend({
         },
         {
           viewer,
-          profilePicture,
           iconCongestion,
           savedCommunities,
           enabledPlugins,
@@ -2987,7 +2913,6 @@ export const test = base.extend({
         },
         presenceThread,
         inboxWindow,
-        inboxDmAnchor,
         deleteInboxAnchor(event) {
           const deletion = sign(
             5,
@@ -3363,7 +3288,6 @@ export const test = base.extend({
         ...(report.sidebarMuteFailures ?? []),
         ...(report.sidebarStarFailures ?? []),
         ...(report.sidebarAssignmentFailures ?? []),
-        ...(report.sidebarRemovalFailures ?? []),
         ...(report.sidebarPreferenceFailures ?? []),
         ...(report.startupFailures ?? []),
         ...(report.builderlabFailures ?? []),

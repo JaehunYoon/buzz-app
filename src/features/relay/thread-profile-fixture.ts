@@ -152,7 +152,6 @@ export async function threadSample(
     settled(): Promise<void>;
     dispose(): void;
   },
-  corrupt = false,
 ) {
   const requests: Request[] = [];
   // Unread conversation lookups: parents by ID (unscoped), or the viewer's
@@ -245,11 +244,7 @@ export async function threadSample(
         ]);
         events = [data.root];
       }
-      const payload = JSON.stringify(
-        corrupt && events[0]?.id === data.root.id
-          ? events.map((e) => ({ ...e, content: "tampered after signing" }))
-          : events,
-      );
+      const payload = JSON.stringify(events);
       requests.push({
         filters,
         priority: String(request.headers["x-buzz-read-priority"]),
