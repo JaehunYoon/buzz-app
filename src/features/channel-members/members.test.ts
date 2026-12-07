@@ -1003,6 +1003,66 @@ it("does not bypass profile eligibility when recovering a guarded invitation aft
 });
 
 it.each([false, true])(
+  "a composer Add does not take over a guarded invitation the profile made (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    await t.setAgent();
+    // The profile's invitation never applied, and its result is unknown.
+    t.setFail("Receipt lost", true);
+    await expect(t.profileAdd()).rejects.toThrow();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("unknown"));
+    const first = t.records()[0]?.event.id;
+    expect(t.records()[0]).toMatchObject({ guarded: true });
+    expect(t.records()[0]?.recovery).toBeUndefined();
+    t.setFail("");
+    if (restart) {
+      t.restart();
+      await t.ready();
+      await t.setAgent();
+    }
+    expect(t.session.channels.list().channels[0]?.members).not.toContain(
+      t.person.pubkey,
+    );
+    // The composer's own condition is not the profile's eligibility check.
+    await expect(
+      t.session.memberAdditions.add(t.id, t.person.pubkey, { admit: () => {} }),
+    ).rejects.toThrow(/agent’s profile/);
+    expect(t.publish.mock.calls.map(([event]) => event.id)).toEqual([first]);
+  },
+);
+
+it.each([false, true])(
+  "a composer Add resumes its own guarded invitation (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    t.setFail("Receipt lost", true);
+    await expect(
+      t.session.memberAdditions.add(t.id, t.person.pubkey, { admit: () => {} }),
+    ).rejects.toThrow();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("unknown"));
+    const first = t.records()[0]?.event.id;
+    expect(t.records()[0]).toMatchObject({ guarded: true });
+    t.setFail("");
+    if (restart) {
+      t.restart();
+      await t.ready();
+    }
+    await t.session.memberAdditions.add(t.id, t.person.pubkey, {
+      admit: () => {},
+    });
+    expect(t.publish.mock.calls.map(([event]) => event.id)).toEqual([
+      first,
+      first,
+    ]);
+    expect(t.session.channels.list().channels[0]?.members).toContain(
+      t.person.pubkey,
+    );
+  },
+);
+
+it.each([false, true])(
   "a fresh explicit Add replaces a draft invitation cancelled while it signed (restart: %s)",
   async (restart) => {
     const t = setup();

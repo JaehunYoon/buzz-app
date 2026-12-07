@@ -414,11 +414,14 @@ async function addOneMember(
       sharedJournal,
     );
   }
-  // A caller with its own live condition retries its own invitation: the
-  // condition is checked again right before it publishes.
+  // A caller with its own live condition retries only an invitation this
+  // path made, which carries this path's recovery key, before or after a
+  // restart: the condition is checked again right before it publishes. A
+  // guarded invitation from the profile was made under the profile's
+  // eligibility check, which this condition does not replace.
   if (
     pending?.guarded &&
-    !intent.admit &&
+    !(intent.admit && pending.recovery?.key === recovery.key) &&
     !channel()?.members?.includes(pubkey)
   )
     throw new Error(
