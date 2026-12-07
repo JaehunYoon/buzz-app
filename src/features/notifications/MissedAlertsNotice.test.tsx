@@ -86,3 +86,18 @@ it("sends a browser owner to Buzz's notification settings", async () => {
     ).not.toBeInTheDocument(),
   );
 });
+
+it("stays closed for the week once closed", async () => {
+  await deniedAlert();
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "Dismiss notification" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Notifications are off for Buzz"),
+    ).not.toBeInTheDocument(),
+  );
+  expect(
+    Number(localStorage.getItem("buzz-notification-reminder.v1")),
+  ).toBeGreaterThan(0);
+});

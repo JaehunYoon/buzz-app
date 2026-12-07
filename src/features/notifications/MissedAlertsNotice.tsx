@@ -22,12 +22,9 @@ export function MissedAlertsNotice({
   return (
     <ToastNotice
       title="Notifications are off for Buzz"
-      description={
-        state.opensSettings
-          ? "Buzz couldn’t show you an alert just now. Turn on notifications for Buzz in System Settings so you don’t miss mentions and direct messages."
-          : "Buzz couldn’t show you an alert just now. Allow notifications for this site in your browser so you don’t miss mentions and direct messages."
-      }
+      description="Turn them on so you don’t miss mentions and DMs."
       tone="warning"
+      onDismiss={notifications.dismissReminder}
     >
       <Button
         type="button"
@@ -40,9 +37,6 @@ export function MissedAlertsNotice({
         }}
       >
         {state.opensSettings ? "Open System Settings" : "Notification settings"}
-      </Button>
-      <Button type="button" size="sm" onClick={notifications.dismissReminder}>
-        Not now
       </Button>
     </ToastNotice>
   );
