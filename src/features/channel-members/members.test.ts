@@ -1086,6 +1086,10 @@ it.each([false, true])(
     await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("failed"));
     const cancelled = t.records()[0];
     expect(cancelled).toMatchObject({ guarded: true });
+    // This path's own invitation, which a fresh Add may replace.
+    expect(cancelled?.recovery?.key).toBe(
+      `member-add:${t.id}:${t.person.pubkey}`,
+    );
     if (restart) {
       t.restart();
       await t.ready();
@@ -1122,6 +1126,52 @@ it.each([false, true])(
     }
     await t.managedAdd();
     expect(t.publish).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([false, true])(
+  "a fresh explicit Add leaves a failed invitation the profile made to the profile (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    await t.setAgent();
+    // The profile's invitation is cancelled while it signs, so it fails
+    // without being published.
+    const signing = t.holdSigning();
+    let active = true;
+    const profile = t
+      .profileAdd(() => active)
+      .then(
+        () => "added",
+        (error: Error) => error.message,
+      );
+    await signing.started;
+    active = false;
+    signing.release();
+    expect(await profile).not.toBe("added");
+    expect(t.publish).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("failed"));
+    const first = t.records()[0]?.event.id;
+    expect(t.records()[0]).toMatchObject({ guarded: true });
+    expect(t.records()[0]?.recovery).toBeUndefined();
+    if (restart) {
+      t.restart();
+      await t.ready();
+      await t.setAgent();
+    }
+    // The Members panel's Add does not replace the profile's eligibility check.
+    await expect(t.managedAdd()).rejects.toThrow(/agent’s profile/);
+    expect(t.publish).not.toHaveBeenCalled();
+    expect(t.records().map((item) => item.event.id)).toEqual([first]);
+    expect(t.session.channels.list().channels[0]?.members).not.toContain(
+      t.person.pubkey,
+    );
+    // The profile still finishes its own invitation.
+    await t.profileAdd();
+    expect(t.publish.mock.calls.map(([event]) => event.id)).toEqual([first]);
+    expect(t.session.channels.list().channels[0]?.members).toContain(
+      t.person.pubkey,
+    );
   },
 );
 

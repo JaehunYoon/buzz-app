@@ -387,10 +387,14 @@ async function addOneMember(
   // stays "unknown"): its draft was abandoned, replaced or refused. A fresh
   // explicit Add is the person's own request, so it replaces that invitation
   // under the current eligibility checks instead of inheriting the draft's
-  // restriction. A live or unconfirmed guarded invitation keeps its guard.
+  // restriction. Only an invitation this path made carries its recovery key;
+  // a failed one from the agent's profile stays with the profile, whose
+  // eligibility check this Add does not replace. A live or unconfirmed
+  // guarded invitation keeps its guard.
   if (
     pending?.guarded &&
     pending.delivery === "failed" &&
+    pending.recovery?.key === recovery.key &&
     !pending.acknowledged &&
     !intent.admit &&
     !intent.retry &&
