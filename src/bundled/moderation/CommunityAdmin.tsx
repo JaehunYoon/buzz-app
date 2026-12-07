@@ -495,7 +495,7 @@ function Members({
                       : pending.action === "appoint-moderator"
                         ? "Moderators can remove messages and time out members, but not owners, admins or other moderators. Each action is recorded with their name."
                         : pending.action === "remove-moderator"
-                          ? "They will no longer be able to remove messages or time out members."
+                          ? "They lose community moderator permissions to remove messages and time out members. They can still remove messages in active channels they own or administer."
                           : "They will no longer be able to invite people or manage members."
           }
           pending={busy}

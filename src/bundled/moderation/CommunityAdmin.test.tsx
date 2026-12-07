@@ -440,6 +440,32 @@ it("lets an admin appoint a maintainer and limit channel creation", async () => 
     await screen.findByText(/Member · Maintainer · Moderator/),
   ).toBeVisible();
 
+  await user.click(
+    (
+      await screen.findAllByRole("button", { name: /^Actions for / })
+    )[0] as HTMLElement,
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Remove moderator" }),
+  );
+  const revoke = await screen.findByRole("alertdialog");
+  expect(revoke).toHaveAccessibleDescription(
+    /still remove messages.*channels/i,
+  );
+  read.mockResolvedValue([
+    snapshot([...roster, ["grant", member, "maintainer"]]),
+  ]);
+  await user.click(
+    within(revoke).getByRole("button", { name: "Remove moderator" }),
+  );
+  expect(calls.filter((c) => c.route === "member").at(-1)?.body).toEqual({
+    action: "grant",
+    pubkey: member,
+    grant: "moderator",
+    enabled: false,
+  });
+  expect(await screen.findByText("Member · Maintainer")).toBeVisible();
+
   await waitFor(() => expect(choice).toHaveTextContent("Everyone"));
   const requestRestriction = async () => {
     await user.click(choice);
