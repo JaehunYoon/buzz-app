@@ -180,6 +180,11 @@ impl Config {
             || !canonical_path(base.path())
             || !canonical_path(&config.api_base_path)
             || !config.api_base_path.ends_with('/')
+            // A bound proof names the URL it signs, and the issuer compares it
+            // with its public URL: the adapter's routes and the API's (sign-out,
+            // forwarded calls) must share one base, or a proof fails silently.
+            || (config.dpop.is_some()
+                && format!("{}/", base.path().trim_end_matches('/')) != config.api_base_path)
         {
             return Err(INVALID.into());
         }
@@ -592,6 +597,15 @@ mod tests {
             value[field] = bad;
             assert!(Config::parse(&value.to_string()).is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn bound_descriptors_need_one_base_for_adapter_and_api() {
+        let mut value = descriptor();
+        value["dpop"] = serde_json::json!("software");
+        assert!(Config::parse(&value.to_string()).is_err());
+        value["adapterBase"] = serde_json::json!("https://identity.example/api/goose");
+        assert!(Config::parse(&value.to_string()).is_ok());
     }
 
     #[test]
