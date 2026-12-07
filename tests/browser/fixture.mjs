@@ -2668,9 +2668,6 @@ export const test = base.extend({
       }
     };
     const heldIcons = [];
-    // Named gates hold a page's synchronous request, so a test can let
-    // another window act at an exact point inside one task.
-    const gates = new Map();
     const iconRequests = [];
     const foregroundRequests = [];
     let iconsReleased = false;
@@ -2684,17 +2681,6 @@ export const test = base.extend({
           {
             name: "fixture-relay",
             async configurePreviewServer(server) {
-              server.middlewares.use((req, res, next) => {
-                const gate = req.url?.startsWith("/fixture-gate/")
-                  ? gates.get(req.url.slice("/fixture-gate/".length))
-                  : undefined;
-                if (!gate) return next();
-                gate.entered = true;
-                gate.released.then(() => {
-                  res.setHeader("Cache-Control", "no-store");
-                  res.end("released");
-                });
-              });
               if (iconCongestion) {
                 server.middlewares.use((req, res, next) => {
                   if (req.url?.includes("/icon-info")) {
@@ -2958,22 +2944,6 @@ export const test = base.extend({
         },
         origin,
         report,
-        /** A same-origin URL whose request is held until `release`. */
-        gate(name) {
-          let release;
-          const gate = {
-            entered: false,
-            released: new Promise((resolve) => {
-              release = resolve;
-            }),
-          };
-          gates.set(name, gate);
-          return {
-            url: `/fixture-gate/${name}`,
-            entered: () => gate.entered,
-            release,
-          };
-        },
         /** The viewer's current kind 0 content in `community`. */
         ownProfile: (community) => JSON.parse(profiles.get(community).content),
         watchPageErrors(other) {

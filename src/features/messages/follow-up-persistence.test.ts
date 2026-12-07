@@ -596,91 +596,97 @@ async function interruptedRow() {
   return { first, restarted, id };
 }
 
-it("restores an interrupted send's text and upload, then removes its row without sending", async () => {
+it("recovers an interrupted send in place, then sends its upload only on Send", async () => {
   const { first, restarted, id } = await interruptedRow();
-  const take = vi.fn(() => () => {});
-  await expect(restarted.queue.recover(id, take)).resolves.toBe(true);
-  expect(take).toHaveBeenCalledOnce();
-  expect(take.mock.calls[0]).toEqual([
-    expect.objectContaining({ text: message.text, attachments: [upload] }),
+  const saved = followUpStorage(scope).load()[0];
+  await restarted.queue.recover(id);
+  const row = restarted.queue.snapshot()[0];
+  expect(row).toMatchObject({ id, restored: true });
+  expect(row?.interrupted).toBeFalsy();
+  expect(row?.error).toBeUndefined();
+  // Only the row's sending mark changed; nothing else was written.
+  expect(followUpStorage(scope).load()).toEqual([
+    { ...saved, sending: undefined },
   ]);
-  expect(followUpStorage(scope).has(id)).toBe(false);
-  expect(restarted.queue.snapshot()).toEqual([]);
+  await Promise.resolve();
   expect(first.send).not.toHaveBeenCalled();
   expect(restarted.send).not.toHaveBeenCalled();
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(restarted.send).toHaveBeenCalledOnce();
+  expect(JSON.stringify(restarted.send.mock.calls[0])).toContain(upload.sha256);
+  expect(first.send).not.toHaveBeenCalled();
 });
 
-it("joins a repeated restore instead of reporting another window", async () => {
+it("lets Edit change a recovered message's text before Send", async () => {
   const { restarted, id } = await interruptedRow();
-  const take = vi.fn(() => () => {});
-  const first = restarted.queue.recover(id, take);
-  const second = restarted.queue.recover(id, take);
-  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
-  expect(take).toHaveBeenCalledOnce();
   expect(() => restarted.queue.edit(id)).toThrow();
-});
-
-it("keeps an interrupted row when the composer declines it", async () => {
-  const { restarted, id } = await interruptedRow();
-  await expect(restarted.queue.recover(id, () => false)).resolves.toBe(false);
-  expect(followUpStorage(scope).has(id)).toBe(true);
-  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
+  await restarted.queue.recover(id);
+  await restarted.queue.edit(id).save("Edited after recovery");
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    text: "Edited after recovery",
+    attachments: [upload],
+  });
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
-it("undoes a restore when its row cannot be removed", async () => {
+it("joins a repeated recover instead of reporting another window", async () => {
   const { restarted, id } = await interruptedRow();
-  const undo = vi.fn();
-  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
-    throw new Error("Cleanup failed");
-  });
-  await expect(restarted.queue.recover(id, () => undo)).rejects.toThrow(
-    "Cleanup failed",
+  const first = restarted.queue.recover(id);
+  const second = restarted.queue.recover(id);
+  expect(second).toBe(first);
+  expect(() => restarted.queue.edit(id)).toThrow();
+  await Promise.all([first, second]);
+  expect(restarted.queue.snapshot()[0]?.restored).toBe(true);
+});
+
+it("keeps an interrupted row, with its error, when its mark cannot be cleared", async () => {
+  const { restarted, id } = await interruptedRow();
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Could not save queued message delivery",
   );
-  expect(undo).toHaveBeenCalledOnce();
-  expect(followUpStorage(scope).has(id)).toBe(true);
+  setItem.mockRestore();
+  expect(restarted.queue.snapshot()[0]).toMatchObject({
+    interrupted: true,
+    error: expect.stringContaining("Could not save queued message delivery"),
+  });
+  expect(followUpStorage(scope).isSending(id)).toBe(true);
+  await restarted.queue.recover(id);
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(restarted.queue.snapshot()[0]?.error).toBeUndefined();
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
-it("waits for an asynchronous restore and its undo before reporting", async () => {
-  const { restarted, id } = await interruptedRow();
-  const order: string[] = [];
-  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
-    order.push("remove");
-    throw new Error("Cleanup failed");
-  });
-  const recovered = restarted.queue.recover(id, async () => {
-    await Promise.resolve();
-    order.push("taken");
-    return async () => {
-      await new Promise((settled) => setTimeout(settled));
-      order.push("undone");
-    };
-  });
-  await expect(recovered).rejects.toThrow("Cleanup failed");
-  expect(order).toEqual(["taken", "remove", "undone"]);
-  expect(followUpStorage(scope).has(id)).toBe(true);
-  expect(restarted.send).not.toHaveBeenCalled();
-});
-
-it("refuses to restore while another window holds the row", async () => {
+it("refuses to recover while another window holds the row", async () => {
   const { restarted, id } = await interruptedRow();
   let release = () => {};
   const held = navigator.locks.request(
     `buzz-follow-up:${scope}:${id}`,
     () => new Promise<void>((resolve) => (release = resolve)),
   );
-  const take = vi.fn(() => () => {});
-  await expect(restarted.queue.recover(id, take)).rejects.toThrow(
-    "another window",
-  );
+  await expect(restarted.queue.recover(id)).rejects.toThrow("another window");
   release();
   await held;
-  expect(take).not.toHaveBeenCalled();
-  expect(followUpStorage(scope).has(id)).toBe(true);
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
+  expect(followUpStorage(scope).isSending(id)).toBe(true);
 });
 
-it("leaves a send with an Outbox receipt to the Outbox instead of restoring it", async () => {
+it("finishes a recover that another window already made", async () => {
+  const { restarted, id } = await interruptedRow();
+  followUpStorage(scope).sending(id, false);
+  await restarted.queue.recover(id);
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ restored: true });
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("leaves a send with an Outbox receipt to the Outbox instead of recovering it", async () => {
   const h = fixture();
   await h.owner.ready;
   const id = h.enqueue({ ...message, attachments: [upload] });
@@ -695,13 +701,11 @@ it("leaves a send with an Outbox receipt to the Outbox instead of restoring it",
   );
   remove.mockRestore();
   const restarted = fixture(scope, h.saved());
-  const take = vi.fn(() => () => {});
-  await expect(restarted.queue.recover(id, take)).rejects.toThrow();
+  await expect(restarted.queue.recover(id)).rejects.toThrow();
   await vi.waitFor(() =>
     expect(restarted.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
   );
   expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
-  expect(take).not.toHaveBeenCalled();
   expect(followUpStorage(scope).has(id)).toBe(true);
   restarted.queue.sendNow(id);
   await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
@@ -709,15 +713,13 @@ it("leaves a send with an Outbox receipt to the Outbox instead of restoring it",
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
-it("restores only a send that was interrupted", async () => {
+it("recovers only a send that was interrupted", async () => {
   const first = fixture();
   const id = first.enqueue();
   const restarted = fixture();
-  const take = vi.fn(() => () => {});
-  await expect(restarted.queue.recover(id, take)).rejects.toThrow(
-    "no longer available to restore",
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "no longer available to recover",
   );
-  expect(take).not.toHaveBeenCalled();
   expect(followUpStorage(scope).has(id)).toBe(true);
 });
 

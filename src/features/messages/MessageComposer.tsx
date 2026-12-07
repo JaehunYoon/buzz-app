@@ -150,7 +150,6 @@ import {
 } from "./message-tokens";
 import type { RelaySession } from "../relay/session";
 import {
-  clearView,
   conflictDraftKey,
   draftRetirementCursor,
   draftWasRetired,
@@ -663,13 +662,6 @@ function untouchedDraft(draft: MentionDraft) {
     !draft.gifs?.length &&
     !draft.forward
   );
-}
-
-/** How long Restore waits for another window's save that crossed its own. */
-const PEER_SAVE_SETTLE_MS = 100;
-/** A saved draft that loads as empty, including a legacy recipient prefill. */
-function emptySavedDraft(draft: MentionDraft) {
-  return untouchedDraft(draft) || legacyFollowupDraft(draft);
 }
 
 /** The link that opens a conversation, or a thread in it. */
@@ -2499,233 +2491,6 @@ function Composer({
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
-  };
-  /** Puts an interrupted send back in an empty composer; sends nothing. */
-  const restoreQueued = (id: string) => {
-    if (
-      !host ||
-      !permitted.current ||
-      editingDisabled ||
-      submission ||
-      !input.current
-    )
-      return;
-    const field = input.current;
-    if (
-      editing.target ||
-      !untouchedDraft(valueRef.current) ||
-      attachments.store.snapshot().length
-    ) {
-      setError(
-        "Send or clear your current draft first, then restore the queued message.",
-      );
-      field.focus();
-      return;
-    }
-    const queue = followUpQueue(host);
-    queue
-      .recover(id, async (message) => {
-        if (
-          editing.target ||
-          !untouchedDraft(valueRef.current) ||
-          attachments.store.snapshot().length
-        )
-          return false;
-        // A pending save must land first, so the revisions read below are
-        // this chat's real saved draft.
-        flushDraft();
-        completion.invalidate();
-        // Save the text and its uploads durably before the queue removes
-        // its copy; a failed write leaves both where they were.
-        const filesKey = `${draftKey}:files`;
-        const keys = [draftKey, filesKey] as const;
-        // Saved drafts have no cross-window transaction: another window's
-        // save can cross this one and be overwritten here without this
-        // window seeing it until afterwards, as a storage event. Watch for
-        // one from before the first read until the outcome is known.
-        const peer = new Map<string, string | null>();
-        const storageKeys = new Map(
-          keys.map((key) => [
-            `buzz-view.v1:${JSON.stringify([scope, key])}`,
-            key,
-          ]),
-        );
-        const onPeer = (event: StorageEvent) => {
-          const key =
-            event.key === null ? undefined : storageKeys.get(event.key);
-          if (key) peer.set(key, event.newValue);
-        };
-        window.addEventListener("storage", onPeer);
-        const unwatch = () => window.removeEventListener("storage", onPeer);
-        const settle = () =>
-          new Promise((settled) => setTimeout(settled, PEER_SAVE_SETTLE_MS));
-        // Kept on while the queue may still call undo.
-        let watching = false;
-        try {
-          const draftBefore = viewRevision(scope, draftKey);
-          const filesBefore = viewRevision(scope, filesKey);
-          const unsaved = () =>
-            new Error(
-              "Couldn’t save the restored message on this device. It is still queued. Try Restore again.",
-            );
-          const peerDraft = () =>
-            new Error(
-              "This chat has a saved draft, maybe from another window. Send or clear it first, then restore the queued message.",
-            );
-          if (draftBefore === undefined || filesBefore === undefined)
-            throw unsaved();
-          // Another window can have saved a draft here that this one does
-          // not show yet; restoring over it would lose it.
-          const savedDraft = parseDraftView(draftBefore);
-          const savedFiles = parseDraftView(filesBefore);
-          if (
-            (draftBefore !== null &&
-              (savedDraft === undefined ||
-                savedDraft === "oversized" ||
-                !emptySavedDraft(mentionDraft(savedDraft.value)))) ||
-            (filesBefore !== null &&
-              (savedFiles === undefined ||
-                savedFiles === "oversized" ||
-                !Array.isArray(savedFiles.value) ||
-                savedFiles.value.length > 0))
-          )
-            throw peerDraft();
-          const before = new Map<string, string | null>([
-            [draftKey, draftBefore],
-            [filesKey, filesBefore],
-          ]);
-          // The draft holds the text, forward and uploads. Unlike Edit, which
-          // keeps the queued row's recipients, picks, references and chips,
-          // these are chosen again in the composer before Send.
-          // As saveDraft stores it, so its own save matches this revision.
-          const next = restoreChatLinks(
-            message.forward
-              ? { ...mentionDraft(message.text), forward: message.forward }
-              : mentionDraft(message.text),
-          );
-          // What this restore stored under each key, so a revert only takes
-          // back its own writes.
-          const ours = new Map<string, string | null>();
-          const crossed = () =>
-            keys.some(
-              (key) =>
-                peer.has(key) &&
-                peer.get(key) !==
-                  (ours.has(key) ? ours.get(key) : before.get(key)),
-            );
-          // Put back what was there: the newest save another window made
-          // while this restore ran, otherwise the earlier draft. A key that
-          // no longer holds this restore's own value is someone else's.
-          const revert = (
-            stored: ReadonlyMap<string, string | null | undefined>,
-          ) => {
-            writing.current = true;
-            try {
-              for (const key of keys) {
-                if (!ours.has(key)) continue;
-                const current = stored.get(key);
-                const target =
-                  current === ours.get(key)
-                    ? peer.has(key)
-                      ? peer.get(key)
-                      : before.get(key)
-                    : current;
-                if (target === undefined || viewRevision(scope, key) === target)
-                  continue;
-                if (target === null) clearView(scope, key);
-                else writeView(scope, key, JSON.parse(target));
-              }
-            } catch {
-              // The queue row is kept, so nothing restored is lost.
-            } finally {
-              writing.current = false;
-            }
-          };
-          const stored = () =>
-            new Map(keys.map((key) => [key, viewRevision(scope, key)]));
-          const save = (key: string, value: unknown) => {
-            const result = replaceView(scope, key, before.get(key), value);
-            if (result === "saved")
-              ours.set(key, viewRevision(scope, key) ?? null);
-            return result === "saved";
-          };
-          writing.current = true;
-          let saved: boolean;
-          try {
-            saved =
-              (!message.attachments.length ||
-                save(filesKey, message.attachments)) &&
-              save(draftKey, next);
-          } finally {
-            writing.current = false;
-          }
-          // Let a save that crossed this one arrive before deciding.
-          await settle();
-          if (!saved || crossed()) {
-            revert(stored());
-            loadSaved(viewRevision(scope, draftKey) ?? draftBefore);
-            throw crossed() ? peerDraft() : unsaved();
-          }
-          if (
-            editing.target ||
-            !untouchedDraft(valueRef.current) ||
-            attachments.store.snapshot().length
-          ) {
-            revert(stored());
-            return false;
-          }
-          let stopWatching: ReturnType<typeof setTimeout> | undefined;
-          const undo = async () => {
-            clearTimeout(stopWatching);
-            const kept = stored();
-            attachments.store.clear();
-            try {
-              // A save that crossed this restore, or its undo, is put back.
-              await settle();
-              revert(kept);
-            } finally {
-              unwatch();
-            }
-            // Reload the exact earlier draft, so nothing restored (such as a
-            // forward) stays behind and a later Restore sees an empty draft.
-            loadSaved(viewRevision(scope, draftKey) ?? draftBefore);
-          };
-          try {
-            for (const attachment of message.attachments)
-              attachments.store.addUploaded(attachment);
-            saveDraft(next);
-            field.reset(next);
-            setLinkEdit(null);
-            caret.current = next.text.length;
-            // The composer's own saves can store the same draft with other
-            // formatting; those are still this restore's.
-            for (const key of keys)
-              if (ours.has(key))
-                ours.set(key, viewRevision(scope, key) ?? null);
-          } catch (reason) {
-            watching = true;
-            await undo();
-            throw reason;
-          }
-          // The queue removes the row, or calls undo, before this fires.
-          watching = true;
-          stopWatching = setTimeout(unwatch);
-          return undo;
-        } finally {
-          if (!watching) unwatch();
-        }
-      })
-      .then((restored) => {
-        if (restored) setError(undefined);
-        else
-          setError(
-            "Send or clear your current draft first, then restore the queued message.",
-          );
-        input.current?.focus();
-      })
-      .catch((reason) => {
-        setError(reason instanceof Error ? reason.message : String(reason));
-      });
   };
   useEffect(() => {
     if (!editScope) return;
@@ -4637,10 +4402,7 @@ function Composer({
     focus: () => input.current?.focus(),
   });
   const voiceCommands = useLatestCallbacks({ capture: voice.begin });
-  const queuedCommands = useLatestCallbacks({
-    onEdit: startQueuedEdit,
-    onRestore: restoreQueued,
-  });
+  const queuedCommands = useLatestCallbacks({ onEdit: startQueuedEdit });
   const leadingCommands = useLatestCallbacks({
     removeAddressed: (pubkey: string) => {
       const person = addressed.find((item) => item.pubkey === pubkey);
@@ -4810,7 +4572,6 @@ function Composer({
           channelId={channelId}
           disabled={disabled || !active || replyHeld || !!editing.target}
           onEdit={queuedCommands.onEdit}
-          onRestore={queuedCommands.onRestore}
           focusComposer={toolCommands.focus}
         />
       )}

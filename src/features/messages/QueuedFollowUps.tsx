@@ -28,15 +28,12 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
   disabled,
   focusComposer,
   onEdit,
-  onRestore,
 }: {
   session: RelaySession;
   channelId: string;
   disabled: boolean;
   focusComposer(): void;
   onEdit?(id: string): void;
-  /** Moves an interrupted send's text and uploads into the composer. */
-  onRestore?(id: string): void;
 }) {
   const queue = followUpQueue(session);
   const entries = useSyncExternalStore(queue.subscribe, queue.snapshot).filter(
@@ -50,7 +47,7 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
   const focused = useRef<
     | {
         id: string;
-        action: "send" | "remove" | "preview" | "edit" | "restore";
+        action: "send" | "remove" | "preview" | "edit" | "recover";
       }
     | undefined
   >(undefined);
@@ -96,13 +93,23 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   focused.current = { id: entry.id, action: "preview" };
                 }}
               />
+              {!!entry.message?.attachments.length && (
+                <p className="text-caption">
+                  {entry.message.attachments.length === 1
+                    ? "Attachment: "
+                    : "Attachments: "}
+                  {entry.message.attachments
+                    .map((attachment) => attachment.name)
+                    .join(", ")}
+                </p>
+              )}
               {entry.sending && !entry.error && (
                 <p className="text-caption">Sending…</p>
               )}
               {entry.interrupted && !entry.sending && !entry.error && (
                 <p className="text-caption">
-                  Sending was interrupted. Check the conversation, then restore
-                  it to the composer to send it again.
+                  Sending was interrupted. Check the conversation, then recover
+                  it to edit or send it again.
                 </p>
               )}
               {entry.restored &&
@@ -139,19 +146,20 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
               />
               {entry.interrupted && !entry.sending && (
                 <IconButton
-                  data-queue-action="restore"
+                  data-queue-action="recover"
                   onFocus={() => {
-                    focused.current = { id: entry.id, action: "restore" };
+                    focused.current = { id: entry.id, action: "recover" };
                   }}
-                  aria-label="Restore to composer"
+                  aria-label="Recover queued message"
                   variant="subtle"
                   size="xs"
                   shape="round"
-                  disabled={disabled || !onRestore}
+                  disabled={disabled}
                   icon={
                     <ArrowCounterClockwiseIcon size={12} strokeWidth={2.5} />
                   }
-                  onClick={() => onRestore?.(entry.id)}
+                  // A failure is shown on the row, which stays interrupted.
+                  onClick={() => void queue.recover(entry.id).catch(() => {})}
                 />
               )}
               <IconButton

@@ -9,8 +9,6 @@ import {
 } from "./follow-up-storage";
 
 type Activity = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
-/** False keeps the row; an undo is called if the row cannot be removed. */
-type RecoveryTake = false | (() => void | Promise<void>);
 type Wait = { agent: string; message?: string; turn?: string; resumed?: true };
 type Entry = {
   id: string;
@@ -59,7 +57,7 @@ function createQueue(session: RelaySession) {
   let sequence = Date.now();
   const waits = new Map<string, Wait[]>();
   const edits = new Set<string>();
-  const recovering = new Map<string, Promise<boolean>>();
+  const recovering = new Map<string, Promise<void>>();
   // Persist completion of our handoffs so other windows can recognize it.
   const handoffs = new Map<string, FollowUpHandoff>();
   const settlingHandoffs = new Set<string>();
@@ -511,7 +509,7 @@ function createQueue(session: RelaySession) {
         }
         if (storage.isSending(entry.id))
           throw new Error(
-            "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation, then restore it to the composer.",
+            "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation, then recover it.",
           );
       }
       // This window owns the lock, but has not started an Outbox handoff.
@@ -1060,6 +1058,7 @@ function createQueue(session: RelaySession) {
         !entry?.message ||
         !storage ||
         entry.sending ||
+        entry.interrupted ||
         publishing.has(id) ||
         edits.has(id) ||
         recovering.has(id)
@@ -1121,27 +1120,26 @@ function createQueue(session: RelaySession) {
         pump();
       };
     },
-    /** Hands an interrupted send's saved message to `take`, then removes the
-     * row. Nothing is sent. `take` returns (or resolves to) false to keep the
-     * row, or an undo for when the row cannot be removed. A row with an Outbox receipt stays
-     * with the Outbox, which owns its delivery and Retry. */
-    recover(
-      id: string,
-      take: (message: FollowUpMessage) => RecoveryTake | Promise<RecoveryTake>,
-    ): Promise<boolean> {
-      // A repeated Restore joins the one already in progress.
+    /** Recovers an interrupted send in place: its row stays, with its text
+     * and uploads, as a held queued message that Edit can change and only
+     * Send sends. Nothing else is written, so no draft is overwritten. A row
+     * with an Outbox receipt stays with the Outbox, which owns its delivery
+     * and Retry. A failure stays on the row, which remains interrupted. */
+    recover(id: string): Promise<void> {
+      // A repeated Recover joins the one already in progress.
       const current = recovering.get(id);
       if (current) return current;
+      const entry = entries.find((item) => item.id === id);
       const run = (async () => {
-        const entry = entries.find((item) => item.id === id);
         const outbox = session.outbox;
         const unavailable = () =>
-          new Error("This queued message is no longer available to restore.");
+          new Error("This queued message is no longer available to recover.");
         if (
           !entry?.message ||
           !storage ||
           !outbox ||
           !navigator.locks ||
+          !entry.interrupted ||
           entry.sending ||
           entry.deliveryId ||
           publishing.has(id) ||
@@ -1149,7 +1147,6 @@ function createQueue(session: RelaySession) {
         )
           throw unavailable();
         let locked = false;
-        let taken = false;
         await storage.tryLock(id, async () => {
           locked = true;
           if (!entries.includes(entry) || publishing.has(id) || edits.has(id))
@@ -1167,47 +1164,40 @@ function createQueue(session: RelaySession) {
             entry.deliveryId = receipt.event.id;
             entry.sending = true;
             entry.interrupted = false;
+            delete entry.error;
             entries = [...entries];
             emit();
             throw new Error(
               "This message is already being delivered. Check it in the conversation.",
             );
           }
-          if (!saved.sending) {
-            entry.interrupted = false;
-            entries = [...entries];
-            emit();
-            throw unavailable();
-          }
-          const undo = await take(saved);
-          if (!undo) return;
-          if (!entries.includes(entry)) {
-            await undo();
-            throw unavailable();
-          }
-          try {
-            storage.remove(id);
-          } catch (error) {
-            await undo();
-            throw error;
-          }
-          taken = true;
+          // No window holds the row and the Outbox never took it, so
+          // clearing its sending mark makes it an ordinary held message.
+          if (saved.sending) storage.sending(id, false);
         });
         if (!locked)
           throw new Error(
             "This message may be sending in another window. Reload to see its delivery.",
           );
-        if (!taken) return false;
-        requested.delete(id);
-        passing.delete(id);
-        entries = entries.filter((item) => item !== entry);
+        entry.interrupted = false;
+        entry.restored = true;
+        delete entry.error;
+        entries = [...entries];
         emit();
-        reconcileDelivery();
-        pump();
-        return true;
-      })().finally(() => recovering.delete(id));
-      recovering.set(id, run);
-      return run;
+      })();
+      const recovered = run
+        .catch((error) => {
+          if (entry && entries.includes(entry) && entry.interrupted) {
+            entry.error =
+              error instanceof Error ? error.message : String(error);
+            entries = [...entries];
+            emit();
+          }
+          throw error;
+        })
+        .finally(() => recovering.delete(id));
+      recovering.set(id, recovered);
+      return recovered;
     },
     sendNow(id: string, beforePublish?: () => void) {
       const entry = entries.find((item) => item.id === id);
