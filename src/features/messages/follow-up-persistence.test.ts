@@ -2074,7 +2074,7 @@ it.each(["liveness", "owner"])(
       id: "earlier-row",
       message: "earlier-request",
       recipients: [agent],
-      owner: "closed-window",
+      owner: "buzz-follow-up-window:closed",
     });
     let reached!: () => void;
     const checking = new Promise<void>((resolve) => {
@@ -2304,7 +2304,7 @@ it.each([false, true])(
       id: "old",
       message: event,
       recipients: [agent, other],
-      owner: "closed-window",
+      owner: "buzz-follow-up-window:closed",
     });
     const recovering = fixture();
     recovering.queue.resumeAfter(agent, { [event]: "chat" });
@@ -2852,6 +2852,45 @@ it.each([
     expect(localStorage.getItem(pauseKey)).toBe(before);
   },
 );
+
+it.each([
+  { seq: 0, paused: true, lastStopSeq: 0, generation: -1 },
+  { seq: 0, paused: true, lastStopSeq: -1, generation: 0 },
+  { seq: -1, paused: true, lastStopSeq: -1, generation: 0 },
+  { seq: Number.MAX_SAFE_INTEGER, paused: true, lastStopSeq: 0, generation: 0 },
+  { seq: 0, paused: true, lastStopSeq: 0, generation: Number.MAX_SAFE_INTEGER },
+])(
+  "reads a saved pause with out-of-range counters as unreadable: %j",
+  (saved) => {
+    // -1 is the queue's own "no pause seen" sentinel, and the next write needs
+    // a counter it can add one to.
+    localStorage.setItem(
+      `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`,
+      JSON.stringify(saved),
+    );
+    expect(() => followUpStorage(scope).pauseState("chat")).toThrow(
+      "The queue pause is unavailable",
+    );
+  },
+);
+
+it("reads a hand-off record only when its owner is a window lock, or it has none", () => {
+  const storage = followUpStorage(scope);
+  const handoff = { id: "first", message: "f".repeat(64), recipients: [agent] };
+  // Older builds saved no owner; their markers keep working.
+  storage.claim("chat", handoff);
+  expect(storage.handoff("chat")).toEqual(handoff);
+  const owned = { ...handoff, owner: "buzz-follow-up-window:open" };
+  storage.claim("chat", owned);
+  expect(storage.handoff("chat")).toEqual(owned);
+  // The owner names a Web Lock this window will request: nothing else does.
+  for (const owner of ["", "other-lock", "buzz-follow-up-chat:scope:chat"]) {
+    storage.claim("chat", { ...handoff, owner });
+    expect(() => storage.handoff("chat")).toThrow("ordering is unavailable");
+    storage.claim("chat", { ...owned, after: [{ ...handoff, owner }] });
+    expect(() => storage.handoff("chat")).toThrow("ordering is unavailable");
+  }
+});
 
 it("saves nothing for a row whose relay session is disposed before its save takes the lock", async () => {
   const h = fixture(scope, [], false, true);

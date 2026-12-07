@@ -311,11 +311,17 @@ export function followUpStorage(scope: string) {
 function pauseState(value: unknown): value is FollowUpPauseState {
   if (!value || typeof value !== "object") return false;
   const v = value as FollowUpPauseState;
+  // Not negative, which is the queue's own "no pause seen" sentinel, and
+  // short of the largest safe integer, so the next write can add one.
+  const counter = (n: unknown) =>
+    Number.isSafeInteger(n) &&
+    (n as number) >= 0 &&
+    (n as number) < Number.MAX_SAFE_INTEGER;
   return (
-    Number.isSafeInteger(v.seq) &&
+    counter(v.seq) &&
     typeof v.paused === "boolean" &&
-    Number.isSafeInteger(v.lastStopSeq) &&
-    Number.isSafeInteger(v.generation) &&
+    counter(v.lastStopSeq) &&
+    counter(v.generation) &&
     v.lastStopSeq <= v.seq
   );
 }
@@ -326,7 +332,11 @@ function handoffRecord(value: unknown): value is FollowUpHandoff {
     typeof v.id === "string" &&
     strings(v.recipients) &&
     (v.message === undefined || typeof v.message === "string") &&
-    (v.owner === undefined || typeof v.owner === "string") &&
+    // The owner is a Web Lock name this window will request, so it must be
+    // one of the window locks it names. Older builds saved none.
+    (v.owner === undefined ||
+      (typeof v.owner === "string" &&
+        v.owner.startsWith("buzz-follow-up-window:"))) &&
     (v.complete === undefined || v.complete === true)
   );
 }
