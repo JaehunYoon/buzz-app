@@ -65,6 +65,14 @@
 }
 .memberTabs {
   min-width: 0;
+  /* Align the labels while leaving the shared list's focus inset intact. */
+  margin-inline: calc(-1 * var(--space-1));
+}
+@media (max-height: 30rem) {
+  .memberTabs {
+    /* Leave room for the painted ring above the short layout's scroll edge. */
+    margin-block: calc(-1 * var(--space-3)) var(--space-3);
+  }
 }
 .loadingMembers {
   display: grid;
