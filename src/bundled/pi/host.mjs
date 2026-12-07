@@ -2917,6 +2917,15 @@ export function serve({
         const prompt = refresh
           ? (steers) => call("prompt", { agent, request: turn.request, steers })
           : undefined;
+        const refuseFresh = (error) => {
+          // Addressed retries may already have a submission in Pi.
+          if (standalone) throw new PreflightRefusal(error);
+          throw error;
+        };
+        const firstSession = async () => {
+          if (await firstTurn(opened, conversation.id))
+            return sessionOf(opened.storage, conversation.id);
+        };
         let bound;
         try {
           // A `new` session a host stopped partway through is done first.
@@ -2929,12 +2938,7 @@ export function serve({
           // messages it was given.
           const held = await opened.storage
             .submissionByRequest(conversation.id, turn.request, context)
-            .catch((error) => {
-              // Standalone turns have fresh request IDs; addressed retries may
-              // be looking up a submission Pi already accepted.
-              if (standalone) throw new PreflightRefusal(error);
-              throw error;
-            });
+            .catch(refuseFresh);
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);
@@ -2951,10 +2955,9 @@ export function serve({
           ) {
             const { busy } = state;
             // Read before the turn is submitted: what Pi then holds decides it.
-            const session =
-              !busy && (await firstTurn(opened, conversation.id))
-                ? await sessionOf(opened.storage, conversation.id)
-                : undefined;
+            const session = !busy
+              ? await firstSession().catch(refuseFresh)
+              : undefined;
             if (reply || notice)
               await harness.commit(async (tx) => {
                 if (reply) (await tx.doc(Replies))[turn.request] = reply;
@@ -2996,8 +2999,8 @@ export function serve({
           // Whether it steers is as on main: whether a run is working.
           const { busy } = state;
           const session =
-            !withdrawn && !busy && (await firstTurn(opened, conversation.id))
-              ? await sessionOf(opened.storage, conversation.id)
+            !withdrawn && !busy
+              ? await firstSession().catch(refuseFresh)
               : undefined;
           const submitted =
             !withdrawn &&

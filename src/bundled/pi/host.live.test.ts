@@ -448,6 +448,7 @@ for (let index = 0; index < 110; index++) await answer("M" + index, "more");
 const probe = await openNodeSqliteStorage(data + "/probe.sqlite");
 const storage = Object.getPrototypeOf(probe);
 const submissionByRequest = storage.submissionByRequest;
+let markerRead;
 storage.submissionByRequest = async function (conversation, request, ...rest) {
   if (
     (failSetupRead === "submission-lookup" && request === "SETUP_RETRY_submission-lookup") ||
@@ -456,7 +457,20 @@ storage.submissionByRequest = async function (conversation, request, ...rest) {
     failSetupRead = undefined;
     throw new Error("Submission lookup failed");
   }
+  if (request === "SETUP_RETRY_first-turn" && failSetupRead === "first-turn")
+    markerRead = { conversation, remaining: 1 };
+  if (request === "SETUP_RETRY_session" && failSetupRead === "session")
+    markerRead = { conversation, remaining: 2 };
   return submissionByRequest.call(this, conversation, request, ...rest);
+};
+const findLatestHeadMarker = storage.findLatestHeadMarker;
+storage.findLatestHeadMarker = async function (conversation, ...rest) {
+  if (markerRead?.conversation === conversation && --markerRead.remaining === 0) {
+    markerRead = undefined;
+    failSetupRead = undefined;
+    throw new Error("Session metadata read failed");
+  }
+  return findLatestHeadMarker.call(this, conversation, ...rest);
 };
 await probe.close();
 const scan = storage.scanEntries;
@@ -549,7 +563,7 @@ failPlaces = true;
 out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
 out.addressedRefusal.submissions = refusedSubmissions;
 out.communitySetupRetries = [];
-for (const failure of ["conversation", "places", "places-read", "conversation-read", "observe", "submission-lookup"]) {
+for (const failure of ["conversation", "places", "places-read", "conversation-read", "observe", "submission-lookup", "first-turn", "session"]) {
   const request = "SETUP_RETRY_" + failure;
   const input = { ...turn(request, "retry community setup"), key: "@community/" + failure, standalone: true };
   if (failure === "conversation-read") {
@@ -1013,6 +1027,8 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         ["conversation-read", "Conversation read failed"],
         ["observe", "Conversation watch failed"],
         ["submission-lookup", "Submission lookup failed"],
+        ["first-turn", "Session metadata read failed"],
+        ["session", "Session metadata read failed"],
       ].map(([failure, message]) => ({
         refused: { code: "preflight", message, calls: 0, submissions: [] },
         calls: 1,

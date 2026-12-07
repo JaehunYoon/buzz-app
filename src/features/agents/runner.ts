@@ -4121,9 +4121,10 @@ export class AgentRunners {
     let completed: Awaited<ReturnType<WakeLedger["coveringTimerCheckpoint"]>>;
     try {
       completed = await wakes.coveringTimerCheckpoint(record);
+      if (completed) await wakes.refreshOccurrence(runner.key, id);
     } catch (error) {
       console.warn(
-        `Agent ${agent.name}'s timer checkpoint could not be read`,
+        `Agent ${agent.name}'s timer checkpoint could not be reconciled`,
         error,
       );
       runner.checkpointBlocked.add(id);
@@ -4138,7 +4139,6 @@ export class AgentRunners {
       completed.reservationId,
       false,
     );
-    await wakes.refreshOccurrence(runner.key, id);
     const saved = wakes.entry(runner.key, id);
     if (saved && stateOf(saved) === "prepared")
       await this.cancelSavedWake(runner, id, "superseded reservation");
@@ -4665,168 +4665,177 @@ export class AgentRunners {
   private async drain(runner: Runner) {
     if (runner.running || runner.transitioning) return;
     runner.running = true;
-    const waitingInterests = new Set<string>();
-    let wakesTried = false;
-    drain: while (this.runners.get(runner.key) === runner) {
-      const agent = this.host.ready(runner.key);
-      if (agent) delete runner.changed;
-      const type = runner.type;
-      const run = type?.run;
-      // A reload pauses new starts; custody and queued work wait for it.
-      if (!agent && type && run && this.retained(runner)) break;
-      // An agent this copy cannot run is left to another copy of the app.
-      if (!agent || !type || !run) {
-        if (agent) {
-          this.host.activity.clear(runner.scope, runner.member.pubkey);
-          this.dropMentions(runner);
-          this.dropWatchWork(runner);
+    try {
+      const waitingInterests = new Set<string>();
+      let wakesTried = false;
+      drain: while (this.runners.get(runner.key) === runner) {
+        const agent = this.host.ready(runner.key);
+        if (agent) delete runner.changed;
+        const type = runner.type;
+        const run = type?.run;
+        // A reload pauses new starts; custody and queued work wait for it.
+        if (!agent && type && run && this.retained(runner)) break;
+        // An agent this copy cannot run is left to another copy of the app.
+        if (!agent || !type || !run) {
+          if (agent) {
+            this.host.activity.clear(runner.scope, runner.member.pubkey);
+            this.dropMentions(runner);
+            this.dropWatchWork(runner);
+          }
+          await this.release(runner);
+          // It may have come back into view, or gained its type, meanwhile.
+          if (this.host.ready(runner.key) !== agent || runner.type !== type)
+            continue;
+          break;
         }
-        await this.release(runner);
-        // It may have come back into view, or gained its type, meanwhile.
+        // Every copy of the app on this machine hears the same events; only the
+        // one holding the agent runs them. Asked on every wake too, so a copy
+        // takes over within a tick of the holder quitting or letting go.
+        const held = await this.claim(runner);
+        if (!held) {
+          this.host.activity.clear(runner.scope, runner.member.pubkey);
+          runner.activityClaimed = false;
+          // Only confirmed custody elsewhere discards this copy's work. An
+          // uncertain claim stays closed and retries the same queues on a wake.
+          if (held === false) {
+            this.dropMentions(runner);
+            this.dropWatchWork(runner);
+          }
+          break;
+        }
+        // Retype may have reserved this idle runner while claim was pending.
+        if (runner.transitioning) break;
+        // The agent or its type may have changed meanwhile.
         if (this.host.ready(runner.key) !== agent || runner.type !== type)
           continue;
-        break;
-      }
-      // Every copy of the app on this machine hears the same events; only the
-      // one holding the agent runs them. Asked on every wake too, so a copy
-      // takes over within a tick of the holder quitting or letting go.
-      const held = await this.claim(runner);
-      if (!held) {
-        this.host.activity.clear(runner.scope, runner.member.pubkey);
-        runner.activityClaimed = false;
-        // Only confirmed custody elsewhere discards this copy's work. An
-        // uncertain claim stays closed and retries the same queues on a wake.
-        if (held === false) {
-          this.dropMentions(runner);
-          this.dropWatchWork(runner);
-        }
-        break;
-      }
-      // Retype may have reserved this idle runner while claim was pending.
-      if (runner.transitioning) break;
-      // The agent or its type may have changed meanwhile.
-      if (this.host.ready(runner.key) !== agent || runner.type !== type)
-        continue;
-      runner.activityClaimed = true;
-      if (
-        !wakesTried &&
-        (!runner.wakesRead ||
-          (this.host.wakes.shared &&
-            Date.now() >= (runner.nextWakeDiscovery ?? 0)))
-      ) {
-        wakesTried = true;
-        runner.nextWakeDiscovery = Date.now() + WAKE_DISCOVERY_INTERVAL_MS;
-        try {
-          await this.recoverWakes(runner, runner.wakesRead === true);
-          if (this.runs(runner.key)) runner.wakesRead = true;
-        } catch (error) {
-          console.warn(
-            `Agent ${agent.name}'s saved wakes were not read`,
-            error,
-          );
-        }
-        // Custody is asked again after the wait.
-        continue;
-      }
-      if (
-        runner.wakesRead &&
-        !runner.pruningWakes &&
-        Date.now() >= (runner.nextWakePrune ?? 0)
-      ) {
-        runner.nextWakePrune = Date.now() + WAKE_PRUNE_INTERVAL_MS;
-        runner.pruningWakes = true;
-        const custody = runner.controller.signal;
-        void this.host.wakes
-          .prune(
-            runner.key,
-            Date.now(),
-            () =>
-              !custody.aborted &&
-              this.runners.get(runner.key) === runner &&
-              this.runs(runner.key),
-          )
-          .catch((error) =>
+        runner.activityClaimed = true;
+        if (
+          !wakesTried &&
+          (!runner.wakesRead ||
+            (this.host.wakes.shared &&
+              Date.now() >= (runner.nextWakeDiscovery ?? 0)))
+        ) {
+          wakesTried = true;
+          runner.nextWakeDiscovery = Date.now() + WAKE_DISCOVERY_INTERVAL_MS;
+          try {
+            await this.recoverWakes(runner, runner.wakesRead === true);
+            if (this.runs(runner.key)) runner.wakesRead = true;
+          } catch (error) {
             console.warn(
-              `Agent ${agent.name}'s archived wakes were not pruned`,
-              error,
-            ),
-          )
-          .finally(() => {
-            delete runner.pruningWakes;
-          });
-      }
-      if (runner.parked.size) {
-        const parked = [...runner.parked];
-        for (const id of parked) {
-          if (runner.wakeBackoff.has(id)) continue;
-          runner.parked.delete(id);
-          const entry = this.host.wakes.entry(runner.key, id);
-          if (!entry || this.inflight.has(id)) {
-            runner.checkpointBlocked.delete(id);
-            continue;
-          }
-          const state = stateOf(entry);
-          if (runner.checkpointBlocked.has(id)) {
-            if (
-              state === "prepared" &&
-              entry.record &&
-              (await this.checkTimerCheckpoint(runner, agent, id, entry.record))
-            )
-              continue;
-            runner.checkpointBlocked.delete(id);
-          }
-          if (state === "prepared") this.redispatch(runner, agent, entry);
-          else if (
-            state === "dispatching" &&
-            !this.reconcileDispatch(runner, agent, entry)
-          ) {
-            await this.recoverWakeNotice(runner, entry);
-            this.host.interrupted.changed();
-            continue drain;
-          }
-        }
-      }
-      let retriedWakeRecovery = false;
-      for (const [id, at] of runner.wakeRecovery) {
-        if (Date.now() < at) continue;
-        runner.wakeRecovery.delete(id);
-        const entry = this.host.wakes.entry(runner.key, id);
-        if (entry && !this.inflight.has(id)) {
-          retriedWakeRecovery = true;
-          await this.recoverWakeNotice(runner, entry);
-        }
-      }
-      if (retriedWakeRecovery) {
-        this.host.interrupted.changed();
-        continue;
-      }
-      for (const queued of runner.queues.mention) this.showWork(runner, queued);
-      const next = this.next(runner, agent, waitingInterests);
-      if (!next) break;
-      if (next.reserve) {
-        const { interest } = next.reserve.due;
-        waitingInterests.add(interest);
-        runner.reserving.add(interest);
-        void this.reserve(runner, agent, next.reserve)
-          .catch((error) => {
-            console.warn(
-              `Agent ${agent.name}'s timer reservation failed`,
+              `Agent ${agent.name}'s saved wakes were not read`,
               error,
             );
-            return false;
-          })
-          .then((saved) => {
-            runner.reserving.delete(interest);
-            if (saved && this.runners.get(runner.key) === runner)
-              this.wake(runner.key);
-          });
-        continue;
+          }
+          // Custody is asked again after the wait.
+          continue;
+        }
+        if (
+          runner.wakesRead &&
+          !runner.pruningWakes &&
+          Date.now() >= (runner.nextWakePrune ?? 0)
+        ) {
+          runner.nextWakePrune = Date.now() + WAKE_PRUNE_INTERVAL_MS;
+          runner.pruningWakes = true;
+          const custody = runner.controller.signal;
+          void this.host.wakes
+            .prune(
+              runner.key,
+              Date.now(),
+              () =>
+                !custody.aborted &&
+                this.runners.get(runner.key) === runner &&
+                this.runs(runner.key),
+            )
+            .catch((error) =>
+              console.warn(
+                `Agent ${agent.name}'s archived wakes were not pruned`,
+                error,
+              ),
+            )
+            .finally(() => {
+              delete runner.pruningWakes;
+            });
+        }
+        if (runner.parked.size) {
+          const parked = [...runner.parked];
+          for (const id of parked) {
+            if (runner.wakeBackoff.has(id)) continue;
+            runner.parked.delete(id);
+            const entry = this.host.wakes.entry(runner.key, id);
+            if (!entry || this.inflight.has(id)) {
+              runner.checkpointBlocked.delete(id);
+              continue;
+            }
+            const state = stateOf(entry);
+            if (runner.checkpointBlocked.has(id)) {
+              if (
+                state === "prepared" &&
+                entry.record &&
+                (await this.checkTimerCheckpoint(
+                  runner,
+                  agent,
+                  id,
+                  entry.record,
+                ))
+              )
+                continue;
+              runner.checkpointBlocked.delete(id);
+            }
+            if (state === "prepared") this.redispatch(runner, agent, entry);
+            else if (
+              state === "dispatching" &&
+              !this.reconcileDispatch(runner, agent, entry)
+            ) {
+              await this.recoverWakeNotice(runner, entry);
+              this.host.interrupted.changed();
+              continue drain;
+            }
+          }
+        }
+        let retriedWakeRecovery = false;
+        for (const [id, at] of runner.wakeRecovery) {
+          if (Date.now() < at) continue;
+          runner.wakeRecovery.delete(id);
+          const entry = this.host.wakes.entry(runner.key, id);
+          if (entry && !this.inflight.has(id)) {
+            retriedWakeRecovery = true;
+            await this.recoverWakeNotice(runner, entry);
+          }
+        }
+        if (retriedWakeRecovery) {
+          this.host.interrupted.changed();
+          continue;
+        }
+        for (const queued of runner.queues.mention)
+          this.showWork(runner, queued);
+        const next = this.next(runner, agent, waitingInterests);
+        if (!next) break;
+        if (next.reserve) {
+          const { interest } = next.reserve.due;
+          waitingInterests.add(interest);
+          runner.reserving.add(interest);
+          void this.reserve(runner, agent, next.reserve)
+            .catch((error) => {
+              console.warn(
+                `Agent ${agent.name}'s timer reservation failed`,
+                error,
+              );
+              return false;
+            })
+            .then((saved) => {
+              runner.reserving.delete(interest);
+              if (saved && this.runners.get(runner.key) === runner)
+                this.wake(runner.key);
+            });
+          continue;
+        }
+        // Taking a job made room: held and backlogged work may go in now.
+        this.admit(runner);
+        if (next.job) this.start(runner, agent, type, run, next.lane, next.job);
       }
-      // Taking a job made room: held and backlogged work may go in now.
-      this.admit(runner);
-      if (next.job) this.start(runner, agent, type, run, next.lane, next.job);
+    } finally {
+      runner.running = false;
     }
-    runner.running = false;
   }
   /** The job a free lane starts next, taken from its queue; its `job` is
    * undefined when the one taken is no longer current. */

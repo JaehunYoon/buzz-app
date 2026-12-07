@@ -2366,13 +2366,14 @@ describe("saved timer occurrences", () => {
   const armed = async (
     storage: AgentStore,
     answer?: AgentType<Config>["run"],
+    changes?: Partial<TimerWatch>,
   ) => {
     const f = await setup({
       storage,
       identities: [echo],
       ...(answer ? { answer, wakeReceipts: true as const } : {}),
     });
-    await f.service.save(bot, { attention: { "watch/tick": timer() } });
+    await f.service.save(bot, { attention: { "watch/tick": timer(changes) } });
     return f;
   };
   /** A harness that marks its handoff, waits for `gate`, then sends. */
@@ -2677,6 +2678,91 @@ describe("saved timer occurrences", () => {
       readable = true;
       await vi.advanceTimersByTimeAsync(5_000);
       expect(sent).toEqual(["healthy", "check in"]);
+    } finally {
+      await next.ctx.fiber.dispose();
+    }
+  });
+
+  it("retries a failed refresh of a timer covered by a checkpoint", async () => {
+    const disk = sharedFiles().open();
+    let checkpoint: string | undefined;
+    const blocked = runnerGate();
+    const first = await armed(
+      {
+        ...disk,
+        read(key) {
+          if (key.includes(":timer-")) checkpoint = key;
+          return disk.read(key);
+        },
+      },
+      receipted(blocked.promise, []),
+      { max_occurrences: 1 },
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    const [entry] = await new WakeLedger(disk).load(bot);
+    const record = entry?.record;
+    if (!checkpoint || !record || !("timer" in record))
+      throw new Error("Expected a timer wake");
+    const { id } = entry;
+    const checkpointKey = checkpoint;
+    await first.service.save(bot, {
+      attention: {
+        "watch/healthy": timer({ armed_at: 1_060, prompt: "healthy" }),
+      },
+    });
+    await first.ctx.fiber.dispose();
+    blocked.resolve();
+
+    let readable = false;
+    let refreshFailures = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sent: string[] = [];
+    const next = await setup({
+      storage: {
+        ...disk,
+        async read(key) {
+          if (!readable && key === checkpointKey)
+            throw new Error("Checkpoint read failed");
+          if (
+            readable &&
+            key === `${WAKE_PREFIX}${bot}:${id}` &&
+            refreshFailures === 0
+          ) {
+            refreshFailures++;
+            throw new Error("Occurrence refresh failed");
+          }
+          return disk.read(key);
+        },
+      },
+      identities: [echo],
+      answer: receipted(Promise.resolve(), sent),
+      wakeReceipts: true,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("timer checkpoint"),
+        new Error("Checkpoint read failed"),
+      );
+      await disk.add(
+        checkpointKey,
+        JSON.stringify({
+          v: record.v,
+          request: id,
+          terminal: "completed",
+          timer: { occurrence: record.timer, reservationId: record.anchor.id },
+        }),
+      );
+      readable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(refreshFailures).toBe(1);
+      expect(sent).toEqual([]);
+      expect(
+        (await new WakeLedger(disk).load(bot)).find((wake) => wake.id === id)
+          ?.claim,
+      ).toMatchObject({ state: "cancelled" });
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(sent).toEqual(["healthy"]);
     } finally {
       await next.ctx.fiber.dispose();
     }
