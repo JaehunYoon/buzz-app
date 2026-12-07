@@ -649,4 +649,10 @@ it("keeps the originating Codex session when the relay admits a participant outs
   });
   expect(seat.signal.aborted).toBe(false);
   expect(seat.mayPublishTranscript?.()).toBe(false);
+  f.parent({ visibility: "public", metadataCached: true });
+  expect(seat.mayPublishTranscript?.()).toBe(false);
+  f.parent({ metadataCached: false, metadataPending: true });
+  expect(seat.mayPublishTranscript?.()).toBe(false);
+  f.parent({ metadataPending: false });
+  expect(seat.mayPublishTranscript?.()).toBe(true);
 });

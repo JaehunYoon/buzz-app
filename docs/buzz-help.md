@@ -416,11 +416,8 @@ running agent joins when it's a member of the huddle: starting a huddle in its
 DM adds it, and otherwise you add it from the huddle's members. A Codex agent
 can reuse its session in the conversation where the Huddle started. If you
 leave while it's working there, Codex can finish and reply in that conversation.
-Huddle transcripts go to the Huddle room. A Codex seat using a private
-originating conversation does not save transcripts in that room. Each Codex
-agent's **Huddle voice** setting picks its voice. An agent hears whatever your microphone picks up, including people near
-you, and audio sent just before someone leaves can be credited to whoever takes
-their place.
+Huddle transcripts go to the Huddle room. When Codex reuses its originating session in a DM, Solo chat, or private channel, it skips saving voice transcripts in the room.
+Each Codex agent's **Huddle voice** setting picks its voice. An agent hears whatever your microphone picks up, including people near you, and audio sent just before someone leaves can be credited to whoever takes their place.
 
 Goose voice is optional and off by default on each device. In a huddle, Goose
 sends the voice provider your audio, the conversation's recent messages, and the

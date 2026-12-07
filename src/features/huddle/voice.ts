@@ -144,10 +144,15 @@ export function createHuddleVoices(
             transcriptChannel: room,
             // The room has its own saved-chat audience, including future
             // members. Keep private parent context out of that history.
-            mayPublishTranscript: () =>
-              originAvailable() &&
-              callSession.channels.get?.(destination.channelId)?.visibility ===
-                "public",
+            mayPublishTranscript: () => {
+              const parent = callSession.channels.get?.(destination.channelId);
+              return (
+                originAvailable() &&
+                parent?.visibility === "public" &&
+                !parent.metadataCached &&
+                !parent.metadataPending
+              );
+            },
             resumeOnClose: () => {
               const current = huddles.snapshot();
               return (
