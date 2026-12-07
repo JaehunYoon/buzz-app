@@ -103,38 +103,50 @@ const count = (value: unknown) =>
 const offset = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value);
 /** The usage saved of a turn that started at `start`, or undefined when it
- * is damaged or of a form this build does not know. */
+ * is damaged or of a form this build does not know. A record with no
+ * `models` is of the form earlier builds of this change saved, which
+ * Usage still counts: `last` and each response's time absolute, and each
+ * response's model by name. */
 function recorded(value: unknown, start: number): TurnUsage | undefined {
-  const saved = value as Partial<Recorded> | null;
+  const saved = value as Partial<
+    Omit<Recorded, "models" | "obs"> & { models: unknown; obs: unknown }
+  > | null;
   if (
     !saved ||
     typeof saved !== "object" ||
     saved.v !== 1 ||
     !offset(saved.last) ||
-    !validTime(start + saved.last) ||
-    !Array.isArray(saved.models) ||
-    !saved.models.every(short) ||
     !Array.isArray(saved.obs)
   )
     return undefined;
+  const { models } = saved;
+  const earlier = models === undefined;
+  if (!earlier && !(Array.isArray(models) && models.every(short)))
+    return undefined;
+  const lastAt = earlier ? saved.last : start + saved.last;
+  if (!validTime(lastAt)) return undefined;
   const observations: UsageObservation[] = [];
   let at = start;
   for (const entry of saved.obs) {
     if (!Array.isArray(entry)) return undefined;
-    const [after, index, ...counts] = entry;
-    const model = typeof index === "number" ? saved.models[index] : undefined;
-    if (!offset(after) || !model) return undefined;
-    at += after;
+    const [time, name, ...counts] = entry;
+    const model = earlier
+      ? name
+      : typeof name === "number"
+        ? (models as string[])[name]
+        : undefined;
+    if (!offset(time) || !short(model)) return undefined;
+    at = earlier ? time : at + time;
     if (!validTime(at)) return undefined;
     const tokens: { -readonly [K in keyof TokenCounts]: number } = {};
-    COUNTS.forEach((name, index) => {
+    COUNTS.forEach((kind, index) => {
       const found = count(counts[index]);
-      if (found !== undefined) tokens[name] = found;
+      if (found !== undefined) tokens[kind] = found;
     });
     observations.push({ at, model, tokens });
   }
   const gaps = Array.isArray(saved.gaps) ? saved.gaps.filter(short) : [];
-  return { lastAt: start + saved.last, gaps, observations };
+  return { lastAt, gaps, observations };
 }
 /** `usage` as saved of a turn that started at `start`, its names cut to
  * `NAME_CHARS` so that every response's tokens read back. */

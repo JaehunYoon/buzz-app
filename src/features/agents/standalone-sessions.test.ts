@@ -6,6 +6,7 @@ import {
   removeStandaloneSessions,
   STANDALONE_DAYS,
   STANDALONE_PREFIX,
+  standaloneEnds,
   standaloneSessions,
 } from "./standalone-sessions";
 import { localStore } from "./store";
@@ -282,6 +283,54 @@ it("keeps a one-off turn's recorded usage with its session, replaced when record
   expect(sessions.list().filter(({ id }) => id === "t1")).toEqual([
     { id: "t1", at, wake: "timer/daily", usage: later },
   ]);
+});
+
+it("reads a turn an earlier build recorded in its form, with its times, unknown counts, gaps and key, until its record ends", async () => {
+  const items = new Map<string, string>();
+  const at = Date.UTC(2026, 0, 15, 12);
+  // As 0908e5f21d's `record` saved this turn.
+  items.set(
+    `${STANDALONE_PREFIX}codex:${AGENT}:20468`,
+    '{"version":1,"sessions":[["earlier",1768478400000,"timer/daily",{"v":1,"last":1768478400005,"obs":[[1768478400001,"gpt-a",900,20,100,0],[1768478400002,"gpt-b",null,7,null,null]],"gaps":["child"]}]]}',
+  );
+  let now = at + 9;
+  const sessions = standaloneSessions(memory(items), "codex", AGENT, () => now);
+  await sessions.record(
+    "later",
+    at + 3,
+    { lastAt: at + 4, gaps: [], observations: [] },
+    "watch/pr",
+  );
+  expect(sessions.list()).toEqual([
+    {
+      id: "earlier",
+      at,
+      wake: "timer/daily",
+      usage: {
+        lastAt: at + 5,
+        gaps: ["child"],
+        observations: [
+          {
+            at: at + 1,
+            model: "gpt-a",
+            tokens: { input: 900, output: 20, cacheRead: 100, cacheWrite: 0 },
+          },
+          { at: at + 2, model: "gpt-b", tokens: { output: 7 } },
+        ],
+      },
+    },
+    {
+      id: "later",
+      at: at + 3,
+      wake: "watch/pr",
+      usage: { lastAt: at + 4, gaps: [], observations: [] },
+    },
+  ]);
+  // Nothing of it is to clean up, and it ends with its record.
+  await sessions.expire();
+  expect(sessions.due()).toBe(0);
+  now = standaloneEnds(at) + 1;
+  expect(sessions.list().map(({ id }) => id)).toEqual(["later"]);
 });
 
 it("records a turn whose model or gap is too long to save with its tokens, each cut to 256 characters", async () => {

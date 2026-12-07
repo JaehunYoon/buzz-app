@@ -12,7 +12,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentType, SessionUsage } from "../../features/agents/service";
 import type { HostProcessOptions } from "../../features/host/service";
-import { merge } from "../usage/stats";
+import { lastDays, merge, stats } from "../usage/stats";
+import { loadPrices } from "../usage/pricing";
 import { UsagePage } from "../usage/UsagePage";
 import type { Wire } from "./rpc";
 import { CodexLogoIcon } from "../../shared/design-system/icons";
@@ -571,6 +572,82 @@ it("never looks up in Codex a one-off turn recorded in a form it cannot read, a 
   expect(found.map(({ id, wake }) => [id, wake])).toEqual([
     ["temporary", "watch/deploys"],
   ]);
+});
+
+it("counts a timer turn an earlier build recorded, in its form, beside a watch turn recorded since, after the upgrade", async () => {
+  await loadPrices();
+  const storage = localStore(localStorage);
+  const key = "a".repeat(64);
+  const day = 86_400_000;
+  const yesterday = Date.now() - day;
+  // As 0908e5f21d's `record` saved it: absolute times, models by name, a
+  // count not reported null.
+  await storage.set(
+    `${STANDALONE_PREFIX}codex:${key}:${Math.floor(yesterday / day)}`,
+    JSON.stringify({
+      version: 1,
+      sessions: [
+        [
+          "earlier",
+          yesterday,
+          "timer/daily",
+          {
+            v: 1,
+            last: yesterday + 2,
+            obs: [
+              [yesterday + 1, "gpt-5.4", 140_000, 0, 0, 0],
+              [yesterday + 2, "gpt-5.4", 140_000, 0, 0, 0],
+            ],
+          },
+        ],
+      ],
+    }),
+  );
+  const now = Date.now();
+  const tokens = { input: 140_000, output: 0, cacheRead: 0, cacheWrite: 0 };
+  await standaloneSessions(storage, "codex", key).record(
+    "later",
+    now - 3,
+    {
+      lastAt: now - 1,
+      gaps: [],
+      observations: [
+        { at: now - 2, model: "gpt-5.4", tokens },
+        { at: now - 1, model: "gpt-5.4", tokens },
+      ],
+    },
+    "watch/deploys",
+  );
+  vi.mocked(readUsage).mockResolvedValueOnce([]);
+  const type = applied(undefined, apply, localStore(localStorage));
+  if (!type?.usage) throw new Error("Codex usage is not registered");
+  const agent = { key, pubkey: key, name: "Sol" };
+  const found = await type.usage(agent as never, {
+    since: 0,
+    signal: new AbortController().signal,
+  });
+  expect(found.map(({ id, wake, expiresAt }) => [id, wake, expiresAt])).toEqual(
+    [
+      ["earlier", "timer/daily", standaloneEnds(yesterday)],
+      ["later", "watch/deploys", standaloneEnds(now - 3)],
+    ],
+  );
+  expect(found[0]).toMatchObject({
+    startedAt: yesterday,
+    lastAt: yesterday + 2,
+    observations: [
+      { at: yesterday + 1, model: "gpt-5.4", tokens },
+      { at: yesterday + 2, model: "gpt-5.4", tokens },
+    ],
+  });
+  const week = stats(
+    [{ agent: agent as never, harness: "codex", sessions: found }],
+    lastDays(now, 7),
+  );
+  expect(week.agents.map(({ sessions }) => sessions)).toEqual([2]);
+  expect(week.tokens).toEqual({ value: 560_000, partial: false });
+  expect(week.cost.partial).toBe(false);
+  expect(week.cost.value).toBeCloseTo(1.4, 10);
 });
 
 it("gives a bound conversation its launcher session id beside a timer turn, which keeps its routine and counts once", async () => {
