@@ -281,6 +281,9 @@ import {
 import type {
   ClassifierAvailability,
   Shown,
+  WakeFilter,
+  WakeList,
+  WakeSummary,
   WatchFilter,
   WatchSummary,
   WriteOptions,
@@ -950,6 +953,15 @@ export type AgentAttention = Readonly<{
   show(slug: string, interest?: string): Promise<Shown>;
   interests(search?: string): readonly string[];
   watches(filter?: WatchFilter): readonly WatchSummary[];
+  /** The wakes its watches and timers have running, queued or held now:
+   * running first, then queued oldest first, then held. One its watch's
+   * change, removal or pause voided is left out. They live in memory, in this
+   * copy of the app. */
+  wakes(filter?: WakeFilter): WakeList;
+  /** Drops one queued or held event wake, or skips a due timer occurrence,
+   * which counts as used. Returns the wake as it was; throws an
+   * AttentionError when refused. */
+  cancelWake(id: string, interest?: string): WakeSummary;
   /** Replaces, or with `null` removes, one object; returns it as shown after
    * the write. Throws an AttentionError when refused. */
   write(

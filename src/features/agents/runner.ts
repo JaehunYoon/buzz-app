@@ -90,6 +90,9 @@ import {
   show,
   watchSummaries,
   type ClassifierAvailability,
+  type WakeFilter,
+  type WakeList,
+  type WakeSummary,
   type WatchFilter,
   type WriteOptions,
 } from "./attention-objects";
@@ -318,6 +321,8 @@ type Job = {
     revision?: string | undefined;
   };
   sourceCurrent?: () => boolean;
+  /** The id wake_list gave it; its copies keep it, from queue to turn. */
+  wake?: string;
   guardedWake?: {
     current(): boolean;
     accepted(): void;
@@ -392,6 +397,32 @@ type PendingEvent = {
   replay?: true;
 };
 type Heard = { triggers: Trigger[]; held?: true; discarded?: string[] };
+/** What wake_list says of a watch or timer job, or undefined for others. */
+const summary = (
+  trigger: Trigger,
+): Omit<WakeSummary, "id" | "state"> | undefined => {
+  if (addressed(trigger)) return undefined;
+  const { slug, interest_id } =
+    trigger.type === "timer"
+      ? { slug: trigger.slug, interest_id: trigger.timer.interest_id }
+      : { slug: trigger.slug, interest_id: trigger.watch.interest_id };
+  const watch = slug.replace(/^watch\//, "");
+  switch (trigger.type) {
+    case "watch":
+      return { watch, interest_id, kind: "event", events: [trigger.event.id] };
+    case "catch-up":
+      return {
+        watch,
+        interest_id,
+        kind: "catch-up",
+        events: trigger.events.map(({ event }) => event.id),
+      };
+    case "source":
+      return { watch, interest_id, kind: "source" };
+    default:
+      return { watch, interest_id, kind: "timer" };
+  }
+};
 
 /** One agent's runtime in one of its communities, for as long as it is a
  * member there. Edits do not replace it: each job reads the agent as it is
@@ -481,6 +512,10 @@ type Runner = {
   readonly classifyingIn: Map<string, number>;
   /** Lanes running a job now: "mention", or an attention job's Interest. */
   readonly busy: Set<string>;
+  /** The job each attention lane in `busy` runs, and when it started. */
+  readonly active: Map<string, { job: Job; at: number }>;
+  /** Watch jobs waiting on their classifier, counted in `classifyingIn`. */
+  readonly classifyingJobs: Set<Job>;
   /** The last classified event's release: results queue in arrival order. */
   classified: Promise<void>;
   compiled?: {
@@ -868,6 +903,10 @@ export class AgentRunners {
   /** Wakes whose failure to start was reported, until one of their turns
    * starts again, so a failing repeat reports once. */
   private readonly reportedWakes = new Set<string>();
+  /** Jobs wake_cancel dropped while their classifier ran. */
+  private readonly cancelled = new WeakSet<Job>();
+  /** The rate window each queued watch job was charged to. */
+  private readonly charged = new WeakMap<Job, number>();
   /** A terminal producer retains its registration until every queued turn settles. */
   async completeSource(
     key: AgentKey,
@@ -1591,6 +1630,8 @@ export class AgentRunners {
       classifying: 0,
       classifyingIn: new Map(),
       busy: new Set(),
+      active: new Map(),
+      classifyingJobs: new Set(),
       classified: Promise.resolve(),
     };
   }
@@ -2941,6 +2982,7 @@ export class AgentRunners {
       else runner.classifyingIn.delete(interest);
     };
     count(1);
+    if (trigger.type !== "source") runner.classifyingJobs.add(job);
     // Hands the room it holds to its queued job, or gives it back.
     let reserved = true;
     const unreserve = () => {
@@ -2948,6 +2990,7 @@ export class AgentRunners {
       reserved = false;
       runner.classifying -= inputs.length;
       count(-1);
+      runner.classifyingJobs.delete(job);
     };
     const lifetime = runner.controller.signal;
     // Source output belongs to its watch registration, which can survive a
@@ -2978,6 +3021,8 @@ export class AgentRunners {
         const results = await outcomes;
         if (!sameRunner()) return;
         unreserve();
+        // Cancelled with wake_cancel while its classifier ran.
+        if (this.cancelled.has(job)) return;
         if (trigger.type === "watch" || trigger.type === "source") {
           const [result] = results;
           if (result)
@@ -3334,6 +3379,261 @@ export class AgentRunners {
     };
   }
 
+  /** The id wake_list gives a waiting job, stable while it waits. */
+  private wakeId(job: Job) {
+    job.wake ??= `wake-${bytesToHex(crypto.getRandomValues(new Uint8Array(6)))}`;
+    return job.wake;
+  }
+  /** Why none of the agent's wakes can start now, if one stops them all. */
+  private wakesPaused(runner: Runner | undefined, agent: Agent | undefined) {
+    if (!runner || !agent)
+      return "This copy of the app is not running this agent.";
+    if (!agent.attentionEnabled)
+      return "Attention is off; no watch or timer wakes.";
+    if (!this.host.ready(runner.key))
+      return "Its community is not connected; wakes start once it is.";
+    if (runner.transitioning)
+      return "Its agent type or provider is changing; wakes start after.";
+    if (runner.activityClaimed === false)
+      return "Another copy of the app holds this agent; wakes start there.";
+    return undefined;
+  }
+  /** The wakes the agent's watches and timers have running, queued or held:
+   * running first, then queued oldest first (a free Interest lane takes its
+   * oldest), then held. A wake its watch's change, removal or pause voided
+   * is left out: it never runs. */
+  wakes(key: AgentKey, filter: WakeFilter = {}): WakeList {
+    const runner = this.runners.get(key);
+    const agent = this.host.agent(key);
+    const paused = this.wakesPaused(runner, agent);
+    if (!runner || !agent) return { ...(paused ? { paused } : {}), wakes: [] };
+    const wakes: WakeSummary[] = [];
+    const busyLanes = [...runner.busy].filter((lane) => lane !== "mention");
+    const lanesFull = busyLanes.length >= INTEREST_LANES;
+    const ready = this.host.ready(key);
+    const add = (job: Job, state: WakeSummary["state"], reason?: string) => {
+      const wake = summary(job.trigger);
+      // One its watch's change, removal or pause voided never runs.
+      if (!wake || !this.current(runner, ready ?? agent, job)) return;
+      wakes.push({
+        id: this.wakeId(job),
+        ...wake,
+        state,
+        ...(reason ? { reason } : {}),
+      });
+    };
+    for (const { job, at } of runner.active.values()) {
+      const wake = summary(job.trigger);
+      if (wake)
+        wakes.push({
+          id: this.wakeId(job),
+          ...wake,
+          state: "running",
+          started_at: at,
+        });
+    }
+    for (const job of runner.queues.watch)
+      add(
+        job,
+        "queued",
+        runner.busy.has(`interest/${interestOf(job.trigger)}`)
+          ? "Waits for its Interest's running wake."
+          : lanesFull
+            ? `Waits for one of the ${INTEREST_LANES} attention lanes.`
+            : undefined,
+      );
+    for (const job of runner.later)
+      add(job, "queued", "Waits for room in the agent's queue.");
+    for (const job of runner.classifyingJobs)
+      add(job, "held", "Its watch's classifier is checking it.");
+    for (const { jobs } of runner.waiting.values())
+      for (const job of jobs)
+        add(job, "held", "Waits for its watch to finish catching up.");
+    wakes.push(...this.dueTimers(runner, agent));
+    const unmatched = runner.held.size + runner.backlog.length;
+    return {
+      ...(paused ? { paused } : {}),
+      wakes: wakes.filter(
+        (wake) =>
+          (!filter.interest || wake.interest_id === filter.interest) &&
+          (!filter.watch || wake.watch === filter.watch),
+      ),
+      ...(unmatched ? { unmatched } : {}),
+    };
+  }
+  /** Each timer occurrence that is due and not running, with what it waits
+   * for, as `dueTimer` would find it. */
+  private dueTimers(runner: Runner, agent: Agent): WakeSummary[] {
+    const now = seconds();
+    const timers = this.host.timers(agent.key);
+    const due: WakeSummary[] = [];
+    for (const object of Object.values(agent.attention)) {
+      const timer = object.value;
+      if (timer.type !== "timer" || !timer.enabled) continue;
+      const state = timerState(timer, timers[object.slug], now);
+      if (now < state.nextDue || timerSpent(timer, state, now)) continue;
+      const member = timer.channel
+        ? this.host.member(agent, { tags: [["h", timer.channel]] })
+        : true;
+      const interest = timer.interest_id;
+      const lanes = [...runner.busy].filter((lane) => lane !== "mention");
+      // Held: waiting on something other than its turn in the lanes.
+      const [waits, reason] = interestPaused(agent.attention, interest)
+        ? ["held", "Its Interest is paused."]
+        : this.host.changing(agent.key)
+          ? ["held", "Waits for an attention change to save."]
+          : member === false
+            ? [
+                "held",
+                "Blocked: the agent is not a member of its delivery channel.",
+              ]
+            : member === undefined
+              ? ["held", "Waits for confirmed destination membership."]
+              : runner.busy.has(`interest/${interest}`) ||
+                  runner.queues.watch.some(
+                    (job) => interestOf(job.trigger) === interest,
+                  )
+                ? [
+                    "queued",
+                    "Waits for its Interest's running and queued wakes.",
+                  ]
+                : lanes.length >= INTEREST_LANES
+                  ? [
+                      "queued",
+                      `Waits for one of the ${INTEREST_LANES} attention lanes.`,
+                    ]
+                  : ["queued", undefined];
+      due.push({
+        id: `${object.slug.replace(/^watch\//, "timer/")}@${state.nextDue}`,
+        watch: object.slug.replace(/^watch\//, ""),
+        interest_id: interest,
+        kind: "timer",
+        state: waits as WakeSummary["state"],
+        due_at: state.nextDue,
+        ...(reason ? { reason } : {}),
+      });
+    }
+    return due.sort((a, b) => (a.due_at ?? 0) - (b.due_at ?? 0));
+  }
+  /** The waiting job wake_list named `id`, with the list that holds it. */
+  private findWake(runner: Runner, agent: Agent, id: string) {
+    const lists: { list: Job[]; waiting?: string }[] = [
+      { list: runner.queues.watch },
+      { list: runner.later },
+      ...[...runner.waiting].map(([waiting, { jobs }]) => ({
+        list: jobs,
+        waiting,
+      })),
+    ];
+    for (const { list, waiting } of lists) {
+      const index = list.findIndex((job) => job.wake === id);
+      const job = list[index];
+      if (job && this.current(runner, agent, job))
+        return { list, index, job, waiting };
+    }
+    return undefined;
+  }
+  /** Takes the job `findWake` found out of its list, with the room it held. */
+  private take(
+    runner: Runner,
+    found: NonNullable<ReturnType<AgentRunners["findWake"]>>,
+  ) {
+    found.list.splice(found.index, 1);
+    if (found.list === runner.queues.watch) {
+      // It was charged to the rate when it queued; a later window owes it
+      // nothing.
+      const rate = runner.rates.watch;
+      if (
+        this.charged.get(found.job) === rate.windowStart &&
+        Date.now() - rate.windowStart < RATE_WINDOW_MS
+      )
+        rate.admitted = Math.max(0, rate.admitted - 1);
+    }
+    if (found.waiting === undefined) return;
+    const waiting = runner.waiting.get(found.waiting);
+    if (!waiting) return;
+    waiting.bytes -= sizeOf((found.job.trigger as WatchTrigger).event);
+    if (!waiting.jobs.length) runner.waiting.delete(found.waiting);
+  }
+  /** A wake's watch must be in `interest`, when one scopes the call. */
+  private wakeScope(wake: WakeSummary | undefined, interest?: string) {
+    if (interest && wake && wake.interest_id !== interest)
+      throw new AttentionError(
+        "wrong-scope",
+        `wake ${wake.id} belongs to Interest ${wake.interest_id}`,
+      );
+  }
+  /** Drops one queued or held event wake, or skips a due timer occurrence,
+   * which then counts as used, as if it ran. A running wake is not stopped. */
+  cancelWake(key: AgentKey, id: string, interest?: string): WakeSummary {
+    const runner = this.runners.get(key);
+    const agent = this.host.agent(key);
+    if (!runner || !agent)
+      throw new AttentionError("not-found", `no wake ${id}`);
+    const listed = this.wakes(key).wakes.find((wake) => wake.id === id);
+    this.wakeScope(listed, interest);
+    if (listed?.state === "running")
+      throw new AttentionError(
+        "invalid-operation",
+        `wake ${id} is running; it can't be cancelled`,
+      );
+    if (listed?.kind === "source")
+      throw new AttentionError(
+        "invalid-operation",
+        `wake ${id} is a source wake; disable its watch instead`,
+      );
+    if (listed?.kind === "timer") {
+      const slug = `watch/${listed.watch}`;
+      const timer = agent.attention[slug]?.value;
+      const saved = this.host.timers(key)[slug];
+      if (timer?.type !== "timer")
+        throw new AttentionError("not-found", `no wake ${id}`);
+      // A pending change may rearm, restart or remove it, as in dueTimer.
+      if (this.host.changing(key))
+        throw new AttentionError(
+          "invalid-operation",
+          `an attention change is saving; try cancelling wake ${id} again`,
+        );
+      const now = seconds();
+      const state = timerState(timer, saved, now);
+      this.host.progress(key, {
+        [slug]: {
+          seen: saved,
+          next: {
+            ...state,
+            used: state.used + 1,
+            nextDue: nextOccurrence(timer, now),
+          },
+        },
+      });
+      void this.drain(runner);
+      return listed;
+    }
+    const ready = this.host.ready(key);
+    const found = ready && this.findWake(runner, ready, id);
+    if (found) this.take(runner, found);
+    else {
+      const classifying = [...runner.classifyingJobs].find(
+        (job) => job.wake === id,
+      );
+      // Listed, it still waits, but only a ready agent's can be taken out.
+      if (!classifying && listed && !ready)
+        throw new AttentionError(
+          "invalid-operation",
+          `${this.wakesPaused(runner, agent) ?? "This agent can't take wakes now."} Try cancelling wake ${id} again once it can.`,
+        );
+      if (!classifying || !listed)
+        throw new AttentionError("not-found", `no wake ${id}`);
+      // Its classifier still settles in order; its result is then dropped.
+      this.cancelled.add(classifying);
+      runner.classifyingJobs.delete(classifying);
+    }
+    if (!listed) throw new AttentionError("not-found", `no wake ${id}`);
+    // Room it took may let held work, or a due timer behind it, in.
+    this.admit(runner);
+    void this.drain(runner);
+    return listed;
+  }
   /** Queues `job`, or drops it when the lane is full; returns whether queued. */
   private enqueue(runner: Runner, job: Job) {
     // Like a tag, a mention a plugin delivered (`deliverMention`) means no
@@ -3376,6 +3676,7 @@ export class AgentRunners {
       return false;
     }
     rate.admitted++;
+    this.charged.set(job, rate.windowStart);
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
     void this.drain(runner);
@@ -3706,6 +4007,7 @@ export class AgentRunners {
     job: Job,
   ) {
     runner.busy.add(lane);
+    if (lane !== "mention") runner.active.set(lane, { job, at: seconds() });
     this.noteWorking();
     if (job.trigger.type === "source") this.sourceJobs.set(job, agent.key);
     const lifetime = runner.controller.signal;
@@ -4191,6 +4493,7 @@ export class AgentRunners {
           );
     void held.then(() => {
       runner.busy.delete(lane);
+      runner.active.delete(lane);
       this.noteWorking();
       void this.drain(runner);
     });
@@ -4891,6 +5194,9 @@ export class AgentRunners {
         interests: (search?: string) => interestIds(record(), search),
         watches: (filter: WatchFilter = {}) =>
           watchSummaries(record(), filter, seconds()),
+        wakes: (filter?: WakeFilter) => this.wakes(key, filter),
+        cancelWake: (id: string, interest?: string) =>
+          this.cancelWake(key, id, interest),
         write: async (
           slug: string,
           value: AttentionValue | null,

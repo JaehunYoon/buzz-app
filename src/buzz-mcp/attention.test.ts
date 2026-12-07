@@ -36,6 +36,10 @@ function agent(options: { classifier?: boolean; enabled?: boolean } = {}) {
     show: (slug, interest) => show(record, slug, now(), interest),
     interests: (search) => interestIds(record, search),
     watches: (filter = {}) => watchSummaries(record, filter, now()),
+    wakes: () => ({ wakes: [] }),
+    cancelWake: (id) => {
+      throw new Error(`not-found: no wake ${id}`);
+    },
     write: async (slug, value, write) => {
       record = await checkedWrite(record, slug, value, write, now());
       return show(record, slug, now());
@@ -198,7 +202,7 @@ describe("the tool list", () => {
     expect(turnNote(client)).not.toContain("<owner-instructions");
   });
 
-  it("has Janet's verbs, and always has the classifier fields", () => {
+  it("has Janet's verbs, then this device's wake verbs, and always has the classifier fields", () => {
     expect(ATTENTION_TOOLS.map((tool) => tool.name)).toEqual([
       "interest_set",
       "interest_show",
@@ -212,12 +216,31 @@ describe("the tool list", () => {
       "watch_rearm",
       "watch_show",
       "watch_list",
+      "wake_list",
+      "wake_cancel",
     ]);
     for (const name of ["watch_add", "watch_update"])
       expect(
         ATTENTION_TOOLS.find((tool) => tool.name === name)?.inputSchema
           .properties,
       ).toHaveProperty("classifier");
+  });
+
+  it("passes wake calls to the host, scoped, and reports its refusals", async () => {
+    const { api, call } = agent();
+    const cancel = vi.spyOn(api, "cancelWake");
+    const wakes = vi.spyOn(api, "wakes");
+    expect(await call("wake_list", { interest: "triage", id: "asks" })).toEqual(
+      {
+        classifier: "unavailable",
+        wakes: [],
+      },
+    );
+    expect(wakes).toHaveBeenCalledWith({ interest: "triage", watch: "asks" });
+    await expect(
+      call("wake_cancel", { wake: "wake-1", interest: "triage" }),
+    ).rejects.toThrow(/not-found: no wake wake-1/);
+    expect(cancel).toHaveBeenCalledWith("wake-1", "triage");
   });
 
   it("refuses an attention call for a client whose host keeps no attention", async () => {

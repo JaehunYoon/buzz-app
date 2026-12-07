@@ -249,6 +249,14 @@ export function appClient(
         check();
         return agent.attention.watches(filter);
       },
+      wakes: (filter) => {
+        check();
+        return agent.attention.wakes(filter);
+      },
+      cancelWake: (id, interest) => {
+        check();
+        return agent.attention.cancelWake(id, interest);
+      },
       show: async (slug, interest) => {
         check();
         const result = await agent.attention.show(slug, interest);
