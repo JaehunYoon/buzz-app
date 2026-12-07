@@ -9080,37 +9080,44 @@ describe("voice seats", () => {
     expect(f.abort.signal.aborted).toBe(false);
     await f.connection.close();
   });
-  it("keeps a running typed turn alive when its seat aborts", async () => {
-    vi.mocked(openVoice).mockImplementationOnce(async (rpc, threadId) => ({
-      input() {},
-      close: async () => {
-        await rpc.request("thread/realtime/stop", { threadId });
-      },
-    }));
-    const f = await seated();
-    await f.runtime.run(f.delivery("typed work"));
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    f.abort.abort();
-    expect(f.sent.some((wire) => wire.method === "thread/realtime/stop")).toBe(
-      true,
-    );
-    await expect(
-      f.runtime.voice(
-        { ...f.seat, signal: new AbortController().signal },
-        f.initial.agent,
-      ),
-    ).rejects.toThrow("already has a voice seat");
-    const result = await f.tool(
-      "send",
-      { text: "still working", audience: "everyone" },
-      0,
-      { threadId: "thread-1", turnId: "turn-1" },
-    );
-    expect(result?.result).toMatchObject({ success: true });
-    expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(false);
-    f.complete(0, "DONE");
-    await f.connection.close();
-  });
+  it.each([false, true])(
+    "keeps a running typed turn alive when its seat aborts (parent session: %s)",
+    async (parentBound) => {
+      vi.mocked(openVoice).mockImplementationOnce(async (rpc, threadId) => ({
+        input() {},
+        close: async () => {
+          await rpc.request("thread/realtime/stop", { threadId });
+        },
+      }));
+      const f = await seated(parentBound ? { resumeOnClose: () => false } : {});
+      await f.runtime.run(f.delivery("typed work"));
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      f.abort.abort();
+      expect(
+        f.sent.some((wire) => wire.method === "thread/realtime/stop"),
+      ).toBe(true);
+      if (parentBound) await f.connection.close();
+      else
+        await expect(
+          f.runtime.voice(
+            { ...f.seat, signal: new AbortController().signal },
+            f.initial.agent,
+          ),
+        ).rejects.toThrow("already has a voice seat");
+      const result = await f.tool(
+        "send",
+        { text: "still working", audience: "everyone" },
+        0,
+        { threadId: "thread-1", turnId: "turn-1" },
+      );
+      expect(result?.result).toMatchObject({ success: true });
+      expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(
+        false,
+      );
+      await f.complete(0, "DONE");
+      await f.connection.close();
+    },
+  );
   it("runs a typed turn on its own picks while a seat is open, idle or queued", async () => {
     const f = await seated();
     const settings = () =>
@@ -13118,63 +13125,75 @@ it("starts a preparing community turn on a new app-server when Huddle speech wil
   }
 });
 
-it("rejects Huddle speech before dispatching a preparing community turn", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const f = fixture();
-  const d = f.delivery("typed in another conversation");
-  const { config } = scoped(d);
-  f.huddleChannels.add("room");
-  const ended = vi.fn();
-  const connection = await join(f, d, { ended });
-  const preparing = deferred<void>();
-  const core = deferred<string | null | undefined>();
-  const spoken = "early-spoken";
-  f.delayedInterruptCompletions.add(spoken);
-  f.core.mockImplementationOnce(() => {
-    preparing.resolve();
-    return core.promise;
-  });
-  try {
-    await f.runtime.run({ ...d, channelId: "other", config });
-    await preparing.promise;
-    f.emit({
-      method: "turn/started",
-      params: { threadId: "thread-1", turn: { id: spoken } },
+it.each(["community", "channel"] as const)(
+  "rejects Huddle speech before dispatching a preparing %s turn",
+  async (scope) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("typed in another conversation");
+    const { config } = scoped(d, scope);
+    f.huddleChannels.add("room");
+    const ended = vi.fn();
+    const connection = await join(f, d, {
+      ended,
+      config,
+      ...(scope === "channel" && {
+        conversation: { channelId: "other" },
+        resumeOnClose: () => false,
+      }),
     });
-    await f.tool(
-      "send",
-      { text: "spoken", audience: "everyone", final: true },
-      -1,
-      {
-        threadId: "thread-1",
-        turnId: spoken,
-      },
-    );
-    expect(f.publish).not.toHaveBeenCalled();
-    expect(ended).toHaveBeenCalledOnce();
-    core.resolve(undefined);
-    vi.useFakeTimers();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.starts()).toHaveLength(0);
-    f.emit({
-      method: "turn/completed",
-      params: {
-        threadId: "thread-1",
-        turn: { id: spoken, status: "interrupted" },
-      },
+    const preparing = deferred<void>();
+    const core = deferred<string | null | undefined>();
+    const spoken = "early-spoken";
+    f.delayedInterruptCompletions.add(spoken);
+    f.core.mockImplementationOnce(() => {
+      preparing.resolve();
+      return core.promise;
     });
-    await vi.advanceTimersByTimeAsync(1_000);
-    vi.useRealTimers();
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    expect(inputText(f.starts()[0])).toContain("typed in another conversation");
-    await f.complete(0, "");
-  } finally {
-    vi.useRealTimers();
-    core.resolve(undefined);
-    f.runtime.dispose();
-    await connection.close();
-  }
-});
+    try {
+      await f.runtime.run({ ...d, channelId: "other", config });
+      await preparing.promise;
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: spoken } },
+      });
+      await f.tool(
+        "send",
+        { text: "spoken", audience: "everyone", final: true },
+        -1,
+        {
+          threadId: "thread-1",
+          turnId: spoken,
+        },
+      );
+      expect(f.publish).not.toHaveBeenCalled();
+      expect(ended).toHaveBeenCalledOnce();
+      core.resolve(undefined);
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.starts()).toHaveLength(0);
+      f.emit({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: spoken, status: "interrupted" },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(inputText(f.starts()[0])).toContain(
+        "typed in another conversation",
+      );
+      await f.complete(0, "");
+    } finally {
+      vi.useRealTimers();
+      core.resolve(undefined);
+      f.runtime.dispose();
+      await connection.close();
+    }
+  },
+);
 
 it.each(["refused", "missing completion", "late terminal"] as const)(
   "drains rejected Huddle speech before starting queued text (%s)",
@@ -14647,55 +14666,64 @@ it("reports an interrupt failure without attaching voice or replacing the sessio
   await f.complete(1);
 });
 
-it("waits for community compaction before opening voice", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const f = fixture();
-  const d = f.delivery("seed");
-  const { config, agent } = scoped(d);
-  let opening: ReturnType<typeof f.runtime.voice> | undefined;
-  let compacted: Promise<void> | undefined;
-  try {
-    await f.runtime.run({ ...d, config });
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    await f.complete(0);
-    await vi.waitFor(() =>
-      expect(f.runtime.sessionState(agent, { channelId: "channel" })).toBe(
-        "idle",
-      ),
-    );
-    compacted = f.runtime.session(agent, { channelId: "channel" }, "compact");
-    await vi.waitFor(() =>
-      expect(f.sent.some((w) => w.method === "thread/compact/start")).toBe(
-        true,
-      ),
-    );
-    const resumed = f.sent.filter((w) => w.method === "thread/resume").length;
-    f.huddleChannels.add("room");
-    opening = join(f, d);
-    vi.useFakeTimers();
-    await vi.advanceTimersByTimeAsync(0);
-    vi.useRealTimers();
-    expect(f.sent.filter((w) => w.method === "thread/resume")).toHaveLength(
-      resumed,
-    );
-  } finally {
-    vi.useRealTimers();
-    f.emit({
-      method: "turn/started",
-      params: { threadId: "thread-1", turn: { id: "compact" } },
-    });
-    f.emit({
-      method: "turn/completed",
-      params: {
-        threadId: "thread-1",
-        turn: { id: "compact", status: "completed" },
-      },
-    });
-    await compacted;
-    await (await opening)?.close();
-    f.runtime.dispose();
-  }
-});
+it.each(["community", "channel"] as const)(
+  "waits for %s compaction before opening voice",
+  async (scope) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("seed");
+    const { config, agent } = scoped(d, scope);
+    let opening: ReturnType<typeof f.runtime.voice> | undefined;
+    let compacted: Promise<void> | undefined;
+    try {
+      await f.runtime.run({ ...d, config });
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      await f.complete(0);
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, { channelId: "channel" })).toBe(
+          "idle",
+        ),
+      );
+      compacted = f.runtime.session(agent, { channelId: "channel" }, "compact");
+      await vi.waitFor(() =>
+        expect(f.sent.some((w) => w.method === "thread/compact/start")).toBe(
+          true,
+        ),
+      );
+      const resumed = f.sent.filter((w) => w.method === "thread/resume").length;
+      f.huddleChannels.add("room");
+      opening = join(f, d, {
+        config,
+        ...(scope === "channel" && {
+          conversation: { channelId: "channel" },
+          resumeOnClose: () => false,
+        }),
+      });
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      expect(f.sent.filter((w) => w.method === "thread/resume")).toHaveLength(
+        resumed,
+      );
+    } finally {
+      vi.useRealTimers();
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "compact" } },
+      });
+      f.emit({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: "compact", status: "completed" },
+        },
+      });
+      await compacted;
+      await (await opening)?.close();
+      f.runtime.dispose();
+    }
+  },
+);
 
 it.each(["mention", "attention"] as const)(
   "keeps structured context after the community Canvas prefix for %s",
@@ -16400,11 +16428,11 @@ it.each([true, false])(
       expect(
         inputText(f.sent.find((wire) => wire.method === "turn/steer")),
       ).toContain("typed follow-up");
-      if (solo && d.trigger.type === "mention") {
+      if (solo) {
         await f.tool(
           "send",
           {
-            request: d.trigger.event.id,
+            channel: "channel",
             audience: "everyone",
             text: "Typed task complete",
             final: true,
