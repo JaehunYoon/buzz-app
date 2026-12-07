@@ -179,6 +179,9 @@ export function createSoloRegionFixture(viewer = "a".repeat(64)) {
     };
   };
   return {
+    root,
+    viewer,
+    origin: "https://fixture.invalid",
     service,
     register,
     navigate(target: OpenTarget) {

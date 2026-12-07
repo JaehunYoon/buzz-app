@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { PluginUi } from "./contract";
+import type { PluginMenuItem, PluginUi } from "./contract";
 import { pluginUi } from "./service";
 
 afterEach(cleanup);
@@ -247,6 +247,117 @@ it("lets a plugin offer actions in a host menu that leads to a dialog", async ()
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.queryByRole("menu")).toBeNull();
   expect(trigger).toHaveFocus();
+});
+
+it("lets a plugin offer view choices in a submenu with check marks", async () => {
+  expect(pluginUi.menuItemKinds).toBe(true);
+  const Menu = pluginUi.Menu ?? fail("Menu was not provided");
+  const opened = vi.fn();
+  const user = userEvent.setup();
+  function Tile() {
+    const [order, setOrder] = useState("plan");
+    const [secondLine, setSecondLine] = useState(true);
+    return h(
+      "div",
+      null,
+      h("output", null, `${order} ${secondLine ? "two lines" : "one line"}`),
+      h(Menu, {
+        "aria-label": "Plan actions",
+        items: [
+          {
+            label: "Open plan",
+            description: "In a side tab",
+            onSelect: opened,
+          },
+          { kind: "separator" },
+          {
+            kind: "submenu",
+            label: "View",
+            items: [
+              {
+                kind: "radio",
+                label: "Order",
+                value: order,
+                onValueChange: setOrder,
+                options: [
+                  { value: "plan", label: "Plan order" },
+                  { value: "attention", label: "Attention first" },
+                ],
+              },
+              { kind: "separator" },
+              {
+                kind: "checkbox",
+                label: "Show second line",
+                checked: secondLine,
+                onCheckedChange: setSecondLine,
+              },
+              { kind: "note", text: "Applies to every task." },
+            ],
+          },
+          // A kind from a newer host is dropped, not shown as a dead action.
+          {
+            kind: "slider",
+            label: "Density",
+            onSelect: opened,
+          } as unknown as PluginMenuItem,
+        ],
+      }),
+    );
+  }
+  render(h(Tile));
+  const trigger = screen.getByRole("button", { name: "Plan actions" });
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  const menu = await screen.findByRole("menu", { name: "Plan actions" });
+  expect(
+    screen.getByRole("menuitem", { name: /^Open plan/ }),
+  ).toHaveTextContent("In a side tab");
+  expect(screen.getByRole("separator")).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Density" })).toBeNull();
+
+  // Arrow keys reach the submenu, open it, and move into its choices.
+  const view = screen.getByRole("menuitem", { name: "View" });
+  await vi.waitFor(() =>
+    expect(screen.getByRole("menuitem", { name: /^Open plan/ })).toHaveFocus(),
+  );
+  await user.keyboard("{ArrowDown}");
+  await vi.waitFor(() => expect(view).toHaveFocus());
+  await user.keyboard("{ArrowRight}");
+  const submenu = await screen.findByRole("menu", { name: "View" });
+  expect(
+    within(submenu).getByRole("group", { name: "Order" }),
+  ).toBeInTheDocument();
+  const radio = (name: string) =>
+    within(submenu).getByRole("menuitemradio", { name });
+  await vi.waitFor(() => expect(radio("Plan order")).toHaveFocus());
+  expect(radio("Plan order")).toBeChecked();
+  expect(within(submenu).getByText("Applies to every task.")).toBeVisible();
+
+  // Choosing keeps the menu open so the new check mark shows.
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(screen.getByRole("status")).toHaveTextContent("attention two lines");
+  expect(radio("Attention first")).toBeChecked();
+  expect(radio("Plan order")).not.toBeChecked();
+  const check = within(submenu).getByRole("menuitemcheckbox", {
+    name: "Show second line",
+  });
+  expect(check).toBeChecked();
+  await user.click(check);
+  expect(screen.getByRole("status")).toHaveTextContent("attention one line");
+  expect(check).not.toBeChecked();
+
+  // Arrow left closes only the submenu; Escape closes the menu.
+  check.focus();
+  await user.keyboard("{ArrowLeft}");
+  await vi.waitFor(() =>
+    expect(screen.queryByRole("menu", { name: "View" })).toBeNull(),
+  );
+  await vi.waitFor(() => expect(view).toHaveFocus());
+  expect(menu).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(trigger).toHaveFocus();
+  expect(opened).not.toHaveBeenCalled();
 });
 
 it("treats plain-JS values of the wrong type as absent", async () => {

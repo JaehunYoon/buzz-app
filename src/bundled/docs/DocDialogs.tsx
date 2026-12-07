@@ -14,8 +14,9 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 import { avatarMedia } from "../../shared/avatar-source";
 import { DocAuthor, DocTime } from "./DocMetadata";
 import readerStyles from "./DocsPage.module.css";
-import { useDocImages, useDocsUi } from "./ui";
-import { docUrl, type Doc } from "./model";
+import { useDocsUi } from "./ui";
+import { DocImageNotice, useDocImages } from "./doc-images";
+import { DOC_BODY_PAGE, docUrl, type Doc, type DocCard } from "./model";
 import type { DocsWorkspace } from "./workspace";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -178,11 +179,13 @@ function useRevisions(
   doc: Doc,
   workspace: DocsWorkspace,
   offset: number,
+  cursor: string | undefined,
   enabled = true,
 ) {
   const [page, setPage] = useState<{
-    revisions: Doc[];
+    revisions: DocCard[];
     more: boolean;
+    nextCursor?: string;
     limited: boolean;
   }>();
   const [error, setError] = useState("");
@@ -194,8 +197,10 @@ function useRevisions(
     const controller = new AbortController();
     setBusy(true);
     setError("");
-    void workspace
-      .history(doc, offset, controller.signal)
+    const request = workspace.historySummaries
+      ? workspace.historySummaries(doc, cursor, controller.signal, offset)
+      : workspace.history(doc, offset, controller.signal);
+    void request
       .then((page) => {
         controller.signal.throwIfAborted();
         setPage(page);
@@ -207,7 +212,7 @@ function useRevisions(
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-  }, [workspace, doc, offset, enabled, attempt]);
+  }, [workspace, doc, offset, cursor, enabled, attempt]);
   return {
     page,
     error,
@@ -258,7 +263,11 @@ export function DocRevisionPreview({
   label: string;
 }) {
   const Markdown = useDocsUi().conversation.Markdown;
-  const images = useDocImages(workspace.session, revision.channel);
+  const { images, notice } = useDocImages({
+    session: workspace.session,
+    markdown: revision.markdown,
+    channel: revision.channel,
+  });
   const authors = useMemo(
     () => [revision.event.pubkey],
     [revision.event.pubkey],
@@ -275,6 +284,7 @@ export function DocRevisionPreview({
           <DocTime doc={revision.event} /> · {revision.revision.slice(0, 8)}
         </p>
       </header>
+      {notice && <DocImageNotice {...notice} />}
       <div className={`${styles.revisionPreview} ${readerStyles.markdown}`}>
         {revision.markdown ? (
           <Markdown
@@ -300,14 +310,16 @@ export function DocHistoryMenu({
 }: {
   doc: Doc;
   workspace: DocsWorkspace;
-  onSelect(revision: string, offset: number): void;
+  onSelect(revision: string): void;
 }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
+  const [cursors, setCursors] = useState<readonly string[]>([]);
   const { page, error, busy, retry } = useRevisions(
     doc,
     workspace,
     offset,
+    cursors[offset / DOC_BODY_PAGE - 1],
     open,
   );
   const authors = useMemo(
@@ -322,7 +334,10 @@ export function DocHistoryMenu({
     <MenuSubmenu
       onOpenChange={(open) => {
         setOpen(open);
-        if (!open) setOffset(0);
+        if (!open) {
+          setOffset(0);
+          setCursors([]);
+        }
       }}
     >
       <MenuSubmenuTrigger>Revision history</MenuSubmenuTrigger>
@@ -362,7 +377,7 @@ export function DocHistoryMenu({
           <MenuItem
             key={revision.revision}
             disabled={busy || !!error}
-            onClick={() => onSelect(revision.revision, offset)}
+            onClick={() => onSelect(revision.revision)}
           >
             <span aria-hidden="true" className="shrink-0">
               <DocAuthor
@@ -406,7 +421,10 @@ export function DocHistoryMenu({
             disabled={busy}
             closeOnClick={false}
             onClick={() => {
-              setOffset(offset + 100);
+              const next = page.nextCursor;
+              if (next)
+                setCursors([...cursors.slice(0, offset / DOC_BODY_PAGE), next]);
+              setOffset(offset + DOC_BODY_PAGE);
             }}
           >
             Load older revisions
@@ -422,7 +440,7 @@ export function DocHistoryMenu({
             disabled={busy}
             closeOnClick={false}
             onClick={() => {
-              setOffset(Math.max(0, offset - 100));
+              setOffset(Math.max(0, offset - DOC_BODY_PAGE));
             }}
           >
             Newer revisions
@@ -455,17 +473,38 @@ export function DocHistory({
   error: string;
   onRestore(revision: Doc): void;
   onClose(): void;
-  selection: { revision?: string; offset?: number };
+  selection: { revision?: string };
   trigger: RefObject<HTMLElement | null>;
 }) {
-  const { page, error, busy, retry } = useRevisions(
-    doc,
-    workspace,
-    selection.offset ?? 0,
-  );
-  const selected = page?.revisions.find(
-    (revision) => revision.revision === selection.revision,
-  );
+  const revision = selection.revision;
+  const { id, channel } = doc;
+  const [loaded, setLoaded] = useState<Doc>();
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(!!revision);
+  const [attempt, retry] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt retries the same revision.
+  useEffect(() => {
+    if (!revision) return;
+    const controller = new AbortController();
+    setBusy(true);
+    setFailure("");
+    setLoaded(undefined);
+    void workspace
+      .revision({ id, channel }, revision, controller.signal)
+      .then((selected) => {
+        controller.signal.throwIfAborted();
+        setLoaded(selected);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setFailure(message(error));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
+    return () => controller.abort();
+  }, [workspace, id, channel, revision, attempt]);
+  const error = revision ? failure : "";
+  const selected = loaded?.revision === revision ? loaded : undefined;
   const [confirm, setConfirm] = useState(false);
   const restoreButton = useRef<HTMLButtonElement>(null);
   return (
@@ -502,13 +541,16 @@ export function DocHistory({
       {error && (
         <>
           <p role="alert">{error}</p>
-          <Button onClick={retry}>Retry history</Button>
+          <Button onClick={() => retry((value) => value + 1)}>
+            Retry history
+          </Button>
         </>
       )}
       {saveError && <p role="alert">{saveError}</p>}
       {busy && <p role="status">Reading revision…</p>}
       {selected && (
         <DocRevisionPreview
+          key={selected.revision}
           revision={selected}
           workspace={workspace}
           label="Selected revision"

@@ -184,6 +184,17 @@ export function parseAttachments(
   return result;
 }
 
+/** Whether `after` differs from `before` only by links rewritten to `<url>`,
+ * the edit a dismissed link preview publishes; it does not mark a message as
+ * edited. */
+function onlyPreviewsRemoved(before: string, after: string) {
+  const plain = (text: string) =>
+    text
+      .replace(/<([a-z][a-z\d+.-]*:[^\s<>]*)>/gi, "$1")
+      .replace(/\[([a-z][a-z\d+.-]*:[^\s\]]*)\]\(\1\)/gi, "$1");
+  return plain(before) === plain(after);
+}
+
 function parseSummary(
   event: EventData | undefined,
 ): Pick<ChannelMessage, "replyCount" | "participants"> {
@@ -370,7 +381,8 @@ export function foldMessages(
     if (cardRoom || event.kind === 48100 || event.kind === 48103) {
       const room = cardRoom ?? huddleRoom(event);
       const lifecycle = huddleLifecycleBody(event);
-      if (!cardRoom && typeof lifecycle?.card_id === "string") continue;
+      if (event.kind === 48100 && typeof lifecycle?.card_id === "string")
+        continue;
       if (!room || room === channelId) continue;
       // End authority is checked with matching starts when cards are collapsed.
       rows.push(
@@ -545,7 +557,19 @@ export function foldMessages(
               }),
             }
           : {}),
-        ...(edits[0] ? { edited: true as const, editId: edits[0].id } : {}),
+        ...(edits.some((edit, index) => {
+          const shown = (item: EventData) => {
+            if (event.kind !== 40002) return item.content;
+            const body = objectBody(item.content)?.content;
+            return typeof body === "string" ? body : item.content;
+          };
+          const before = shown(edits[index + 1] ?? event);
+          const after = shown(edit);
+          return after === before || !onlyPreviewsRemoved(before, after);
+        })
+          ? { edited: true as const }
+          : {}),
+        ...(edits[0] ? { editId: edits[0].id } : {}),
         ...(projected.seams.length ? { attachmentSeams: projected.seams } : {}),
         mentionReferences: freezeArray([
           ...new Set(
@@ -666,10 +690,16 @@ export function collapseHuddleCards(
   // The relay's automatic end may have no thread tags. Keep it as
   // lifecycle evidence without creating a second card in the timeline.
   const roomsWithCards = new Set<string>();
+  const cardLinkedEnds = new Set<string>();
   if (
     rows.some((row) => row.huddle?.state === "ended" && !starts.has(key(row)))
   ) {
     for (const event of events) {
+      if (event.kind === 48103) {
+        if (typeof huddleLifecycleBody(event)?.card_id === "string")
+          cardLinkedEnds.add(event.id);
+        continue;
+      }
       const cardId =
         event.kind === 48100 ? huddleLifecycleBody(event)?.card_id : undefined;
       const room =
@@ -683,7 +713,8 @@ export function collapseHuddleCards(
   const authorized = rows.filter((row) => {
     if (row.huddle?.state !== "ended") return true;
     const start = starts.get(key(row));
-    if (!start && roomsWithCards.has(key(row))) return false;
+    if (!start && (cardLinkedEnds.has(row.id) || roomsWithCards.has(key(row))))
+      return false;
     return (
       row.authorId === relayAuthor ||
       (start?.authorId === row.authorId && start.createdAt <= row.createdAt)

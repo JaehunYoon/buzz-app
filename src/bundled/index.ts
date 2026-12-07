@@ -40,6 +40,8 @@ import gooseManifest from "./goose/manifest.json";
 import * as goose from "./goose";
 import piManifest from "./pi/manifest.json";
 import * as pi from "./pi";
+import acpManifest from "./acp/manifest.json";
+import * as acp from "./acp";
 import channelsManifest from "./channels/manifest.json";
 import githubManifest from "./github/manifest.json";
 import * as channels from "./channels";
@@ -51,6 +53,8 @@ import * as usage from "./usage";
 import inboxManifest from "./inbox/manifest.json";
 import * as inbox from "./inbox";
 import focusManifest from "./focus/manifest.json";
+import communityMarketplaceManifest from "./community-marketplace/manifest.json";
+import * as communityMarketplace from "./community-marketplace";
 import * as focus from "./focus";
 import remindersManifest from "./reminders/manifest.json";
 import * as reminders from "./reminders";
@@ -75,8 +79,12 @@ import * as pluginDevelopment from "./plugin-development";
 import performanceDiagnosticsManifest from "./performance-diagnostics/manifest.json";
 import * as performanceDiagnostics from "./performance-diagnostics";
 
+import bittiesManifest from "./bitties/manifest.json";
+import * as bitties from "./bitties";
 import docsManifest from "./docs/manifest.json";
 import * as docs from "./docs";
+import smartRoutingManifest from "./smart-routing/manifest.json";
+import * as smartRouting from "./smart-routing";
 
 const codexHarness: BundledPlugin = {
   manifest: { ...codexManifest, apiVersion: 1 },
@@ -94,6 +102,19 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     manifest: { ...meshManifest, apiVersion: 1 },
     module: mesh,
     // Opt-in: it reads community membership in the background once enabled.
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...smartRoutingManifest, apiVersion: 1 },
+    module: smartRouting,
+    // Off until it has had more testing. On, it routes only while decisions
+    // can be answered.
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...bittiesManifest, apiVersion: 1 },
+    module: bitties,
+    // Opt-in: turning it on adds a Bitties tab to the avatar picker.
     enabledByDefault: false,
   },
   {
@@ -208,6 +229,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
+    manifest: { ...communityMarketplaceManifest, apiVersion: 1 },
+    module: communityMarketplace,
+    enabledByDefault: false,
+  },
+  {
     manifest: { ...reposManifest, apiVersion: 1 },
     module: repos,
     enabledByDefault: true,
@@ -240,6 +266,13 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...changesetsManifest, apiVersion: 1 },
     module: changesets,
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...acpManifest, apiVersion: 1 },
+    module: acp,
+    // Off by default: its agents run a command the owner types in, so turning
+    // it on is a deliberate choice.
     enabledByDefault: false,
   },
   {

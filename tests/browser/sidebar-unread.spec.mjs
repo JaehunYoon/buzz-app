@@ -5,6 +5,7 @@ import { streamEvidence } from "./stream-evidence.mjs";
 import { open } from "./timeline.mjs";
 import { holdReadingFocus, releaseReadingFocus } from "./reading.mjs";
 import { fixtureAliases } from "../relay-config.ts";
+import { getPublicKey } from "nostr-tools";
 
 // Preserve the failing handoff and capture original-reader delivery on Linux.
 const test = base.extend({
@@ -33,6 +34,11 @@ test.beforeEach(async ({ page, app }) => {
   );
 });
 // Ordinary backlog no longer earns a cue; a peer's mention of the viewer does.
+// A person with no profile event, who never reads as an agent. Her fallback
+// name (f006a18d56) sorts after the fixture names, so the agent 1:1 stays in
+// the first three previews below.
+const SECOND_PERSON = getPublicKey(new Uint8Array(32).fill(6));
+
 const seedMention = (app, community, channel) =>
   app.histories.set(`${community}/${channel}`, [
     ...(app.histories.get(`${community}/${channel}`) ?? []),
@@ -493,6 +499,31 @@ test("at default card heights the edge cue leads to the card's badge for rows pa
   await expect(badge).toHaveCount(0);
 });
 
+test("unread cues follow the open card and reveal rows inside it", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page, app);
+  await list(page)
+    .getByRole("button", { name: /See all in Direct messages/ })
+    .click();
+  const card = list(page).getByRole("region", { name: "Direct messages" });
+  const unread = card.locator('button[data-channel-id="dm-030"]');
+  await expect(cue(page, "below")).toBeVisible();
+  await expect(unread).not.toBeInViewport();
+
+  await cue(page, "below").click();
+  await expect(unread).toBeFocused();
+  await expect(unread).toBeInViewport();
+
+  await unread.hover();
+  await page.mouse.wheel(0, 10000);
+  await expect(cue(page, "above")).toBeVisible();
+  await cue(page, "above").click();
+  await expect(card.locator('button[data-channel-id="dm-090"]')).toBeFocused();
+});
+
 test("conversation stepping enters rows past a card's edge, pinning each in turn", async ({
   page,
   app,
@@ -856,9 +887,11 @@ test.describe("DM preview wiring", () => {
     dmMembers: {
       "dm-a": [0],
       "dm-b": [1],
-      "dm-c": [2],
+      // A person plus an agent: shows the person's face, as a 1:1 would.
+      "dm-c": [SECOND_PERSON, 2],
       "dm-d": [0],
-      "dm-group": [0, 1],
+      // Two people: a group, so no face.
+      "dm-group": [0, SECOND_PERSON],
       "dm-self": [],
     },
   });
@@ -877,8 +910,13 @@ test.describe("DM preview wiring", () => {
       ).toBeAttached();
     const below = cue(page, "below");
     await expect(below.locator("[data-unread-dm]")).toHaveCount(3);
-    // Only 1:1 DMs show a face: not group or self DMs, nor a mention.
+    // A DM shows a face when it names one member: a 1:1, or one person
+    // plus agents. Not group or self DMs, nor a mention.
     const eligible = new Set(["dm-a", "dm-b", "dm-c", "dm-d"]);
+    // The person's face, not the agent's squircle.
+    await expect(
+      row(page, "dm-c").locator("[data-avatar-shape]").first(),
+    ).toHaveAttribute("data-avatar-shape", "circle");
     for (const edge of ["below", "above"]) {
       if (edge === "above")
         await list(page).evaluate((el) => {

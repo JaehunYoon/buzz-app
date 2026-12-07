@@ -56,7 +56,8 @@ export function ComposerAttachments({
   removeGif?(markdown: string): void;
   disabled: boolean;
   remove(id: string): void;
-  retry(id: string): void;
+  /** Without it, failed uploads offer no Retry. */
+  retry?: ((id: string) => void) | undefined;
   /** The section finished animating out after the last item was removed. */
   onExitComplete?: (() => void) | undefined;
 }) {
@@ -247,7 +248,7 @@ function AttachmentItem({
   item: DraftAttachment;
   disabled: boolean;
   remove(id: string): void;
-  retry(id: string): void;
+  retry?: ((id: string) => void) | undefined;
 }) {
   const { instant, appearance } = useItemAppearance();
   const { source, image, video } = useDraftAttachmentSource(item, media);
@@ -270,11 +271,11 @@ function AttachmentItem({
     uploadFailed && item.missingEncoder ? (
       <FfmpegInstall
         file={item.file}
-        disabled={disabled}
+        disabled={disabled || !retry}
         focusAttachment={(button) => {
           (previewButton.current ?? button.closest("li"))?.focus();
         }}
-        retry={() => retry(item.id)}
+        retry={() => retry?.(item.id)}
       />
     ) : undefined;
   const status = {
@@ -336,8 +337,8 @@ function AttachmentItem({
               {!item.unsupported && (
                 <button
                   type="button"
-                  disabled={disabled}
-                  onClick={() => retry(item.id)}
+                  disabled={disabled || !retry}
+                  onClick={() => retry?.(item.id)}
                 >
                   Retry voice note upload
                 </button>
@@ -459,13 +460,13 @@ function AttachmentItem({
             {!item.unsupported && (
               <Button
                 size="sm"
-                disabled={disabled}
+                disabled={disabled || !retry}
                 aria-label={`Retry ${item.file.name}`}
                 onClick={(event) => {
                   // Retry replaces this control. Hand off only focus that it owns.
                   if (document.activeElement === event.currentTarget)
                     previewButton.current?.focus();
-                  retry(item.id);
+                  retry?.(item.id);
                 }}
               >
                 Retry

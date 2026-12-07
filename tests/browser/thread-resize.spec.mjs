@@ -549,7 +549,7 @@ test.describe("exact history resize ownership", () => {
         !route
           .request()
           .postDataJSON()
-          .some((f) => f.depth_limit)
+          .some((f) => f.thread_window)
       )
         return route.continue();
       first = false;
