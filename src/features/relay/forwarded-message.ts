@@ -4,7 +4,12 @@ import {
 } from "../messages/profile-mentions";
 import { profileKey } from "../profiles/target";
 import type { ChannelMessage, Profile } from "./contracts";
-import type { CustomEmoji } from "./emoji";
+import {
+  emojiMatches,
+  linkPart,
+  messageParts,
+  type CustomEmoji,
+} from "./emoji";
 import { workflowLabel } from "./workflow-attribution";
 import type { EventData } from "./events";
 
@@ -107,23 +112,28 @@ export function forwardQuote(snapshot: ForwardSnapshot): string {
     .map((line) => `> ${line}`)
     .join("\n")}`;
 }
-/** The note as literal text, except `:shortcode:` tokens for the custom
- * emoji it carries tags for, which stay readable as emoji. */
-function literalNote(note: string, emoji: ReadonlySet<string>): string {
-  if (!emoji.size) return literal(note);
-  return note
-    .split(/(:[a-zA-Z0-9_-]{1,64}:)/g)
-    .map((part, index) =>
-      index % 2 && emoji.has(part.slice(1, -1).toLowerCase())
-        ? part
-        : literal(part),
-    )
+/** The note as literal text, except the `:shortcode:` ranges the emoji
+ * matcher finds for the custom emoji it carries tags for, outside links. */
+function literalNote(note: string, emoji: readonly CustomEmoji[]): string {
+  if (!emoji.length) return literal(note);
+  return messageParts(note)
+    .map((part) => {
+      if (linkPart(part)) return literal(part);
+      let result = "";
+      let end = 0;
+      for (const match of emojiMatches(part, emoji)) {
+        result += literal(part.slice(end, match.start));
+        result += part.slice(match.start, match.end);
+        end = match.end;
+      }
+      return result + literal(part.slice(end));
+    })
     .join("");
 }
 export function forwardBody(
   snapshot: ForwardSnapshot,
   note: string,
-  emoji: ReadonlySet<string> = new Set(),
+  emoji: readonly CustomEmoji[] = [],
 ): string {
   return [literalNote(note.trim(), emoji), forwardQuote(snapshot)]
     .filter(Boolean)

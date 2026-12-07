@@ -27,7 +27,7 @@ function setup(
   events: EventData[] = [original],
   allowed = true,
   profiles: ReadonlyMap<string, Profile> = new Map(),
-  emoji: readonly CustomEmoji[] = [],
+  emoji: readonly CustomEmoji[] | (() => never) = [],
 ) {
   const writer = {
     kinds: [9],
@@ -42,7 +42,8 @@ function setup(
     outbox,
     forwarder.pubkey,
     (id) => events.find((event) => event.id === id),
-    (content) => contentEmojiTags(content, emoji),
+    (content) =>
+      typeof emoji === "function" ? emoji() : contentEmojiTags(content, emoji),
     () => {},
     () => allowed,
     "https://relay.example",
@@ -579,3 +580,33 @@ it.each([false, true])(
     ]);
   },
 );
+
+it("escapes around the emoji matcher's own ranges, including overlapping shortcodes and links", () => {
+  const emoji = [{ shortcode: "b-c", url: "https://example.org/b-c.png" }];
+  const snapshot = { ...snapshotMessage(setup().row, "Author"), content: "" };
+  const body = (note: string) =>
+    forwardBody(snapshot, note, emoji).split("\n\n")[0];
+  expect(body(":a:b-c:")).toBe(":a:b-c:");
+  expect(body("x_y :B-C: *bold*")).toBe("x\\_y :B-C: \\*bold\\*");
+  expect(body("https://example.org/:b-c: :b-c:")).toBe(
+    "https://example\\.org/:b\\-c: :b-c:",
+  );
+});
+it("checks a forward without the emoji catalog, which only a send needs", async () => {
+  const { messages, row, outbox, writer } = setup(
+    [original],
+    true,
+    new Map(),
+    () => {
+      throw new Error("Community emoji isn't ready.");
+    },
+  );
+  expect(
+    messages.forwardProblem("destination", row, "Author", "see :lets-go:"),
+  ).toBeUndefined();
+  await outbox.ready();
+  expect(() =>
+    messages.forward("destination", row, "Author", "see :lets-go:"),
+  ).toThrow("Community emoji isn't ready.");
+  expect(writer.publish).not.toHaveBeenCalled();
+});
