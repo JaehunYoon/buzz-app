@@ -75,6 +75,9 @@ function setup(
     beforePublish?(event: RelayEvent): Promise<void> | void;
     /** The real sync owner over this relay, instead of a no-op. */
     realSync?: boolean;
+    /** While `failing.head`, reads of a head fail, and with `failing.stale`
+     * they return that older head; history reads still work. */
+    failing?: { head: boolean; stale?: RelayEvent | undefined };
     /** A team config channel's members, as the relay reports them now. */
     team?: { id: string; channel: string; head: RelayEvent; members: string[] };
   } = {},
@@ -96,6 +99,8 @@ function setup(
     if (filter?.kinds?.includes(39000))
       return channelState(filter["#d"]?.[0] ?? "");
     if (filter?.["#P"]) return [];
+    if (options.failing?.stale) return [options.failing.stale];
+    if (options.failing?.head) throw new Error("Relay timed out");
     const team = options.team;
     if (team && filter?.["#d"]?.[0] === tag(team.head, "d")) return [team.head];
     const head = heads.get(filter?.["#d"]?.[0] ?? "");
@@ -910,10 +915,15 @@ describe("another device's agent", () => {
 
 describe("a revision this device sent", () => {
   it("reads as current while it is the head, superseded once history shows it replaced, and unknown without evidence", async () => {
-    const f = setup();
+    const failing: { head: boolean; stale?: RelayEvent | undefined } = {
+      head: false,
+    };
+    const f = setup({ failing });
     await f.configs.attach([agent]);
     const d = await artifactD("buzz.agent.instructions", channel);
     const headId = () => f.heads.get(d)?.id ?? null;
+    const before = f.heads.get(d);
+    if (!before) throw new Error("No head before the save");
     const first = await f.configs.save(
       agent,
       { instructions: "first" },
@@ -924,6 +934,20 @@ describe("a revision this device sent", () => {
     expect(await f.configs.instructionsRevision(agent.pubkey, sent)).toBe(
       "current",
     );
+    // Its head unreadable, history shows only that it was accepted, not that
+    // anything replaced it.
+    failing.head = true;
+    expect(await f.configs.instructionsRevision(agent.pubkey, sent)).toBe(
+      "unknown",
+    );
+    // Its head read just before it was accepted, and its history just after:
+    // the older head isn't one that came after it.
+    failing.stale = before;
+    expect(await f.configs.instructionsRevision(agent.pubkey, sent)).toBe(
+      "unknown",
+    );
+    failing.head = false;
+    failing.stale = undefined;
     await f.configs.save(
       agent,
       { instructions: "second" },

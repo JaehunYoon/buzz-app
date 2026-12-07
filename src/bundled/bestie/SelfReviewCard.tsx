@@ -36,9 +36,11 @@ export function SelfReviewCard({
         ? "Applied to Bestie's instructions, which have changed again since."
         : proposal.state === "conflict"
           ? "Bestie's instructions changed since this was suggested, so nothing was applied."
-          : proposal.state === "unknown" || proposal.state === "applying"
-            ? "Sent. Buzz is waiting to learn whether the relay saved it, and won't send it again."
-            : undefined;
+          : proposal.state === "applying"
+            ? "Applying…"
+            : proposal.state === "unknown"
+              ? "Buzz couldn't confirm whether this was saved, and won't send it again. It updates once the relay shows it."
+              : undefined;
   return (
     <section
       aria-label="Suggested rule from Self-review"

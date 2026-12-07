@@ -679,17 +679,23 @@ export function agentConfigs(
       return results;
     },
     /** What the relay shows of the agent's instructions revision
-     * `revision`: `current`, the head; `superseded`, accepted and since
-     * replaced, as its history shows; otherwise `unknown`, which proves
-     * nothing either way. */
+     * `revision`: `current`, the head; `superseded`, a later revision whose
+     * `prev` is it, in the head or its history; otherwise `unknown`, which
+     * proves nothing either way. That a revision is in the history shows
+     * only that it was accepted, not that one came after it. */
     async instructionsRevision(pubkey: string, revision: string) {
       const local = sidesOf.get(pubkey)?.get("instructions");
       if (!local) return "unknown" as const;
       const { channel, d } = local.expected;
+      const after = (event: RelayEvent) =>
+        event.tags.some(
+          ([name, value]) => name === "prev" && value === revision,
+        );
       const head = await readHead(input.read, channel, d, signal).catch(
         () => undefined,
       );
       if (head?.id === revision) return "current" as const;
+      if (head && after(head)) return "superseded" as const;
       const history = await input
         .read(
           [
@@ -704,7 +710,7 @@ export function agentConfigs(
           { signal },
         )
         .catch(() => []);
-      return history.some((event) => event.id === revision)
+      return history.some(after)
         ? ("superseded" as const)
         : ("unknown" as const);
     },

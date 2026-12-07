@@ -184,7 +184,9 @@ are there.
   the Attention plugin on, and Claude with a saved API key or Pi with a
   provider; Codex and Goose can't run it yet, and the switch says so before it
   saves anything. Each occurrence is claimed once across programs sharing this
-  machine's agent store, with a new token for each attempt, so it makes at
+  machine's agent store, with a new token for each attempt, and a claim is
+  kept until the saved schedule moves past its occurrence. A claimed
+  occurrence runs only while it is still the saved next one. So it makes at
   most one paid call, even when its record didn't save after one, with no tools,
   to Bestie's own model. A review missed while Buzz was closed runs once on the
   next open.
@@ -225,8 +227,9 @@ are there.
   signed revision before sending it. A result it couldn't confirm, or an
   Apply a closed program left mid-send, is shown as sent, is never sent
   again, and is settled only from what the relay shows of that revision:
-  the head, applied; in its history, applied and since changed again;
-  otherwise it stays as sent. An Apply that closed before signing sent
+  the head, applied; a later revision whose `prev` is it, in the head or
+  its history, applied and since changed again; otherwise, a head it can't
+  read included, it stays as sent. An Apply that closed before signing sent
   nothing and waits for the owner again. An app without this card shows no
   suggestion. Off stops reviews and removes the Interest only, so the
   lessons stay. Its id is `review.daily`.

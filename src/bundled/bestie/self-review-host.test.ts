@@ -324,9 +324,18 @@ it("runs one paid review for each occurrence, whichever of two programs on this 
   });
 });
 
-it("runs no second paid review for an occurrence it already ran when its record couldn't be saved", async () => {
+it("runs no second paid review for an occurrence it already ran when its record couldn't be saved, however long ago it was due", async () => {
+  for (const missed of [60, 8 * 86_400]) {
+    await secondTry(missed);
+  }
+});
+
+async function secondTry(missed: number) {
   const base = memoryStorage();
-  await base.set(recordKey(BOT), due());
+  await base.set(
+    recordKey(BOT),
+    due({ nextDue: Math.floor(Date.now() / 1000) - missed }),
+  );
   let full = false;
   // The disk refuses Self-review's record for a while: the review runs and
   // is paid for, but nothing says so.
@@ -343,8 +352,8 @@ it("runs no second paid review for an occurrence it already ran when its record 
   const { review, model } = start(c, h);
   await vi.waitFor(() => expect(model.complete).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(review.status(bestie()).running).toBe(false));
-  const missed = readRecord(store, BOT).nextDue;
-  expect(missed).toBeLessThan(Math.floor(Date.now() / 1000));
+  const stuck = readRecord(store, BOT).nextDue;
+  expect(stuck).toBeLessThan(Math.floor(Date.now() / 1000));
   // Saved again, the same occurrence is due by its record, but it was
   // claimed: it moves on to the next 4 AM without a second run.
   full = false;
@@ -353,6 +362,31 @@ it("runs no second paid review for an occurrence it already ran when its record 
     expect(readRecord(store, BOT).nextDue).toBe(nextHour(4, new Date())),
   );
   expect(model.complete).toHaveBeenCalledTimes(1);
+}
+
+it("runs nothing for an occurrence another program moved the schedule on from just as this one claimed it", async () => {
+  const base = memoryStorage();
+  await base.set(recordKey(BOT), due());
+  const later = nextHour(4, new Date());
+  // Another program finished that occurrence and saved the next one, right
+  // after this program's claim.
+  const store: AgentStore = {
+    ...base,
+    add: async (key, value) => {
+      const kept = await base.add(key, value);
+      await base.set(
+        recordKey(BOT),
+        JSON.stringify({ ...readRecord(base, BOT), nextDue: later }),
+      );
+      return kept;
+    },
+  };
+  const c = community();
+  const h = host(store);
+  const { model } = start(c, h);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(model.complete).not.toHaveBeenCalled();
+  expect(readRecord(store, BOT).nextDue).toBe(later);
 });
 
 it("removes the core link when the agent deletes its lessons note with its own memory tools, keeps its lessons out of later reviews, and keeps Remove while Off", async () => {

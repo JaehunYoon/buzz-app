@@ -251,6 +251,13 @@ export function startSelfReview(
       notify();
       return;
     }
+    // Claimed, the occurrence must still be the saved next one: a due another
+    // program has moved on from, or that can't be read, runs nothing.
+    const saved = await loadRecord(store, key).catch(() => undefined);
+    if (saved?.nextDue !== due) {
+      notify();
+      return;
+    }
     const why = await unavailable(agent).catch(
       (error: unknown) => `Couldn't check: ${message(error)}`,
     );
@@ -310,13 +317,21 @@ export function startSelfReview(
     }
   }
 
-  /** Takes away this agent's occurrence claims older than a week. */
+  /** Takes away this agent's occurrence claims older than a week, once its
+   * saved schedule has moved past them: a claim whose occurrence is still
+   * the saved next one, as when its record didn't save, stays. */
   async function forgetClaims(key: string) {
+    const record = await loadRecord(store, key).catch(() => undefined);
+    if (!record) return;
     const prefix = `${recordKey(key)}/occurrence/`;
     const claims = await store.scan(prefix).catch(() => ({}));
     for (const name of Object.keys(claims)) {
       const due = Number(name.slice(prefix.length));
-      if (Number.isFinite(due) && now() - due > CLAIM_SECS)
+      if (
+        Number.isFinite(due) &&
+        now() - due > CLAIM_SECS &&
+        (record.nextDue === undefined || due < record.nextDue)
+      )
         await store.set(name, null).catch(() => undefined);
     }
   }
