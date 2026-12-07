@@ -305,10 +305,17 @@ it("bounds stalled relay writes and resumes after the outbox drains", async () =
         return { cancel() {} };
       },
     } as unknown as Speech;
-    let pending: { event: { id: string; tags: string[][] } }[] = [];
+    const stale = Array.from({ length: 8 }, (_, index) => ({
+      delivery: index % 2 ? "failed" : "unknown",
+      event: {
+        id: `stale-${index}`,
+        tags: [["buzz:message-source", "huddle-transcript"]],
+      },
+    }));
+    let pending = [...stale];
     const send = vi.fn((input: { tags: string[][] }) => {
       const id = crypto.randomUUID();
-      pending.push({ event: { ...input, id } });
+      pending.push({ delivery: "sending", event: { ...input, id } });
       return id;
     });
     let online = false;
@@ -334,16 +341,17 @@ it("bounds stalled relay writes and resumes after the outbox drains", async () =
     );
     for (let i = 0; i < 260; i++)
       options?.continuous?.onItem(String(i), { final: `Utterance ${i}` });
-    expect(pending.length).toBeGreaterThan(0);
-    expect(pending.length).toBeLessThanOrEqual(8);
+    expect(
+      pending.filter(({ delivery }) => delivery === "sending"),
+    ).toHaveLength(8);
     expect(report).toHaveBeenCalled();
     const written = send.mock.calls.length;
     online = true;
-    pending = [];
+    pending = [...stale];
     options?.continuous?.onItem("recovery", { final: "The relay is back." });
     expect(send).toHaveBeenCalledTimes(written + 1);
     expect(delivered).toHaveBeenCalledTimes(written + 1);
-    expect(pending).toHaveLength(0);
+    expect(pending).toEqual(stale);
   } finally {
     controller.abort();
   }

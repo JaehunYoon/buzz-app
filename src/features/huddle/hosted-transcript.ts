@@ -35,13 +35,18 @@ export function startHostedHuddleTranscript(
   active: () => boolean,
   live: () => boolean,
   report: (error: unknown) => void,
+  fatal = report,
 ) {
   const backend = speech.backend();
   const outbox = session.outbox;
-  if (!outbox || !active()) return;
+  if (!active()) return;
+  if (!outbox) {
+    fatal("The Huddle’s transcript destination is unavailable.");
+    return;
+  }
   const inputTrack = track();
   if (!inputTrack) {
-    report("The microphone audio track is unavailable for transcription.");
+    fatal("The microphone audio track is unavailable for transcription.");
     return;
   }
   let reportedBacklog = false;
@@ -49,7 +54,8 @@ export function startHostedHuddleTranscript(
     const pending = outbox
       .snapshot()
       .filter(
-        ({ event }) =>
+        ({ event, delivery }) =>
+          (delivery === "sending" || delivery === "accepted") &&
           event.id !== replacing &&
           event.tags.some(
             ([tag, value]) =>
@@ -113,7 +119,7 @@ export function startHostedHuddleTranscript(
     healthy = false;
     for (const feed of feeds) cancel(feed);
     current = standby = undefined;
-    if (!signal.aborted) report(error);
+    if (!signal.aborted) fatal(error);
   };
   const renew = (feed: SpeechFeed, delay: number) => {
     feed.renewal = setTimeout(() => {
@@ -316,10 +322,15 @@ export function startHostedHuddleTranscript(
         }
         if (feed !== current) return;
         current = undefined;
+        const hadBufferedSpeech = voiced > 0;
         voiced = silence = duration = 0;
         if (finished || !healthy || signal.aborted) return;
         if (standby || (feed.expiresAt && Date.now() >= feed.expiresAt)) {
-          waitingForRenewal = true;
+          waitingForRenewal = !hadBufferedSpeech;
+          if (hadBufferedSpeech)
+            report(
+              "Some microphone audio could not be transcribed during speech connection renewal.",
+            );
           if (!standby) queueMicrotask(() => start(true));
         } else fail("The hosted transcription connection closed early.");
       },
