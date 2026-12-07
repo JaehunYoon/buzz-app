@@ -111,13 +111,23 @@ export class SoloNavigationService extends Service implements SoloNavigation {
   >();
   private refreshing = false;
   private refreshAgain = false;
+  private readonly plugins:
+    | Pick<PluginManager, "snapshot" | "subscribe">
+    | undefined;
 
   constructor(
     ctx: Context,
     private readonly relay: RelayData,
-    private readonly plugins?: Pick<PluginManager, "snapshot" | "subscribe">,
+    plugins?: Pick<PluginManager, "snapshot" | "subscribe">,
   ) {
     super(ctx, "soloNavigation");
+    // Only these two: cordis hands plugins a proxy that reads any data
+    // property, so a field holding the whole manager would give any plugin
+    // its install, enable and remove methods.
+    this.plugins = plugins && {
+      snapshot: () => plugins.snapshot(),
+      subscribe: (listener) => plugins.subscribe(listener),
+    };
     this.workspaces = createSoloWorkspaces(
       (binding) =>
         sameBinding(this.binding, binding)

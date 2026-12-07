@@ -374,6 +374,7 @@ impl AppAgentHost {
     /// The agent in the community at `relay`, if it still has its key there.
     /// One deleted elsewhere loses its cached key.
     async fn agent(&self, pubkey: String, relay: String) -> Result<AppAgent, String> {
+        crate::relay_policy::allowed(&relay)?;
         let host = self.clone();
         blocking(move || {
             let agent = host.agents.clone()?.get(&pubkey, &relay);
@@ -654,6 +655,7 @@ pub(crate) async fn app_agent_create(
     agent_type: String,
     name: String,
 ) -> Result<AppAgentSummary, String> {
+    crate::relay_policy::allowed(&destination)?;
     let agents = state.agents.clone()?;
     let prepared = AppAgents::prepare(&destination, &owner, &agent_type, &name)?;
     let auth = identity
@@ -766,6 +768,7 @@ pub(crate) async fn app_agent_port(
     agent_type: String,
     converted_picture: Option<ConvertedPicture>,
 ) -> Result<Ported, String> {
+    crate::relay_policy::allowed(&destination)?;
     // Unavailable storage refuses before the old store gives up its key.
     state.agents.clone()?;
     let old = state.old.clone()?;
@@ -873,6 +876,8 @@ pub(crate) async fn app_agent_join(
     destination: String,
     picture: Option<String>,
 ) -> Result<AppAgentSummary, String> {
+    crate::relay_policy::allowed(&from)?;
+    crate::relay_policy::allowed(&destination)?;
     let host = state.inner().clone();
     blocking(move || {
         // Held so no first key read meets this write in the credential store.

@@ -42,6 +42,10 @@ const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
     message: "Something went wrong in Buzz while looking up this community.",
     retry: true,
   },
+  blocked: {
+    message: "This relay is not allowed by this build’s relay policy.",
+    retry: false,
+  },
 };
 
 /**

@@ -19,6 +19,9 @@ mod enterprise_relay_url;
 mod federated_identity_config;
 #[path = "src/nsec_backup_config.rs"]
 mod nsec_backup_config;
+#[allow(dead_code)]
+#[path = "src/relay_policy.rs"]
+mod relay_policy;
 #[path = "src/update_channel_config.rs"]
 #[allow(dead_code)]
 mod update_channel_config;
@@ -29,6 +32,20 @@ fn main() {
         std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"),
     );
     build_identity::configure_native_build(&root);
+    const POLICY: &str = "BUZZ_BUILD_RELAY_POLICY";
+    println!("cargo:rerun-if-env-changed={POLICY}");
+    let policy = match std::env::var(POLICY) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => panic!("BUZZ_BUILD_RELAY_POLICY must be valid UTF-8"),
+    };
+    relay_policy::RelayPolicy::parse(policy.as_deref()).unwrap_or_else(|error| panic!("{error}"));
+    if let Some(policy) = policy {
+        // Cargo directives occupy one line even when the input JSON is formatted.
+        let value: serde_json::Value =
+            serde_json::from_str(&policy).expect("Validated relay policy");
+        println!("cargo:rustc-env={POLICY}={value}");
+    }
     configure_nsec_backup();
     configure_federated_identity();
     configure_enterprise_auth();
@@ -288,6 +305,9 @@ fn main() {
             "app_agent_release",
             "agent_env_status",
             "agent_env_set",
+            "agent_mcp_env_status",
+            "agent_mcp_env_values",
+            "agent_mcp_env_set",
             "claude_api_key_status",
             "claude_api_key_set",
             "claude_api_key_clear",

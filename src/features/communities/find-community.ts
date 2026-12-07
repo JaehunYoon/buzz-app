@@ -1,6 +1,7 @@
 import { isTransientFailure } from "../relay/errors";
 import { nativeRelayRequest, relaySelf } from "../relay/native";
 import { communityIcon } from "./community-icon";
+import { assertRelayAllowed } from "./destination";
 import { joinPolicy, type JoinPolicy } from "./join-policy";
 
 /** Public relay metadata available before admission; no owner or member count. */
@@ -19,7 +20,8 @@ export type FindFailure =
   | "unreachable"
   | "not-buzz"
   | "no-community"
-  | "unexpected";
+  | "unexpected"
+  | "blocked";
 
 /**
  * `failure` picks the user-facing copy. `detail` says which read went wrong,
@@ -75,6 +77,12 @@ export async function findCommunity(
   request: RelayFetch,
   signal: AbortSignal,
 ): Promise<FoundCommunity> {
+  // Refused before any request, so it is never mistaken for a network failure.
+  try {
+    assertRelayAllowed(url);
+  } catch {
+    throw new FindCommunityError("blocked");
+  }
   // The native request bounds the wait (10 s connect, 30 s total); IPC cannot
   // end it sooner.
   const get = (path: string) =>
