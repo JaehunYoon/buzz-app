@@ -214,6 +214,13 @@ it("offers only legacy authority when the relay lacks community moderation", asy
   expect(grantOnly.offered(member)).toEqual([]);
 });
 
+it("retains channel-local removal when the relay supports community moderation", async () => {
+  const channelAdmin = await setup("member", [], undefined, {
+    viewerRole: "admin",
+  });
+  expect(channelAdmin.offered(member)).toEqual(["Remove message"]);
+});
+
 it("removes a message and times out its author through the community", async () => {
   const h = await setup("owner");
   request.mockResolvedValue({ accepted: true });

@@ -27,38 +27,42 @@ export const apply: PluginModule["apply"] = (ctx) => {
     session: RelaySession,
   ) => {
     const connection = relay.snapshot();
-    const state = membership.snapshot();
     if (
       connection.status !== "ready" ||
       connection.session !== session ||
       !connection.scope ||
-      state.status !== "ready" ||
-      !state.members ||
       message.authorId === connection.viewer ||
       (message.delivery && !["accepted", "seen"].includes(message.delivery))
     )
       return undefined;
-    const member = (pubkey: string | undefined) =>
-      state.members?.find((item) => item.pubkey === pubkey);
-    const actor = member(connection.viewer);
-    const target = member(message.authorId);
-    if (!session.communityModeration) {
-      if (mode === "remove") {
-        const channel = session.channels.get?.(message.channelId);
-        if (
-          !channel ||
-          channel.cached ||
-          channel.readOnly ||
-          (channel.viewerRole !== "owner" && channel.viewerRole !== "admin")
-        )
-          return undefined;
-        return communityFromScope(connection.scope) ?? undefined;
-      }
-      if (actor?.role !== "owner" && actor?.role !== "admin") return undefined;
+    const community = communityFromScope(connection.scope) ?? undefined;
+    if (mode === "remove") {
+      const channel = session.channels.get?.(message.channelId);
+      if (
+        channel &&
+        !channel.cached &&
+        !channel.readOnly &&
+        (channel.viewerRole === "owner" || channel.viewerRole === "admin")
+      )
+        return community;
+      if (!session.communityModeration) return undefined;
     }
-    return mayModerate(mode, actor, target)
-      ? (communityFromScope(connection.scope) ?? undefined)
-      : undefined;
+
+    const state = membership.snapshot();
+    if (state.status !== "ready" || !state.members) return undefined;
+    const actor = state.members.find(
+      (item) => item.pubkey === connection.viewer,
+    );
+    const target = state.members.find(
+      (item) => item.pubkey === message.authorId,
+    );
+    if (
+      !session.communityModeration &&
+      actor?.role !== "owner" &&
+      actor?.role !== "admin"
+    )
+      return undefined;
+    return mayModerate(mode, actor, target) ? community : undefined;
   };
   for (const [mode, title, Icon] of [
     ["remove", "Remove message", TrashIcon],
@@ -74,9 +78,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         const stopMembership = membership.subscribe(listener);
         const connection = relay.snapshot();
         const stopChannels =
-          mode === "remove" &&
-          connection.status === "ready" &&
-          !connection.session.communityModeration
+          mode === "remove" && connection.status === "ready"
             ? connection.session.channels.subscribeList(listener)
             : undefined;
         return () => {
