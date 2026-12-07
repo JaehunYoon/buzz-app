@@ -75,7 +75,9 @@ async function harness(
     communityAliases: fixtureAliases,
     identity: () => key,
     socketFactory: socket.factory,
-    authority: async () => ({ relayAuthor: viewer, ...capabilities }),
+    ...(capabilities === null
+      ? {}
+      : { authority: async () => ({ relayAuthor: viewer, ...capabilities }) }),
     upstreamFetch: async (url, init) => {
       const upstreamUrl = String(url);
       const authorization = new Headers(init?.headers).get("Authorization");
@@ -526,6 +528,29 @@ test.each([
       const response = await h.get("icon-info");
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual(discovery);
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+test.each([
+  ["legacy", [], undefined],
+  ["grants-only", ["buzz-community-maintainers"], undefined],
+  ["moderation", ["buzz-community-moderation"], true],
+])(
+  "discovers community moderation on a %s relay through the browser transport",
+  async (_label, supported_extensions, expected) => {
+    const h = await harness(
+      ({ url }, _count, event) =>
+        url === fixtureRelayUrl
+          ? Response.json({ self: event.pubkey, supported_extensions })
+          : Response.json([]),
+      null,
+    );
+    try {
+      const transport = await connectBrokerTransport(h.base);
+      expect(transport.communityModeration).toBe(expected);
     } finally {
       await h.close();
     }

@@ -249,6 +249,18 @@ it("reads back expired delivery with strong consistency without re-signing or pu
   ).toBe(false);
 });
 it.each([
+  [["buzz-community-maintainers"], undefined],
+  [["buzz-community-maintainers", "buzz-community-moderation"], true],
+])(
+  "reads community moderation from the native relay document: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect((await connectNativeTransport(community)).communityModeration).toBe(
+      expected,
+    );
+  },
+);
+it.each([
   [[], undefined],
   [["buzz-official-channels"], true],
 ])(

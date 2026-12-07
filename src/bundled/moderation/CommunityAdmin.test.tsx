@@ -86,19 +86,19 @@ it("offers only actions the relay permission matrix allows", () => {
     role,
     grants,
   });
-  expect(allowedActions("owner", m("member"), false, true)).toEqual([
+  expect(allowedActions("owner", m("member"), false, true, true)).toEqual([
     "promote",
     "appoint-maintainer",
     "appoint-moderator",
     "remove",
   ]);
-  expect(allowedActions("owner", m("admin"), false, true)).toEqual([
+  expect(allowedActions("owner", m("admin"), false, true, true)).toEqual([
     "demote",
     "remove",
   ]);
-  expect(allowedActions("owner", m("owner"), false, true)).toEqual([]);
-  expect(allowedActions("owner", m("admin"), true, true)).toEqual([]);
-  expect(allowedActions("admin", m("member"), false, true)).toEqual([
+  expect(allowedActions("owner", m("owner"), false, true, true)).toEqual([]);
+  expect(allowedActions("owner", m("admin"), true, true, true)).toEqual([]);
+  expect(allowedActions("admin", m("member"), false, true, true)).toEqual([
     "appoint-maintainer",
     "appoint-moderator",
     "remove",
@@ -109,11 +109,12 @@ it("offers only actions the relay permission matrix allows", () => {
       m("member", ["maintainer", "moderator"]),
       false,
       true,
+      true,
     ),
   ).toEqual(["remove-maintainer", "remove-moderator", "remove"]);
-  expect(allowedActions("admin", m("admin"), false, true)).toEqual([]);
-  expect(allowedActions("member", m("member"), false, true)).toEqual([]);
-  expect(allowedActions(undefined, m("member"), false, true)).toEqual([]);
+  expect(allowedActions("admin", m("admin"), false, true, true)).toEqual([]);
+  expect(allowedActions("member", m("member"), false, true, true)).toEqual([]);
+  expect(allowedActions(undefined, m("member"), false, true, true)).toEqual([]);
 });
 
 function relay(
@@ -122,6 +123,7 @@ function relay(
   profiles = new Map<string, { name: string; picture?: string }>(),
   people: { pubkey: string; name: string }[] = [],
   community = "https://primary.example",
+  communityModeration = true,
 ) {
   const read = vi.fn(async () => events);
   const live = new Set<
@@ -129,6 +131,7 @@ function relay(
   >();
   const session = {
     relayAuthor: relayKey,
+    communityModeration,
     subscribeLive: (
       listener: (batch: { events: ReturnType<typeof snapshot>[] }) => void,
     ) => {
@@ -310,11 +313,22 @@ it("confirms member removal and shows the relay's refusal", async () => {
 });
 
 it.each([
-  ["legacy", [], false],
-  ["grants-only", ["buzz-community-maintainers"], true],
+  ["legacy", [], false, ["Remove"]],
+  [
+    "grants-only",
+    ["buzz-community-maintainers"],
+    false,
+    ["Make maintainer", "Remove"],
+  ],
+  [
+    "moderation",
+    ["buzz-community-maintainers"],
+    true,
+    ["Make maintainer", "Make moderator", "Remove"],
+  ],
 ] as const)(
   "only offers supported writes on a %s relay",
-  async (name, extensions, grants) => {
+  async (name, extensions, communityModeration, expectedActions) => {
     const user = userEvent.setup();
     const calls = broker({
       "icon-info": () => Response.json({ supported_extensions: extensions }),
@@ -325,6 +339,7 @@ it.each([
       undefined,
       undefined,
       `https://${name}.example`,
+      communityModeration,
     );
     render(<CommunityAdmin relay={data} active={() => true} />);
     const choice = await screen.findByRole("button", {
@@ -334,11 +349,7 @@ it.each([
     await user.click(screen.getByRole("button", { name: /^Actions for / }));
     expect(
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
-    ).toEqual(
-      grants
-        ? ["Make maintainer", "Make moderator", "Remove"]
-        : ["Make moderator", "Remove"],
-    );
+    ).toEqual(expectedActions);
     expect(choice).toBeDisabled();
     expect(
       calls.some(({ route }) => route === "settings" || route === "member"),

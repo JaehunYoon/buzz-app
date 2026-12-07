@@ -2921,6 +2921,7 @@ export function createRelaySession(
   const readArtifactSummaries = transport?.artifactSummaries;
   const session = Object.freeze({
     lifetimeSignal: lifetime.signal,
+    communityModeration: transport?.communityModeration === true,
     artifactIncremental: transport?.artifactIncremental,
     artifactSummaries: readArtifactSummaries
       ? ((async (filter, signal, priority) => {

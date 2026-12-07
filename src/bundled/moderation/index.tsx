@@ -40,11 +40,23 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return undefined;
     const member = (pubkey: string | undefined) =>
       state.members?.find((item) => item.pubkey === pubkey);
-    return mayModerate(
-      mode,
-      member(connection.viewer),
-      member(message.authorId),
-    )
+    const actor = member(connection.viewer);
+    const target = member(message.authorId);
+    if (!session.communityModeration) {
+      if (mode === "remove") {
+        const channel = session.channels.get?.(message.channelId);
+        if (
+          !channel ||
+          channel.cached ||
+          channel.readOnly ||
+          (channel.viewerRole !== "owner" && channel.viewerRole !== "admin")
+        )
+          return undefined;
+        return communityFromScope(connection.scope) ?? undefined;
+      }
+      if (actor?.role !== "owner" && actor?.role !== "admin") return undefined;
+    }
+    return mayModerate(mode, actor, target)
       ? (communityFromScope(connection.scope) ?? undefined)
       : undefined;
   };
@@ -60,9 +72,17 @@ export const apply: PluginModule["apply"] = (ctx) => {
       subscribe: (listener) => {
         const stopRelay = relay.subscribe(listener);
         const stopMembership = membership.subscribe(listener);
+        const connection = relay.snapshot();
+        const stopChannels =
+          mode === "remove" &&
+          connection.status === "ready" &&
+          !connection.session.communityModeration
+            ? connection.session.channels.subscribeList(listener)
+            : undefined;
         return () => {
           stopRelay();
           stopMembership();
+          stopChannels?.();
         };
       },
       component: ({ message, session, close }) => {

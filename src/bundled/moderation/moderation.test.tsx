@@ -37,9 +37,15 @@ async function setup(
   role: "owner" | "admin" | "member",
   grants: readonly string[] = [],
   roster?: Promise<void>,
+  { communityModeration = true, viewerRole = "member" } = {},
 ) {
   const session = {
     relayAuthor: relayKey,
+    communityModeration,
+    channels: {
+      get: () => ({ viewerRole }),
+      subscribeList: () => () => {},
+    },
     subscribeLive: () => () => {},
     read: async () => {
       await roster;
@@ -188,6 +194,24 @@ it("offers removal and timeouts only over people of lower standing", async () =>
     "Remove message",
     "Time out member",
   ]);
+});
+
+it("offers only legacy authority when the relay lacks community moderation", async () => {
+  const ordinaryChannel = await setup("owner", [], undefined, {
+    communityModeration: false,
+  });
+  expect(ordinaryChannel.offered(member)).toEqual(["Time out member"]);
+
+  const channelAdmin = await setup("member", [], undefined, {
+    communityModeration: false,
+    viewerRole: "admin",
+  });
+  expect(channelAdmin.offered(member)).toEqual(["Remove message"]);
+
+  const grantOnly = await setup("member", ["moderator"], undefined, {
+    communityModeration: false,
+  });
+  expect(grantOnly.offered(member)).toEqual([]);
 });
 
 it("removes a message and times out its author through the community", async () => {

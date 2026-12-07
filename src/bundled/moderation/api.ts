@@ -68,6 +68,7 @@ export function allowedActions(
   target: Member,
   self: boolean,
   supportsMaintainerGrants: boolean,
+  supportsCommunityModeration: boolean,
 ): Action[] {
   if (self || target.role === "owner") return [];
   if (actor !== "owner" && actor !== "admin") return [];
@@ -79,11 +80,12 @@ export function allowedActions(
           ? "remove-maintainer"
           : "appoint-maintainer",
       );
-    grants.push(
-      target.grants.includes(MODERATOR)
-        ? "remove-moderator"
-        : "appoint-moderator",
-    );
+    if (supportsCommunityModeration)
+      grants.push(
+        target.grants.includes(MODERATOR)
+          ? "remove-moderator"
+          : "appoint-moderator",
+      );
   }
   if (actor === "admin")
     return target.role === "member" ? [...grants, "remove"] : [];

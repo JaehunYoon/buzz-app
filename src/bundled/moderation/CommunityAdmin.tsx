@@ -317,6 +317,7 @@ function Members({
       target,
       target.pubkey === viewer,
       discovery.supportsMaintainerGrants,
+      session.communityModeration,
     ).includes(pending.action);
   const verb = {
     promote: "Make admin",
@@ -393,6 +394,7 @@ function Members({
                     member,
                     member.pubkey === viewer,
                     discovery.supportsMaintainerGrants,
+                    session.communityModeration,
                   );
               const label = name(member.pubkey);
               const picture = profiles.get(member.pubkey)?.picture;

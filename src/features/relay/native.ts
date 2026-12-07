@@ -506,6 +506,9 @@ export async function connectNativeTransport(
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
+  const communityModeration =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-community-moderation");
   const officialChannelUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-official-channels");
@@ -583,6 +586,7 @@ export async function connectNativeTransport(
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
+    ...(communityModeration ? { communityModeration: true as const } : {}),
     observeRefusal,
     ...(artifactSummaryCapability(info)
       ? {
