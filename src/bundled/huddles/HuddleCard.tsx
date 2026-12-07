@@ -93,7 +93,13 @@ export function HuddleCard({
   }, [connection.session, message.channelId, room]);
   const endedAt = message.huddle?.endedAt ?? history.endedAt;
   const ended = message.huddle?.state === "ended" || endedAt !== undefined;
-  const start = history.startedAt;
+  // A standalone start row is itself a relay-verified announcement. A
+  // threaded card needs a separate start that links back to the card.
+  const start =
+    history.startedAt ??
+    (message.huddle?.state === "started" && !message.huddle.threaded
+      ? message.createdAt
+      : undefined);
   const linked = !message.huddle?.threaded || history.cardId === message.id;
   const active =
     !ended &&
@@ -104,7 +110,7 @@ export function HuddleCard({
         start <= now &&
         now - start < 3600));
   const finished =
-    ended || (loaded && linked && start !== undefined && now - start >= 3600);
+    ended || (loaded && linked && start !== undefined && !active);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(

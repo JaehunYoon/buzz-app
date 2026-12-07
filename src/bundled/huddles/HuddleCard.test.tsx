@@ -8,8 +8,8 @@ import { createHuddles } from "../../features/huddle/service";
 import { HuddleCard, huddleTarget } from "./HuddleCard";
 
 afterEach(cleanup);
-it.each([-3601, 86400, -60, -30, -1, 0])(
-  "preserves View and prevents joining expired, future, ended, or archived starts (%s)",
+it.each([-3601, 86400, -90, -60, -30, -1, 0])(
+  "preserves View and prevents joining expired, future, orphaned, ended, or archived starts (%s)",
   async (offset) => {
     const parent = "00000000-0000-4000-8000-000000000001";
     const room = "00000000-0000-4000-8000-000000000002";
@@ -76,15 +76,16 @@ it.each([-3601, 86400, -60, -30, -1, 0])(
         throw new Error("No call expected");
       },
     );
+    const threaded = offset === -90 || offset === -60;
     const [message] = foldMessages(parent, viewer, [
       {
         id: "1".repeat(64),
         pubkey: viewer,
-        kind: offset === -60 ? 9 : 48100,
+        kind: threaded ? 9 : 48100,
         created_at: Math.floor(Date.now() / 1000) + offset,
         tags: [
           ["h", parent],
-          ...(offset === -60 ? [["buzz:huddle-card", room]] : []),
+          ...(threaded ? [["buzz:huddle-card", room]] : []),
         ],
         content: JSON.stringify({ ephemeral_channel_id: room }),
       },
@@ -158,6 +159,9 @@ it.each([-3601, 86400, -60, -30, -1, 0])(
         offPolicy,
       );
       expect(verify).toHaveBeenCalledTimes(2);
+    } else if (offset === -90) {
+      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "View" })).toBeNull();
     } else if (offset === 0) {
       const join = screen.getByRole("button", {
         name: "Join",
