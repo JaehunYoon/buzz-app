@@ -1253,6 +1253,25 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
+    /** Without formatting, this app's copy pastes as its Markdown source. Its
+     * identity links stay source, so they become recipients as typed ones do.
+     * Blocks keep their own lines, as they do as nodes, so a quote stays one. */
+    const flattenedSource = (copy: EditorNode) => {
+      const markdown = composerMarkdown(projectComposerDocument(copy).draft, {
+        authored: true,
+      });
+      const single =
+        copy.childCount === 1 &&
+        copy.firstChild?.type === composerSchema.nodes.paragraph;
+      if (single || !markdown) return markdown;
+      const { draft } = projection();
+      const { from, to } = editor.state.selection;
+      const before = draft.text[projection().source(from) - 1];
+      const after = draft.text[projection().source(to)];
+      return `${before && before !== "\n" ? "\n" : ""}${markdown}${
+        after && after !== "\n" ? "\n" : ""
+      }`;
+    };
     /** Paste this app's own copied blocks and marks as the nodes they are. One
      * paragraph joins the caret's line; anything else lands as sibling blocks,
      * splitting the caret's paragraph rather than merging into its text. The
@@ -2982,18 +3001,7 @@ export function EditableInput({
             )
               return true;
             // Code takes visible text verbatim; prose preserves copied web links.
-            // Without formatting, this app's own copies paste as their plain text.
-            const clipboardHtml =
-              event.clipboardData?.getData("text/html") ?? "";
-            const flattened =
-              markdownAsTyped() && clipboardHtml.includes("data-buzz-copy");
-            const html = flattened ? "" : clipboardHtml;
-            // A flattened timeline copy is visible text; its HTML still marks
-            // handles in code or quotes, which must not become recipients.
-            const mentionHtml =
-              flattened && clipboardHtml.includes('data-buzz-copy="timeline"')
-                ? clipboardHtml
-                : html;
+            const html = event.clipboardData?.getData("text/html") ?? "";
             if (
               current.current.preservePlainTextLineBreaks &&
               !html &&
@@ -3020,7 +3028,9 @@ export function EditableInput({
               (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
-                : undefined;
+                : copy && markdownAsTyped()
+                  ? flattenedSource(copy)
+                  : undefined;
             const { $from, $to } = editor.state.selection;
             if (
               current.current.markdownMode === "document" &&
@@ -3069,7 +3079,7 @@ export function EditableInput({
             // Like the Link dialog, a selection inside a longer link re-targets
             // the whole link, while one crossing its edge splits it.
             const url = text.trim().replace(/^<(.*)>$/, "$1");
-            if (!code && !editor.state.selection.empty) {
+            if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
               const bare = (value: string) => {
                 let whole = false;
                 messageLinkParts(value, undefined, (start, end, href) => {
@@ -3149,8 +3159,8 @@ export function EditableInput({
               promoteRecipients(
                 start,
                 inserted,
-                !copy && mentionHtml
-                  ? { html: mentionHtml, plain: hasPlain ? plain : value }
+                !copy && html
+                  ? { html, plain: hasPlain ? plain : value }
                   : undefined,
               );
               return true;

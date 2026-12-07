@@ -658,38 +658,6 @@ it("keeps typed Markdown as literal source while this device opts out of convers
   }
 });
 
-it("pastes this app's formatted copies as plain text while this device opts out of conversion", async () => {
-  try {
-    const h = mount();
-    await h.user.keyboard("**bold** and `code`{Enter}- one{Enter}two");
-    expect(h.input.querySelector("strong")).not.toBeNull();
-    expect(h.input.querySelector("ul")).not.toBeNull();
-    act(() => h.input.setSelectionRange(0, h.input.value.length));
-    const copied = clipboard(h.input, "copy");
-    act(() => setMarkdownAsTypedPreference(true));
-    const target = mount();
-    paste(target.input, copied.text ?? "", copied.html);
-    expect(target.input.querySelector("strong, code, ul, li")).toBeNull();
-    expect(target.input).toHaveValue(copied.text);
-    // A timeline copy pastes its visible text, as Paste as Plain Text does.
-    act(() => target.input.reset(mentionDraft("")));
-    paste(
-      target.input,
-      "Ship it",
-      '<div data-buzz-copy="timeline"><strong>Ship</strong> <em>it</em></div>',
-    );
-    expect(target.input.querySelector("strong, em")).toBeNull();
-    expect(target.markdown()).toBe("Ship it");
-    act(() => setMarkdownAsTypedPreference(false));
-    act(() => target.input.reset(mentionDraft("")));
-    paste(target.input, copied.text ?? "", copied.html);
-    expect(target.input.querySelector("strong")).toHaveTextContent("bold");
-  } finally {
-    act(() => setMarkdownAsTypedPreference(false));
-    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
-  }
-});
-
 it("one undo after a typed code span restores the closing backtick too", async () => {
   const h = mount();
   await h.user.keyboard("`abc`");
@@ -5372,26 +5340,120 @@ describe("quoting timeline content", () => {
   });
 });
 
-it("keeps handles a flattened timeline copy held in code or a quote literal", async () => {
-  try {
-    act(() => setMarkdownAsTypedPreference(true));
-    const h = mount("", { onPastedMentions: vi.fn() });
-    paste(h.input, "@alice", timelineHtml("<code>@alice</code>"));
-    expect(h.draft().pending).toBeUndefined();
-    paste(h.input, " @alice", timelineHtml(" <strong>@alice</strong>"));
-    expect(h.draft().pending).toHaveLength(1);
-    // A composer copy pastes Markdown source, where backticks already protect.
-    act(() => setMarkdownAsTypedPreference(false));
-    const source = mount();
-    await source.user.keyboard("`x` @bob");
-    act(() => source.input.setSelectionRange(0, source.input.value.length));
-    const copied = clipboard(source.input, "copy");
-    act(() => setMarkdownAsTypedPreference(true));
-    const target = mount("", { onPastedMentions: vi.fn() });
-    paste(target.input, copied.text ?? "", copied.html);
-    expect(target.draft().pending).toMatchObject([{ name: "bob" }]);
-  } finally {
+describe("pasting while this device opts out of conversion", () => {
+  const micAnchor = `<a href="${profileTarget(mic)}">@Mic Fixture</a>`;
+  beforeEach(() => act(() => setMarkdownAsTypedPreference(true)));
+  afterEach(() => {
     act(() => setMarkdownAsTypedPreference(false));
     localStorage.removeItem("buzz-message-markdown-as-typed.v1");
-  }
+  });
+
+  it("pastes this app's formatted copies as their Markdown source", async () => {
+    act(() => setMarkdownAsTypedPreference(false));
+    const h = mount();
+    await h.user.keyboard("**bold** and `code`{Enter}- one{Enter}two");
+    expect(h.input.querySelector("strong, code, ul")).not.toBeNull();
+    act(() => h.input.setSelectionRange(0, h.input.value.length));
+    const copied = clipboard(h.input, "copy");
+    act(() => setMarkdownAsTypedPreference(true));
+    const target = mount();
+    paste(target.input, copied.text ?? "", copied.html);
+    expect(target.input.querySelector("strong, code, ul, li")).toBeNull();
+    expect(target.markdown()).toBe(h.markdown());
+    act(() => target.input.reset(mentionDraft("")));
+    paste(
+      target.input,
+      "Ship it",
+      timelineHtml("<strong>Ship</strong> <em>it</em>"),
+    );
+    expect(target.input.querySelector("strong, em")).toBeNull();
+    expect(target.markdown()).toBe("**Ship** _it_");
+    act(() => setMarkdownAsTypedPreference(false));
+    act(() => target.input.reset(mentionDraft("")));
+    paste(target.input, copied.text ?? "", copied.html);
+    expect(target.input.querySelector("strong")).toHaveTextContent("bold");
+  });
+
+  it("keeps copied mentions as recipients, multi-word names included", () => {
+    const accept = vi.fn((pubkey: string) => ({ pubkey, name: "Mic Fixture" }));
+    const h = mount("", { links: true, acceptRecipient: accept });
+    paste(
+      h.input,
+      "Ask @Mic Fixture about code",
+      timelineHtml(`Ask ${micAnchor} about <code>code</code>`),
+    );
+    expect(h.draft().recipients).toMatchObject([{ pubkey: mic }]);
+    expect(h.input.querySelector("code")).toBeNull();
+    // Composer to composer keeps the recipient through the composer's flavors.
+    act(() => h.input.setSelectionRange(0, h.input.value.length));
+    const copied = clipboard(h.input, "copy");
+    const target = mount("", { links: true, acceptRecipient: accept });
+    paste(target.input, copied.text ?? "", copied.html);
+    expect(target.draft().recipients).toMatchObject([{ pubkey: mic }]);
+    expect(target.markdown()).toBe(h.markdown());
+  });
+
+  it("keeps handles copied from code or a quote literal, even mid-line", () => {
+    const h = mount("Note: ", { onPastedMentions: vi.fn() });
+    act(() => h.input.setSelectionRange(6, 6));
+    paste(h.input, "@alice", timelineHtml("<code>@alice</code>"));
+    expect(h.draft().pending).toBeUndefined();
+    paste(
+      h.input,
+      "@alice",
+      '<div data-buzz-copy="timeline"><blockquote><p>@alice</p></blockquote></div>',
+    );
+    expect(h.markdown()).toBe("Note: `@alice`\n> @alice");
+    expect(h.draft().pending).toBeUndefined();
+    act(() => h.input.reset(mentionDraft("")));
+    paste(h.input, "hi @alice", timelineHtml("<strong>hi</strong> @alice"));
+    expect(h.draft().pending).toMatchObject([{ name: "alice" }]);
+  });
+
+  it.each([
+    [
+      "the marker as text",
+      '<pre><code>const marker = "data-buzz-copy"; // @alice</code></pre>',
+      'const marker = "data-buzz-copy"; // @alice',
+    ],
+    [
+      "the marker in a comment",
+      "<!-- data-buzz-copy --><blockquote>@alice</blockquote>",
+      "@alice",
+    ],
+    [
+      "a single-quoted marker",
+      "<div data-buzz-copy='timeline'><code>@alice</code></div>",
+      "@alice",
+    ],
+    [
+      "a composer marker",
+      '<div data-buzz-copy="composer"><code>@alice</code></div>',
+      "@alice",
+    ],
+  ])("keeps a protected handle literal behind %s", (_case, html, text) => {
+    const h = mount("", { onPastedMentions: vi.fn() });
+    paste(h.input, text, html);
+    expect(h.draft().pending).toBeUndefined();
+  });
+
+  it("keeps an external link beside marker text", () => {
+    const h = mount();
+    paste(
+      h.input,
+      "See data-buzz-copy in docs",
+      '<p>See data-buzz-copy in <a href="https://example.com/docs">docs</a></p>',
+    );
+    expect(h.markdown()).toBe(
+      "See data-buzz-copy in [docs](https://example.com/docs)",
+    );
+  });
+
+  it("pastes a URL over a selection as text instead of linking it", () => {
+    const h = mount("read this");
+    act(() => h.input.setSelectionRange(5, 9));
+    paste(h.input, "https://example.com/spec");
+    expect(h.input.querySelector("a")).toBeNull();
+    expect(h.markdown()).toBe("read https://example.com/spec ");
+  });
 });
