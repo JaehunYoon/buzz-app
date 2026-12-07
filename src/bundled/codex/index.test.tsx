@@ -2,6 +2,7 @@ import type { AgentExecutionBinding } from "../../features/agents/execution";
 // @vitest-environment jsdom
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -22,6 +23,7 @@ import { readUsage } from "./usage";
 import { apply, inject, MAINTENANCE_MS } from "./index";
 import {
   expireStandaloneSessions,
+  standaloneEnds,
   standaloneSessions,
 } from "../../features/agents/standalone-sessions";
 import { localStore } from "../../features/agents/store";
@@ -66,6 +68,7 @@ beforeEach(() => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
 });
 afterEach(() => {
+  cleanup();
   localStorage.clear();
   persisted.clear();
   vi.useRealTimers();
@@ -764,7 +767,35 @@ it("across restarts, reuses a settled conversation's cache, counts each timer on
   expect(ids(merge(warm, fresh))).toEqual([["talk", undefined]]);
 });
 
-it("never compares a Codex total with a period whose timer and watch spend has expired", async () => {
+/** $1 of tokens at `at`. */
+const spent = (id: string, at: number, more = {}): SessionUsage => ({
+  id,
+  revision: id,
+  gaps: [],
+  startedAt: at,
+  lastAt: at,
+  observations: [
+    {
+      at,
+      model: "claude-opus-5-5",
+      tokens: { input: 250_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+  ],
+  ...more,
+});
+/** A daily timer's $1 turns at each of `runs`, those its record still
+ * holds, as Codex reports them. */
+const timer = (runs: readonly number[]) =>
+  runs
+    .filter((at) => standaloneEnds(at) >= Date.now())
+    .map((at, index) =>
+      spent(`timer-${index}`, at, {
+        wake: "timer/daily",
+        expiresAt: standaloneEnds(at),
+      }),
+    );
+/** Usage, showing what the registered Codex type reads as `sessions`. */
+async function usagePage(sessions: readonly SessionUsage[]) {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -775,38 +806,6 @@ it("never compares a Codex total with a period whose timer and watch spend has e
   );
   const registered = applied();
   if (!registered?.usage) throw new Error("Codex usage is not registered");
-  const DAY = 86_400_000;
-  const noon = new Date().setHours(12, 0, 0, 0);
-  /** $1 of tokens at `daysAgo`, with its record's end when it has one. */
-  const spent = (id: string, daysAgo: number, more = {}): SessionUsage => {
-    const at = noon - daysAgo * DAY;
-    return {
-      id,
-      revision: id,
-      gaps: [],
-      startedAt: at,
-      lastAt: at,
-      observations: [
-        {
-          at,
-          model: "claude-opus-5-5",
-          tokens: { input: 250_000, output: 0, cacheRead: 0, cacheWrite: 0 },
-        },
-      ],
-      ...more,
-    };
-  };
-  // A daily timer at $1 a day, its turns before the record's 32 days gone,
-  // and a conversation from 60 days ago, whose transcript stays.
-  const sessions = [
-    ...Array.from({ length: 32 }, (_, day) =>
-      spent(`timer-${day}`, day, {
-        wake: "timer/daily",
-        expiresAt: noon - day * DAY + 32 * DAY,
-      }),
-    ),
-    spent("talk", 60, { channelId: "chan" }),
-  ];
   const sol = {
     key: "s".repeat(64),
     pubkey: "s".repeat(64),
@@ -833,19 +832,66 @@ it("never compares a Codex total with a period whose timer and watch spend has e
     conversationReads: () => ({ ownerReadable: () => true }),
   };
   render(<UsagePage agents={agents as never} open={vi.fn()} />);
-  const hero = await screen.findByRole("region", { name: "Estimated cost" });
-  expect(within(hero).getByText("$30.00")).toBeTruthy();
-  expect(hero.textContent).not.toContain("previous 30 days");
+  await screen.findByRole("region", { name: "Estimated cost" });
   const user = userEvent.setup();
-  const period = async (name: string) => {
-    await user.click(screen.getByRole("combobox", { name: "Period" }));
-    await user.click(await screen.findByRole("option", { name }));
-    return screen.getByRole("region", { name: "Estimated cost" });
+  return {
+    hero: () => screen.getByRole("region", { name: "Estimated cost" }),
+    period: async (name: string) => {
+      await user.click(screen.getByRole("combobox", { name: "Period" }));
+      await user.click(await screen.findByRole("option", { name }));
+    },
   };
-  const week = await period("Last 7 days");
-  expect(within(week).getByText("$7.00")).toBeTruthy();
-  expect(week.textContent).toContain("No change from the previous 7 days");
-  const quarter = await period("Last 3 months");
-  await waitFor(() => expect(within(quarter).getByText("$33.00")).toBeTruthy());
-  cleanup();
+}
+
+it("never compares a Codex total with a period whose timer and watch spend has expired", async () => {
+  const DAY = 86_400_000;
+  const noon = new Date().setHours(12, 0, 0, 0);
+  // A daily timer at $1 a day, the record holding its last 32 turns,
+  // and a conversation from 60 days ago, whose transcript stays.
+  const page = await usagePage([
+    ...timer(Array.from({ length: 32 }, (_, day) => noon - day * DAY)),
+    spent("talk", noon - 60 * DAY, { channelId: "chan" }),
+  ]);
+  expect(within(page.hero()).getByText("$30.00")).toBeTruthy();
+  expect(page.hero().textContent).not.toContain("previous 30 days");
+  await page.period("Last 7 days");
+  expect(within(page.hero()).getByText("$7.00")).toBeTruthy();
+  expect(page.hero().textContent).toContain(
+    "No change from the previous 7 days",
+  );
+  await page.period("Last 3 months");
+  await waitFor(() =>
+    expect(within(page.hero()).getByText("$33.00")).toBeTruthy(),
+  );
+});
+
+it("never compares a Codex total with a day the record kept only in part, across a clock change", async () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    // After November's clock change, the record's 32 × 24 hours reach back
+    // to 12:45 a.m. on Oct 1: that day's 12:15 a.m. run is gone.
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date(2026, 10, 1, 23, 45).getTime(),
+    });
+    const page = await usagePage(
+      timer(
+        Array.from({ length: 40 }, (_, day) =>
+          new Date(2026, 10, 1 - day, 0, 15).getTime(),
+        ),
+      ),
+    );
+    await page.period("Custom");
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "2026-10-17" },
+    });
+    await waitFor(() =>
+      expect(within(page.hero()).getByText("$16.00")).toBeTruthy(),
+    );
+    expect(page.hero().textContent).not.toContain("previous 16 days");
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });
