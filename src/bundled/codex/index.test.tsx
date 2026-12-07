@@ -21,7 +21,7 @@ import { CodexRuntime } from "./runtime";
 import { CodexSetup } from "./setup";
 import { CodexProvider } from "./tabs";
 import { readUsage } from "./usage";
-import { apply, inject, MAINTENANCE_MS } from "./index";
+import { apply, inject } from "./index";
 import {
   expireStandaloneSessions,
   STANDALONE_PREFIX,
@@ -357,82 +357,6 @@ it("starts the server once Codex is updated and checked, only while a Codex agen
   expect(warm).toHaveBeenCalledOnce();
 });
 
-it("runs Codex's maintenance on its own interval, timers or not, only while a local Codex agent runs and Codex is ready, and never once disposed", async () => {
-  vi.useFakeTimers();
-  try {
-    let readiness = "ready";
-    vi.spyOn(CodexSetup.prototype, "update").mockResolvedValue();
-    vi.spyOn(CodexProvider.prototype, "check").mockImplementation(
-      async function (this: CodexProvider) {
-        const own = this as unknown as { state: object };
-        own.state = { ...own.state, readiness };
-      },
-    );
-    vi.spyOn(CodexRuntime.prototype, "warm").mockImplementation(
-      () => undefined,
-    );
-    vi.spyOn(CodexRuntime.prototype, "sync").mockImplementation(
-      () => undefined,
-    );
-    const maintain = vi
-      .spyOn(CodexRuntime.prototype, "maintain")
-      .mockImplementation(() => undefined);
-    const agent = { pubkey: "agent", type: "buzz.codex/codex" };
-    let state = { status: "ready", agents: [agent], running: [agent] };
-    let notify = () => undefined;
-    let cleanup: () => void = () => undefined;
-    apply({
-      agentProtection: { registerModels: vi.fn() },
-      pluginOwner: { id: "buzz.codex" },
-      host: { spawn: vi.fn(), request: vi.fn() },
-      agents: {
-        executionBinding: () => undefined,
-        inspectExecution: async () => undefined,
-        execution: async () => undefined,
-        register: () => undefined,
-        snapshot: () => state,
-        relay: () => undefined,
-        subscribe: (listener: () => undefined) => {
-          notify = listener;
-          return () => undefined;
-        },
-      },
-      effect: (setup: () => () => void) => {
-        cleanup = setup();
-      },
-    } as never);
-    // Not as Buzz opens: once a quiet interval has passed.
-    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS - 1);
-    expect(maintain).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(maintain).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
-    expect(maintain).toHaveBeenCalledTimes(2);
-    // Not while Codex needs attention, nor with no Codex agent running.
-    readiness = "attention";
-    state = { ...state, running: [] };
-    notify();
-    state = { ...state, running: [agent] };
-    notify();
-    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
-    expect(maintain).toHaveBeenCalledTimes(2);
-    state = { ...state, running: [] };
-    notify();
-    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
-    expect(maintain).toHaveBeenCalledTimes(2);
-    readiness = "ready";
-    state = { ...state, running: [agent] };
-    notify();
-    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
-    expect(maintain).toHaveBeenCalledTimes(3);
-    cleanup();
-    await vi.advanceTimersByTimeAsync(2 * MAINTENANCE_MS);
-    expect(maintain).toHaveBeenCalledTimes(3);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 it("observes each saved conversation as a session, read-only", () => {
   vi.spyOn(CodexRuntime.prototype, "conversations").mockReturnValue([
     {
@@ -491,57 +415,11 @@ it("reports remote usage as unavailable before reading desktop history", async (
   ).rejects.toThrow("Usage is unavailable for remote Codex agents");
 });
 
-it("reports each one-off turn's recorded usage with its watch or timer, and reads the threads an earlier build kept", async () => {
-  const storage = localStore(localStorage);
-  const key = "a".repeat(64);
-  const sessions = standaloneSessions(storage, "codex", key);
-  // Kept by an earlier build: Codex still has its rollout to read.
-  await sessions.add("kept", "timer/daily");
-  const observation = {
-    at: Date.now(),
-    model: "gpt-a",
-    tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
-  };
-  await sessions.record(
-    "temporary",
-    Date.now() - 5,
-    { lastAt: Date.now(), gaps: [], observations: [observation] },
-    "watch/deploys",
-  );
-  const session = {
-    id: "kept",
-    revision: "r",
-    gaps: [],
-    startedAt: 1,
-    lastAt: 2,
-    observations: [],
-  };
-  const conversation = { ...session, id: "talk", channelId: "chan" };
-  vi.mocked(readUsage).mockResolvedValueOnce([session, conversation]);
-  const type = applied(undefined, apply, storage);
-  if (!type?.usage) throw new Error("Codex usage is not registered");
-  const found = await type.usage({ key, pubkey: key, name: "Sol" } as never, {
-    since: 0,
-    signal: new AbortController().signal,
-  });
-  // Only the kept thread is looked up in Codex.
-  expect(vi.mocked(readUsage).mock.calls[0]?.[4]).toEqual(new Set(["kept"]));
-  expect(found.map(({ id, wake }) => [id, wake])).toEqual([
-    ["kept", "timer/daily"],
-    ["talk", undefined],
-    ["temporary", "watch/deploys"],
-  ]);
-  expect(found[2]).toMatchObject({
-    gaps: [],
-    observations: [observation],
-    revision: expect.any(String),
-  });
-});
-
-it("never looks up in Codex a one-off turn recorded in a form it cannot read, a newer build's, and still counts its neighbor", async () => {
+it("reports each one-off turn's recorded usage with its watch or timer, and nothing of an entry with no record it can read", async () => {
   const storage = localStore(localStorage);
   const key = "a".repeat(64);
   const at = Date.now() - 5;
+  // A newer build's record, and an entry with none, as `add` saves.
   await storage.set(
     `${STANDALONE_PREFIX}codex:${key}:${Math.floor(at / 86_400_000)}`,
     JSON.stringify({
@@ -549,18 +427,29 @@ it("never looks up in Codex a one-off turn recorded in a form it cannot read, a 
       sessions: [["newer", at, "timer/daily", { v: 2, turns: [] }]],
     }),
   );
+  const sessions = standaloneSessions(storage, "codex", key);
+  await sessions.add("bare", "timer/daily");
   const observation = {
     at: at + 1,
     model: "gpt-a",
     tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
   };
-  await standaloneSessions(storage, "codex", key).record(
+  await sessions.record(
     "temporary",
     at,
     { lastAt: at + 1, gaps: [], observations: [observation] },
     "watch/deploys",
   );
-  vi.mocked(readUsage).mockResolvedValueOnce([]);
+  const conversation = {
+    id: "talk",
+    revision: "r",
+    gaps: [],
+    startedAt: 1,
+    lastAt: 2,
+    observations: [],
+    channelId: "chan",
+  };
+  vi.mocked(readUsage).mockResolvedValueOnce([conversation]);
   // Opened as after a restart, over the same storage.
   const type = applied(undefined, apply, localStore(localStorage));
   if (!type?.usage) throw new Error("Codex usage is not registered");
@@ -568,10 +457,16 @@ it("never looks up in Codex a one-off turn recorded in a form it cannot read, a 
     since: 0,
     signal: new AbortController().signal,
   });
-  expect(vi.mocked(readUsage).mock.calls[0]?.[4]).toEqual(new Set());
   expect(found.map(({ id, wake }) => [id, wake])).toEqual([
+    ["talk", undefined],
     ["temporary", "watch/deploys"],
   ]);
+  expect(found[1]).toMatchObject({
+    gaps: [],
+    observations: [observation],
+    expiresAt: standaloneEnds(at),
+    revision: expect.any(String),
+  });
 });
 
 it("counts a timer turn an earlier build recorded, in its form, beside a watch turn recorded since, after the upgrade", async () => {
@@ -738,7 +633,7 @@ it("across restarts, reuses a settled conversation's cache, counts each timer on
     "talk.jsonl": rollout(
       `<context>\n{"channel_id":"chan","session_scope":"thread","session_thread":"${"c".repeat(64)}"}\n</context>\n<buzz-event>\n{"id":"e"}\n</buzz-event>`,
     ),
-    // An earlier build's timer thread: it names no conversation.
+    // A timer's thread a pre-release build kept: it names no conversation.
     "legacy.jsonl": rollout("<watch-task>\nTimer: hourly\n</watch-task>"),
   };
   const threads = ["talk", "legacy"].map((id) => ({
@@ -833,6 +728,7 @@ it("across restarts, reuses a settled conversation's cache, counts each timer on
   expect(persisted.get(`${key}/talk`)?.stamp).toBe(
     JSON.stringify([["talk", "talk.jsonl", (day0 + 1000) / 1000]]),
   );
+  // Listed with no record, as that build listed its thread.
   const sessions = standaloneSessions(storage, "codex", key);
   await sessions.add("legacy", "timer/hourly");
   await sessions.record(
@@ -851,21 +747,19 @@ it("across restarts, reuses a settled conversation's cache, counts each timer on
   vi.setSystemTime(day0 + DAY);
   reads.length = 0;
   const warm = await open(day0 - DAY);
-  // The conversation comes from the cache; the cached miss is read again now
-  // the record has the timer thread.
-  expect(reads).toEqual(["legacy.jsonl"]);
+  // Both threads come from the cache, and the timer thread counts for no
+  // one still: only a record's usage counts a one-off turn.
+  expect(reads).toEqual([]);
   expect(ids(warm)).toEqual([
     ["ephemeral", "watch/deploys"],
-    ["legacy", "timer/hourly"],
     ["talk", undefined],
   ]);
   const byId = new Map(warm.map((session) => [session.id, session]));
   expect(byId.get("talk")).toMatchObject({ launcherSessionId: launcher });
   expect(byId.get("talk")).not.toHaveProperty("expiresAt");
-  expect(byId.get("legacy")?.observations).toHaveLength(1);
   expect(byId.get("ephemeral")?.observations).toHaveLength(1);
   // No one-off turn's count enters the year-long cache: the recorded turn's
-  // is not there, and the timer thread's still holds main's miss.
+  // is not there, and the timer thread's holds main's miss.
   expect([...persisted.keys()].sort()).toEqual([
     `${key}/legacy`,
     `${key}/talk`,

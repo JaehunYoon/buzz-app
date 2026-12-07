@@ -7045,11 +7045,11 @@ it("records a one-off turn's usage from Codex's live updates while Usage is on, 
   ).toBe(false);
 });
 
-it("expires past days at a one-off turn without asking Codex for a delete, and deletes what an earlier build kept only in maintenance on a server of its own, which yields to a turn at once and is retried after a restart", async () => {
+it("expires past days at a one-off turn, Usage off, without asking Codex for anything", async () => {
   const f = fixture();
   f.attention.on = true;
-  // On one day long past keeping: a thread the earlier build kept, whose
-  // record has no usage, and a temporary turn's recorded usage.
+  // On one day long past keeping: an entry with no record, as `add` saves,
+  // and a temporary turn's recorded usage.
   const past = standaloneSessions(f.store, "codex", pubkey, () => 0);
   await past.add("kept", "timer/daily");
   await past.record(
@@ -7058,81 +7058,19 @@ it("expires past days at a one-off turn without asking Codex for a delete, and d
     { lastAt: 1, gaps: [], observations: [] },
     "timer/daily",
   );
-  const days = (storage: Map<string, string>) =>
-    [...storage.keys()].filter((key) =>
+  const days = () =>
+    [...f.storage.keys()].filter((key) =>
       key.startsWith("buzz.standalone-sessions.v1:codex:"),
     );
-  const cleanup = (storage: Map<string, string>) => {
-    const ids = [...storage]
-      .filter(([key]) => key.startsWith("buzz.standalone-cleanup.v1:codex:"))
-      .flatMap(
-        ([, text]) => (JSON.parse(text) as { sessions: [string][] }).sessions,
-      )
-      .map(([id]) => id);
-    return ids.length ? ids : undefined;
-  };
-  const deletes = (sent: Wire[]) =>
-    sent
-      .filter(({ method }) => method === "thread/delete")
-      .map(({ params }) => params);
-  const appServers = (spawn: typeof f.spawn) =>
-    spawn.mock.calls.filter(([id]) => id === "app-server").length;
-  expect(days(f.storage)).toHaveLength(1);
-  // Usage off and the routine's turn running: the day past keeping goes,
-  // and the kept thread's id waits to be deleted; Codex is asked for none.
+  expect(days()).toHaveLength(1);
   timerTurns(f)();
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  await vi.waitFor(() => expect(days(f.storage)).toEqual([]));
-  expect(cleanup(f.storage)).toEqual(["kept"]);
-  // No maintenance while the turn runs.
-  const servers = appServers(f.spawn);
-  expect(f.runtime.maintain()).toBeUndefined();
-  expect(appServers(f.spawn)).toBe(servers);
+  await vi.waitFor(() => expect(days()).toEqual([]));
   await f.complete(0, "");
   await expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
     ok: true,
   });
-  expect(deletes(f.sent)).toEqual([]);
-  // Idle, with no timer due: maintenance deletes on a server of its own.
-  const cleaner = fixture();
-  const deleting = deferred<void>();
-  cleaner.held.set("thread/delete", deleting.promise);
-  f.spawn.mockImplementationOnce(cleaner.spawn);
-  const pass = f.runtime.maintain();
-  expect(pass).toBeDefined();
-  await vi.waitFor(() =>
-    expect(deletes(cleaner.sent)).toEqual([{ threadId: "kept" }]),
-  );
-  expect(deletes(f.sent)).toEqual([]);
-  // A mention arrives while Codex still works on the delete: its turn
-  // starts without waiting for it, and maintenance ends.
-  await f.runtime.run(f.delivery("hello"));
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
-  expect(cleaner.process.end).toHaveBeenCalled();
-  await expect(pass).resolves.toEqual({ deleted: 0, left: 1 });
-  // Never confirmed, so its id stays for a later pass.
-  expect(cleanup(f.storage)).toEqual(["kept"]);
-  await f.complete(1, "HI");
-  deleting.resolve();
-  f.runtime.dispose();
-  // After a restart, the next pass deletes it, and nothing is left due.
-  const restarted = fixture();
-  for (const [key, value] of f.storage) restarted.storage.set(key, value);
-  const next = fixture();
-  restarted.spawn.mockImplementationOnce(next.spawn);
-  await expect(restarted.runtime.maintain()).resolves.toEqual({
-    deleted: 1,
-    left: 0,
-  });
-  expect(deletes(next.sent)).toEqual([{ threadId: "kept" }]);
-  expect(cleanup(restarted.storage)).toBeUndefined();
-  expect(next.process.end).toHaveBeenCalled();
-  // Nothing due: the next pass opens no server.
-  await expect(restarted.runtime.maintain()).resolves.toEqual({
-    deleted: 0,
-    left: 0,
-  });
-  expect(appServers(restarted.spawn)).toBe(1);
+  expect(f.sent.some(({ method }) => method === "thread/delete")).toBe(false);
 });
 
 it("drops a wake that is no longer current", async () => {

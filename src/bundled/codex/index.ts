@@ -16,11 +16,7 @@ import { CodexSetup, explainTurn, managedReleases } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
 import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
-import {
-  usageCache,
-  withRevision,
-  withWakes,
-} from "../../features/agents/session-usage";
+import { usageCache, withRevision } from "../../features/agents/session-usage";
 import {
   STANDALONE_DAYS,
   standaloneEnds,
@@ -39,9 +35,6 @@ import { AppServer, listModels } from "./rpc";
 import { CODEX_ROUTES, HARNESS } from "./gateway";
 /** How often Buzz's copy of Codex looks for a new release. */
 const UPDATE_MS = 6 * 60 * 60_000;
-/** How often Codex's maintenance may start a pass, which it does only while
- * no turn runs: deleting what an earlier build kept of one-off turns. */
-export const MAINTENANCE_MS = 15 * 60_000;
 export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 /** A host file read, which only the desktop app has. */
 const unavailable = <T>(read: Promise<T> | undefined) =>
@@ -271,22 +264,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   sync();
   const timer =
     spawn && setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
-  // On its own clock, so it runs with every timer off, and never as Buzz
-  // opens; a turn that arrives ends the pass.
-  const maintenance =
-    spawn &&
-    setInterval(() => {
-      if (
-        needed &&
-        !setup.snapshot().running &&
-        providerController.snapshot().readiness === "ready"
-      )
-        void runtime.maintain();
-    }, MAINTENANCE_MS);
   ctx.effect(() => () => {
     needed = false;
     clearInterval(timer);
-    clearInterval(maintenance);
     offAgents();
     offProvider();
     for (const watch of relays.values()) watch.stop();
@@ -442,14 +422,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
             throw new Error("Usage is unavailable for remote Codex agents.");
           // A watch's or timer's turn runs outside any conversation, on a
           // temporary thread: its record holds the usage Codex reported, and
-          // which watch or timer it was. An earlier build kept those threads
-          // instead, and their records list them to read.
+          // which watch or timer it was. An entry with no record it can read
+          // has nothing to count.
           const starts = standaloneSessions(
             ctx.agents.storage,
             "codex",
             agent.key,
           ).list();
-          const kept = starts.filter(({ usage }) => !usage);
           const recorded = await Promise.all(
             starts.flatMap(({ id, at, wake, usage }) =>
               usage && usage.lastAt >= since
@@ -461,35 +440,22 @@ export const apply: PluginModule["apply"] = (ctx) => {
                       startedAt: at,
                       lastAt: usage.lastAt,
                       observations: usage.observations,
+                      // It counts only while its record lasts.
+                      expiresAt: standaloneEnds(at),
                     }),
                   ]
                 : [],
             ),
           );
-          // A one-off turn's session counts only while its record lasts:
-          // its thread is deleted, or was never kept, once the record ends.
-          const ends = new Map(
-            starts.map(({ id, at }) => [id, standaloneEnds(at)]),
-          );
-          const sessions = await runtime.withLauncherSessionIds(agent.key, [
-            ...(await withWakes(
-              await readUsage(
-                { spawn, readFile, usage: usageCache(agent) },
-                agent,
-                since,
-                signal,
-                new Set(kept.map(({ id }) => id)),
-              ),
-              kept,
+          return runtime.withLauncherSessionIds(agent.key, [
+            ...(await readUsage(
+              { spawn, readFile, usage: usageCache(agent) },
+              agent,
+              since,
+              signal,
             )),
             ...recorded,
           ]);
-          return sessions.map((session) => {
-            const expiresAt = ends.get(session.id);
-            return expiresAt === undefined
-              ? session
-              : { ...session, expiresAt };
-          });
         },
       }),
     provider: {

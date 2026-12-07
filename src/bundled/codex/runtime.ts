@@ -130,7 +130,6 @@ import {
 } from "../../features/agents/agent-config";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
-import { LegacyCleanup } from "./legacy-cleanup";
 import { onceUsage } from "./once-usage";
 import {
   contextText,
@@ -583,9 +582,6 @@ export class CodexRuntime {
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's usage recorded for Usage. */
   usageOn: () => boolean = () => false;
-  /** Deletes what an earlier build kept of one-off turns past keeping, on
-   * a server of its own, only while no turn runs; made on first use. */
-  private legacy?: LegacyCleanup;
   private remote = new Map<
     string,
     {
@@ -1564,7 +1560,6 @@ export class CodexRuntime {
   dispose() {
     this.controls.dispose();
     this.disposed = true;
-    this.legacy?.dispose();
     for (const actions of this.actions.values())
       for (const action of actions) action.abort.abort();
     for (const opening of this.opening.values()) opening.abort.abort();
@@ -2190,7 +2185,6 @@ export class CodexRuntime {
     seat: AgentVoiceSeat,
     agent: AgentHandle,
   ): Promise<AgentVoiceConnection> {
-    this.legacy?.yield();
     return this.openVoice(seat, agent);
   }
   private async openVoice(
@@ -2613,8 +2607,6 @@ export class CodexRuntime {
     }
   }
   run(delivery: Delivery): Promise<void> {
-    // Cleanup never runs alongside a turn, nor delays one.
-    this.legacy?.yield();
     return this.admitDelivery(delivery);
   }
   private async admitDelivery(
@@ -3184,7 +3176,6 @@ export class CodexRuntime {
     turn: StandaloneTurn,
     published?: () => void,
   ): Promise<TurnResult> {
-    this.legacy?.yield();
     let answered = false;
     try {
       const result = await this.standalone(turn, false, () => {
@@ -3491,42 +3482,10 @@ export class CodexRuntime {
   }
 
   /** Removes one-off turns' records past keeping, of every Codex agent
-   * here, Usage on or off, and never awaited. What an earlier build kept is
-   * deleted only by `maintain`. */
+   * here, by their keys alone, Usage on or off, and never awaited. */
   private expireOnces() {
     if (this.disposed) return;
     void standaloneSessions(this.storage, "codex", "").expire();
-  }
-  /** Starts a bounded pass deleting the threads an earlier build kept for
-   * one-off turns past keeping, of every Codex agent here, since they share
-   * Buzz's Codex home: on an app-server of its own, only while no turn runs
-   * or waits, and ended by the next one to arrive. Timers and Usage need not
-   * be on. Undefined when no pass started. */
-  maintain() {
-    if (this.disposed || this.target) return undefined;
-    this.legacy ??= new LegacyCleanup(
-      this.storage,
-      () => new AppServer().open(this.spawn, defaults.workspace),
-      () => this.busy(),
-    );
-    return this.legacy.run();
-  }
-  /** Whether any turn, voice seat or agent action runs here or waits to. */
-  private busy() {
-    for (const actions of this.actions.values()) if (actions.size) return true;
-    for (const entry of this.entries.values()) {
-      if (entry.onces.size || entry.waiting.size) return true;
-      for (const lane of entry.lanes.values())
-        if (
-          lane.active ||
-          lane.queued.length ||
-          lane.behind ||
-          lane.voice ||
-          lane.voiceOpening
-        )
-          return true;
-    }
-    return this.opening.size > 0 || this.remote.size > 0;
   }
 
   /** Drops a queued community request or stops the turn that took it in.

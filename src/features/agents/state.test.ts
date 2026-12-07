@@ -313,9 +313,9 @@ it("expires one-off turns' sessions past keeping as it loads, with no agent type
     JSON.stringify({ version: 1, sessions });
   const native = files({
     [MOVED_KEY]: "1",
-    // A Codex routine's recorded usage, and a thread an earlier build kept,
-    // from before Codex was switched off; a recent kept thread; and another
-    // type's old sessions.
+    // A Codex routine's recorded usage and an entry with none, from before
+    // Codex was switched off; a recent entry; and another type's old
+    // sessions.
     [`buzz.standalone-sessions.v1:codex:${agent}:${day(old)}`]: value([
       [
         "temporary",
@@ -340,15 +340,6 @@ it("expires one-off turns' sessions past keeping as it loads, with no agent type
       ),
     ).toEqual([`buzz.standalone-sessions.v1:codex:${agent}:${day(recent)}`]),
   );
-  // Both of the earlier build's threads stay noted for a later delete.
-  const noted = [...native.saved]
-    .filter(([key]) => key.startsWith("buzz.standalone-cleanup.v1:codex:"))
-    .flatMap(
-      ([, text]) => (JSON.parse(text) as { sessions: [string][] }).sessions,
-    )
-    .map(([id]) => id)
-    .sort();
-  expect(noted).toEqual(["kept-old", "kept-recent"]);
   expect(
     storage.get(`buzz.standalone-sessions.v1:codex:${agent}:${day(old)}`),
   ).toBeNull();

@@ -287,20 +287,14 @@ export class AppServer {
       return Promise.reject(new Error("Codex is not connected"));
     return writeJSON(this.process, message);
   }
-  /** Sends `method`, and rejects with `RequestTimeout` when no reply comes
-   * within `deadline` milliseconds. */
-  request<T = unknown>(
-    method: string,
-    params: unknown = {},
-    deadline = 30_000,
-  ): Promise<T> {
+  request<T = unknown>(method: string, params: unknown = {}): Promise<T> {
     if (this.failure) return Promise.reject(this.failure);
     const id = ++this.next;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RequestTimeout(`Codex ${method} timed out`));
-      }, deadline);
+      }, 30_000);
       this.pending.set(id, {
         resolve: (value) => resolve(value as T),
         reject,

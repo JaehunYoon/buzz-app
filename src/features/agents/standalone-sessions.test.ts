@@ -2,13 +2,13 @@
 import { expect, it, vi } from "vitest";
 import { PROMPTS_BUDGET, sessionPrompts } from "./session-prompts";
 import {
-  CLEANUP_PREFIX,
   removeStandaloneSessions,
   STANDALONE_DAYS,
   STANDALONE_PREFIX,
   standaloneEnds,
   standaloneSessions,
 } from "./standalone-sessions";
+import { fileStore } from "./state";
 import { localStore } from "./store";
 
 const AGENT = "a".repeat(64);
@@ -285,6 +285,74 @@ it("keeps a one-off turn's recorded usage with its session, replaced when record
   ]);
 });
 
+it("keeps a turn's last record until its replacement is saved, in its value or a later one, and lists a retry once", async () => {
+  const at = Date.UTC(2026, 0, 15, 12);
+  const key = `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(at / DAY)}`;
+  const usage = (input: number) => ({
+    lastAt: at + 2,
+    gaps: [],
+    observations: [{ at: at + 1, model: "gpt-a", tokens: { input } }],
+  });
+  /** The native files; a save `refuse` picks fails once, as a full disk. */
+  const disk = new Map<string, string>();
+  let refuse: ((key: string, value: string | null) => boolean) | undefined;
+  /** Opened as after a restart, over what was saved. */
+  const opened = () =>
+    standaloneSessions(
+      fileStore(new Map(disk), async (key, value) => {
+        if (refuse?.(key, value)) {
+          refuse = undefined;
+          throw new Error("disk full");
+        }
+        if (value === null) disk.delete(key);
+        else disk.set(key, value);
+      }),
+      "codex",
+      AGENT,
+      () => at + 9,
+    );
+  const listed = () =>
+    opened()
+      .list()
+      .map(({ id, usage }) => [id, usage?.observations[0]?.tokens.input])
+      .sort();
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  await opened().record("known", at, usage(1), "timer/known");
+  await opened().record("neighbor", at, usage(2), "watch/neighbor");
+  // The retry's save fails: the turn keeps what was saved of it.
+  refuse = () => true;
+  await opened().record("known", at, usage(3), "timer/known");
+  expect(listed()).toEqual([
+    ["known", 1],
+    ["neighbor", 2],
+  ]);
+  // Moved to a later value: one whose save fails leaves the earlier one, and
+  // once saved, so is the turn, even when its earlier copy stays.
+  const [known, neighbor] = JSON.parse(disk.get(key) ?? "null").sessions;
+  disk.set(key, JSON.stringify({ version: 1, sessions: [known] }));
+  disk.set(`${key}:1`, JSON.stringify({ version: 1, sessions: [neighbor] }));
+  refuse = (found) => found === `${key}:1`;
+  await opened().record("known", at, usage(4), "timer/known");
+  expect(listed()).toEqual([
+    ["known", 1],
+    ["neighbor", 2],
+  ]);
+  refuse = (found) => found === key;
+  await opened().record("known", at, usage(5), "timer/known");
+  expect(listed()).toEqual([
+    ["known", 5],
+    ["neighbor", 2],
+  ]);
+  await opened().record("known", at, usage(6), "timer/known");
+  expect(listed()).toEqual([
+    ["known", 6],
+    ["neighbor", 2],
+  ]);
+  // Each failed save was logged, never thrown.
+  expect(error).toHaveBeenCalled();
+  error.mockRestore();
+});
+
 it("reads a turn an earlier build recorded in its form, with its times, unknown counts, gaps and key, until its record ends", async () => {
   const items = new Map<string, string>();
   const at = Date.UTC(2026, 0, 15, 12);
@@ -326,9 +394,7 @@ it("reads a turn an earlier build recorded in its form, with its times, unknown 
       usage: { lastAt: at + 4, gaps: [], observations: [] },
     },
   ]);
-  // Nothing of it is to clean up, and it ends with its record.
-  await sessions.expire();
-  expect(sessions.due()).toBe(0);
+  // It ends with its record.
   now = standaloneEnds(at) + 1;
   expect(sessions.list().map(({ id }) => id)).toEqual(["later"]);
 });
@@ -415,7 +481,7 @@ it("records a turn whose model or gap is too long to save with its tokens, each 
   ]);
 });
 
-it("leaves a record it cannot read, a newer build's or a damaged one, as it is until its day is past keeping, unlisted and never to clean up, beside a turn recorded after a restart", async () => {
+it("leaves a record it cannot read, a newer build's or a damaged one, as it is until its day is past keeping, unlisted, beside a turn recorded after a restart", async () => {
   const items = new Map<string, string>();
   const at = Date.UTC(2026, 0, 15, 12);
   const key = `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(at / DAY)}`;
@@ -440,325 +506,51 @@ it("leaves a record it cannot read, a newer build's or a damaged one, as it is u
     (JSON.parse(items.get(key) ?? "null") as { sessions: unknown[] } | null)
       ?.sessions;
   expect(stored()).toEqual([newer, damaged, expect.anything()]);
-  const drop = vi.fn(async () => {});
-  // On its last day kept, and once past keeping, nothing is due to clean
-  // up: it is no earlier build's kept thread.
-  for (const day of [STANDALONE_DAYS - 1, STANDALONE_DAYS + 1]) {
-    now = at + day * DAY;
-    await opened().expire();
-    expect(opened().due()).toBe(0);
-    await expect(opened().cleanup(drop)).resolves.toEqual({
-      deleted: 0,
-      left: 0,
-    });
-    if (day < STANDALONE_DAYS)
-      expect(stored()).toEqual([newer, damaged, expect.anything()]);
-  }
-  expect(drop).not.toHaveBeenCalled();
-  expect(cleanupIds(items)).toBeUndefined();
+  // On its last day kept it stays, and once past keeping its day goes.
+  now = at + (STANDALONE_DAYS - 1) * DAY;
+  await opened().expire();
+  expect(stored()).toEqual([newer, damaged, expect.anything()]);
+  now = at + (STANDALONE_DAYS + 1) * DAY;
+  await opened().expire();
   expect(items.has(key)).toBe(false);
 });
 
-/** The ids still to clean up, in every value of the cleanup record. */
-const cleanupIds = (items: Map<string, string>) => {
-  const ids = [...items]
-    .filter(([key]) => key.startsWith(`${CLEANUP_PREFIX}codex:`))
-    .flatMap(
-      ([, text]) =>
-        (JSON.parse(text) as { sessions: [string, number][] }).sessions,
-    )
-    .sort((a, b) => a[1] - b[1])
-    .map(([id]) => id);
-  return ids.length ? ids : undefined;
-};
-
-it("notes a kept session saved after an earlier note into a value it read then, as an earlier build's turn does", async () => {
-  const items = new Map<string, string>();
-  const storage = memory(items);
-  let now = 0;
-  const sessions = standaloneSessions(storage, "codex", AGENT, () => now);
-  await sessions.record("u", 0, { lastAt: 1, gaps: [], observations: [] });
-  await sessions.expire();
-  expect(cleanupIds(items)).toBeUndefined();
-  // Into the same day's value.
-  now = 5;
-  await sessions.add("a");
-  now = (STANDALONE_DAYS + 1) * DAY;
-  await sessions.expire();
-  expect(cleanupIds(items)).toEqual(["a"]);
-});
-
-it("expires every agent's days past keeping, noting the kept sessions to clean up first", async () => {
+it("expires every agent's days past keeping by their keys alone, reading none", async () => {
   const items = new Map<string, string>();
   const storage = memory(items);
   let now = 0;
   await standaloneSessions(storage, "codex", AGENT, () => now).add("a");
-  await standaloneSessions(storage, "codex", OTHER, () => now).add("o");
   await standaloneSessions(storage, "codex", OTHER, () => now).record("u", 0, {
     lastAt: 1,
     gaps: [],
     observations: [],
   });
   await standaloneSessions(storage, "pi", AGENT, () => now).add("p");
-  now = (STANDALONE_DAYS + 1) * DAY;
+  now = DAY;
+  for (const agent of [AGENT, OTHER])
+    await standaloneSessions(storage, "codex", agent, () => now).record(
+      "recent",
+      DAY,
+      { lastAt: DAY + 1, gaps: [], observations: [] },
+    );
   // As while Usage is off, or as Buzz opens: no turn is recorded, and what
-  // is past still goes.
-  await standaloneSessions(storage, "codex", AGENT, () => now).expire();
-  expect(
-    storage.keys().filter((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toEqual([`${STANDALONE_PREFIX}pi:${AGENT}:0`]);
-  // Recorded usage left nothing to clean up.
-  expect(cleanupIds(items)).toEqual(["a", "o"]);
-});
-
-it("cleans up each kept session once past keeping, keeping one whose drop fails through a restart", async () => {
-  const items = new Map<string, string>();
-  let now = 0;
-  const sessions = standaloneSessions(memory(items), "codex", AGENT, () => now);
-  await sessions.add("old", "timer/daily");
-  now = 3 * DAY;
-  await sessions.add("recent");
+  // is past still goes, without a value read.
   now = (STANDALONE_DAYS + 1) * DAY;
-  const dropped: string[] = [];
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  await sessions.expire();
-  await sessions.cleanup(async (id) => {
-    dropped.push(id);
-    throw new Error("busy");
-  });
-  expect(error).toHaveBeenCalledTimes(1);
-  error.mockRestore();
-  // Only what is past keeping is dropped; a refused one stays.
-  expect(dropped).toEqual(["old"]);
-  expect(cleanupIds(items)).toEqual(["old", "recent"]);
-  // After a restart, a later pass tries it again.
-  const restarted = standaloneSessions(
-    memory(items),
+  const get = vi.fn(storage.get);
+  await standaloneSessions(
+    { ...storage, get },
     "codex",
     AGENT,
     () => now,
-  );
-  await restarted.cleanup(async (id) => void dropped.push(id));
-  expect(dropped).toEqual(["old", "old"]);
-  expect(cleanupIds(items)).toEqual(["recent"]);
-  expect(restarted.list().map(({ id }) => id)).toEqual(["recent"]);
-});
-
-it("cleans up at most a pass's limit, oldest first, stops before the next once told to, and leaves the rest due for a later pass", async () => {
-  const items = new Map<string, string>();
-  let now = 0;
-  const sessions = standaloneSessions(memory(items), "codex", AGENT, () => now);
-  for (const id of ["a", "b", "c", "d", "e"]) {
-    await sessions.add(id);
-    now += 1;
-  }
-  now = (STANDALONE_DAYS + 1) * DAY;
-  await sessions.expire();
-  expect(sessions.due()).toBe(5);
-  const dropped: string[] = [];
-  // A pass of two deletes the two oldest, and says what is left.
-  await expect(
-    sessions.cleanup(async (id) => void dropped.push(id), { limit: 2 }),
-  ).resolves.toEqual({ deleted: 2, left: 3 });
-  expect(dropped).toEqual(["a", "b"]);
-  expect(cleanupIds(items)).toEqual(["c", "d", "e"]);
-  expect(sessions.due()).toBe(3);
-  // Told to stop while a delete runs: that delete's id is kept, as it was
-  // never confirmed, and no other is asked for.
-  let stopping = false;
-  await expect(
-    sessions.cleanup(
-      async (id) => {
-        dropped.push(id);
-        stopping = true;
-        throw new Error("Codex connection closed");
-      },
-      { stop: () => stopping },
-    ),
-  ).resolves.toEqual({ deleted: 0, left: 3 });
-  expect(dropped).toEqual(["a", "b", "c"]);
-  expect(cleanupIds(items)).toEqual(["c", "d", "e"]);
-  // Told to stop before it starts, a pass asks for none.
-  await expect(
-    sessions.cleanup(async (id) => void dropped.push(id), {
-      stop: () => true,
-    }),
-  ).resolves.toEqual({ deleted: 0, left: 3 });
-  expect(dropped).toHaveLength(3);
-  // A later pass, after a restart, takes up where it stopped.
-  const restarted = standaloneSessions(
-    memory(items),
-    "codex",
-    AGENT,
-    () => now,
-  );
-  await expect(
-    restarted.cleanup(async (id) => void dropped.push(id)),
-  ).resolves.toEqual({ deleted: 3, left: 0 });
-  expect(dropped).toEqual(["a", "b", "c", "c", "d", "e"]);
-  expect(cleanupIds(items)).toBeUndefined();
-  expect(restarted.due()).toBe(0);
-});
-
-it("gives every due session a turn within a pass's limit, those refused least recently last, through a reopening", async () => {
-  const items = new Map<string, string>();
-  let now = 0;
-  const ids = Array.from({ length: 12 }, (_, index) => `s${index + 1}`);
-  for (const id of ids) {
-    await standaloneSessions(memory(items), "codex", AGENT, () => now).add(id);
-    now += 1;
-  }
-  now = (STANDALONE_DAYS + 1) * DAY;
-  const reopened = () =>
-    standaloneSessions(memory(items), "codex", AGENT, () => now);
-  await reopened().expire();
-  // The ten oldest always refuse; the other two would succeed.
-  const refusing = new Set(ids.slice(0, 10));
-  const asked: string[][] = [];
-  const pass = async () => {
-    const tried: string[] = [];
-    asked.push(tried);
-    const result = await reopened().cleanup(
-      async (id) => {
-        tried.push(id);
-        if (refusing.has(id)) throw new Error("database is locked");
-      },
-      { limit: 10 },
-    );
-    now += 60_000;
-    return result;
-  };
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  await expect(pass()).resolves.toEqual({ deleted: 0, left: 12 });
-  expect(asked[0]).toEqual(ids.slice(0, 10));
-  // Reopened, the two never tried go first, then those refused longest ago.
-  await expect(pass()).resolves.toEqual({ deleted: 2, left: 10 });
-  expect(asked[1]).toEqual(["s11", "s12", ...ids.slice(0, 8)]);
-  await expect(pass()).resolves.toEqual({ deleted: 0, left: 10 });
-  expect(asked[2]).toEqual(["s9", "s10", ...ids.slice(0, 8)]);
-  error.mockRestore();
-  // Refused ids all stay for retry, and one that then succeeds goes.
-  expect(cleanupIds(items)).toEqual(ids.slice(0, 10));
-  refusing.delete("s9");
-  await expect(pass()).resolves.toEqual({ deleted: 1, left: 9 });
-  expect(asked[3]).toEqual(["s9", "s10", ...ids.slice(0, 8)]);
-  expect(cleanupIds(items)).toEqual(
-    ids.slice(0, 10).filter((id) => id !== "s9"),
-  );
-  // Once none is left, nothing of where the passes reached is kept either.
-  refusing.clear();
-  await expect(pass()).resolves.toEqual({ deleted: 9, left: 0 });
-  expect([...items.keys()].filter((key) => key.includes("cleanup"))).toEqual(
-    [],
-  );
-});
-
-it("keeps where passes reached in one small value however many are refused, so ids behind 76,260 refused ones still clear after a reopening", async () => {
-  const items = new Map<string, string>();
-  const ids = Array.from(
-    { length: 76_262 },
-    (_, index) =>
-      `0199a1b2-c3d4-7e5f-8a9b-${String(index + 1).padStart(12, "0")}`,
-  );
-  // An earlier build's ids to clean up, all of one day long past keeping,
-  // in the parts the native store takes.
-  const per = 15_000;
-  for (let part = 0; part * per < ids.length; part++)
-    items.set(
-      `${CLEANUP_PREFIX}codex:0${part ? `:${part}` : ""}`,
-      JSON.stringify({
-        version: 1,
-        sessions: ids
-          .slice(part * per, (part + 1) * per)
-          .map((id, index) => [id, part * per + index]),
-      }),
-    );
-  // The record of when each was refused that the build before kept: 76,250
-  // of them, as big as the native store takes, so its next write failed.
-  const REFUSED = "buzz.standalone-refused.v1:codex";
-  items.set(
-    REFUSED,
-    JSON.stringify({
-      version: 1,
-      sessions: ids
-        .slice(0, 76_250)
-        .map((id, index) => [id, 1_796_000_000_000 + index]),
-    }),
-  );
-  expect(new TextEncoder().encode(items.get(REFUSED)).length).toBe(4_193_776);
-  const now = (STANDALONE_DAYS + 1) * DAY;
-  const reopened = () =>
-    standaloneSessions(capped(items), "codex", AGENT, () => now);
-  // Opened on this build, it is reclaimed.
-  await reopened().expire();
-  expect(items.has(REFUSED)).toBe(false);
-  // Every id but the last two refuses, every time.
-  const deletable = new Set(ids.slice(-2));
-  const asked: string[] = [];
-  const drop = async (id: string) => {
-    asked.push(id);
-    if (!deletable.has(id)) throw new Error("database is locked");
-  };
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  // Passes, each after a reopening, until the two come round.
-  let passes = 0;
-  while (reopened().due() > ids.length - 2 && passes < 7_700) {
-    await reopened().cleanup(drop, { limit: 5_000 });
-    passes++;
-    expect(largest(items)).toBeLessThanOrEqual(NATIVE_BYTES);
-  }
-  // No value was ever refused for its size.
-  expect(
-    error.mock.calls.filter(
-      ([text]) => text !== "A past one-off session was kept",
-    ),
-  ).toEqual([]);
-  error.mockRestore();
-  expect(passes).toBe(16);
-  expect(asked.filter((id) => deletable.has(id))).toEqual(ids.slice(-2));
-  // The refused ones all stay for retry, and where the passes reached takes
-  // one small value.
-  expect(reopened().due()).toBe(ids.length - 2);
-  const reached = [...items].filter(
-    ([key]) =>
-      key.startsWith("buzz.standalone-cleanup") &&
-      !key.startsWith(CLEANUP_PREFIX),
-  );
-  expect(reached).toHaveLength(1);
-  // One id and its start: 72 bytes here.
-  expect(reached[0]?.[1]).toBe(
-    JSON.stringify({ version: 1, sessions: [[ids[3_737], 3_737]] }),
-  );
-  expect(new TextEncoder().encode(reached[0]?.[1] ?? "").length).toBe(72);
-});
-
-it("keeps a kept session to clean up through an agent's removal, here or on a build that predates the cleanup record", async () => {
-  const items = new Map<string, string>();
-  const storage = memory(items);
-  let now = 0;
-  await standaloneSessions(storage, "codex", AGENT, () => now).add("theirs");
-  await standaloneSessions(storage, "codex", OTHER, () => now).add("mine");
-  // Buzz opens and notes them; then an earlier build removes one agent the
-  // way it did, every standalone day of that agent, and this one the other.
-  await standaloneSessions(storage, "codex", AGENT, () => now).expire();
-  for (const key of storage.keys())
-    if (
-      key.startsWith(STANDALONE_PREFIX) &&
-      key.slice(STANDALONE_PREFIX.length).split(":")[1] === AGENT
-    )
-      await storage.set(key, null);
-  await removeStandaloneSessions(storage, OTHER);
+  ).expire();
+  expect(get).not.toHaveBeenCalled();
   expect(
     storage.keys().filter((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toEqual([]);
-  now = (STANDALONE_DAYS + 1) * DAY;
-  const dropped: string[] = [];
-  await standaloneSessions(memory(items), "codex", OTHER, () => now).cleanup(
-    async (id) => void dropped.push(id),
-  );
-  // Both started at once, so they go by id.
-  expect(dropped).toEqual(["mine", "theirs"]);
-  expect(cleanupIds(items)).toBeUndefined();
+  ).toEqual([
+    `${STANDALONE_PREFIX}pi:${AGENT}:0`,
+    `${STANDALONE_PREFIX}codex:${AGENT}:1`,
+    `${STANDALONE_PREFIX}codex:${OTHER}:1`,
+  ]);
 });
 
 /** Agent storage over `items` that refuses a value past the native store's
@@ -842,127 +634,6 @@ it("spreads a busy day's recorded usage over values the native store takes, and 
   expect([...items.keys()]).toEqual([]);
 });
 
-it("notes a month of an earlier build's minute timers to clean up in values the native store takes, then expires and cleans up only the past day", async () => {
-  const items = new Map<string, string>();
-  const start = Date.UTC(2026, 0, 1);
-  // Two one-minute timers' kept threads, as an earlier build saved them, for
-  // 32 days; the first day also holds a turn whose usage was recorded.
-  const fresh: string[] = [];
-  for (let day = 0; day < STANDALONE_DAYS; day++) {
-    const sessions: unknown[] = [];
-    for (let minute = 0; minute < 1_440; minute++)
-      for (const timer of ["timer/one", "timer/two"]) {
-        const id = `${timer.slice(6)}-${day}-${minute}-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b`;
-        sessions.push([id, start + day * DAY + minute * 60_000, timer]);
-        if (day > 0) fresh.push(id);
-      }
-    // A busier day: twelve more such timers' worth, past one value of ids.
-    if (day === 5)
-      for (let index = 0; index < 17_280; index++) {
-        const id = `busy-${index}-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b`;
-        sessions.push([id, start + day * DAY + index, "timer/busy"]);
-        fresh.push(id);
-      }
-    if (day === 0)
-      sessions.push([
-        "recorded",
-        start + 1,
-        "timer/one",
-        { v: 1, last: start + 2, obs: [[start + 2, "gpt-5.2", 1, 1, 0, 0]] },
-      ]);
-    items.set(
-      `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(start / DAY) + day}`,
-      JSON.stringify({ version: 1, sessions }),
-    );
-  }
-  const now = start + (STANDALONE_DAYS + 1) * DAY;
-  const sessions = standaloneSessions(capped(items), "codex", AGENT, () => now);
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  await sessions.expire();
-  expect(error).not.toHaveBeenCalled();
-  // Every id an earlier build kept is noted, in values the store took.
-  expect(cleanupIds(items)).toHaveLength(STANDALONE_DAYS * 2_880 + 17_280);
-  expect(largest(items)).toBeLessThanOrEqual(NATIVE_BYTES);
-  const busy = Math.floor(start / DAY) + 5;
-  expect(items.has(`${CLEANUP_PREFIX}codex:${busy}:1`)).toBe(true);
-  // The past mixed day is gone, its recorded usage with it.
-  expect(
-    items.has(`${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(start / DAY)}`),
-  ).toBe(false);
-  expect(sessions.list().map(({ id }) => id)).not.toContain("recorded");
-  // Only the past day's ids are deleted; a refused one stays, and the rest.
-  const dropped: string[] = [];
-  await sessions.cleanup(async (id) => {
-    dropped.push(id);
-    if (id.startsWith("two-0-0-")) throw new Error("busy");
-  });
-  expect(error).toHaveBeenCalledTimes(1);
-  error.mockRestore();
-  expect(dropped).toHaveLength(2_880);
-  expect(dropped.every((id) => /^(one|two)-0-/.test(id))).toBe(true);
-  const left = cleanupIds(items);
-  expect(left?.filter((id) => /^(one|two)-0-/.test(id))).toEqual([
-    "two-0-0-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
-  ]);
-  expect(left?.slice(1).sort()).toEqual([...fresh].sort());
-}, 30_000);
-
-it("keeps an id to clean up in a later value of the cleanup record through Stable 1.0.11's removal of the agent, and retries just it once past keeping", async () => {
-  const items = new Map<string, string>();
-  const start = Date.UTC(2026, 0, 1);
-  // A busy day of an earlier build's kept threads, past one value of ids,
-  // and a recorded turn of the same agent.
-  const sessions: unknown[] = [];
-  for (let index = 0; index <= 20_000; index++)
-    sessions.push([
-      `kept-${index}-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b`,
-      start + index,
-      "timer/minute",
-    ]);
-  sessions.push([
-    "recorded",
-    start + 30_000,
-    "timer/minute",
-    { v: 1, last: start, obs: [[start, "gpt-5.2", 1, 1, 0, 0]] },
-  ]);
-  items.set(
-    `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(start / DAY)}`,
-    JSON.stringify({ version: 1, sessions }),
-  );
-  const target = "kept-20000-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
-  let now = start + DAY;
-  await standaloneSessions(capped(items), "codex", AGENT, () => now).expire();
-  const later = `${CLEANUP_PREFIX}codex:${Math.floor(start / DAY)}:1`;
-  expect(items.get(later)).toContain(target);
-  // Stable 1.0.11's `removeStandaloneSessions`, as it is.
-  const stable = capped(items);
-  for (const key of stable.keys())
-    if (
-      key.startsWith(STANDALONE_PREFIX) &&
-      key.slice(STANDALONE_PREFIX.length).split(":")[1] === AGENT
-    )
-      await stable.set(key, null);
-  expect(
-    [...items.keys()].some((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toBe(false);
-  expect(items.get(later)).toContain(target);
-  // Back on this build, once past keeping: a refused delete keeps just it.
-  now = start + (STANDALONE_DAYS + 1) * DAY;
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  const reopened = () =>
-    standaloneSessions(capped(items), "codex", OTHER, () => now);
-  await reopened().cleanup(async (id) => {
-    if (id === target) throw new Error("busy");
-  });
-  expect(error).toHaveBeenCalledTimes(1);
-  error.mockRestore();
-  expect(cleanupIds(items)).toEqual([target]);
-  const retried: string[] = [];
-  await reopened().cleanup(async (id) => void retried.push(id));
-  expect(retried).toEqual([target]);
-  expect(cleanupIds(items)).toBeUndefined();
-}, 30_000);
-
 it("adds a one-off turn's session to its day's own value, however big, where a build that predates the parts reads it", async () => {
   const items = new Map<string, string>();
   const at = Date.UTC(2026, 0, 15);
@@ -984,39 +655,4 @@ it("adds a one-off turn's session to its day's own value, however big, where a b
     at + 30_000,
     "watch/deploys",
   ]);
-});
-
-it("cleans up a kept session only once its day is past keeping, and never asks again once it is deleted", async () => {
-  const items = new Map<string, string>();
-  const start = Date.UTC(2026, 0, 1);
-  const day = (now: number) =>
-    standaloneSessions(capped(items), "codex", AGENT, () => now);
-  await day(start + DAY / 4).add("done");
-  await day(start + DAY / 4).add("refused");
-  const asked: string[] = [];
-  const drop = async (id: string) => {
-    asked.push(id);
-    if (id === "refused") throw new Error("busy");
-  };
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  // 32½ days on, both are past keeping, but not yet their day.
-  const half = day(start + (STANDALONE_DAYS + 0.5) * DAY);
-  await half.expire();
-  await half.cleanup(drop);
-  expect(asked).toEqual([]);
-  // Once the day is past keeping, each is asked once; the refused one stays.
-  const next = day(start + (STANDALONE_DAYS + 1) * DAY);
-  await next.expire();
-  await next.cleanup(drop);
-  expect(asked).toEqual(["done", "refused"]);
-  // Another pass, and one after a restart, ask again for the refused one
-  // only.
-  await next.expire();
-  expect(cleanupIds(items)).toEqual(["refused"]);
-  const reopened = day(start + (STANDALONE_DAYS + 1) * DAY);
-  await reopened.expire();
-  await reopened.cleanup(drop);
-  expect(asked).toEqual(["done", "refused", "refused"]);
-  expect(cleanupIds(items)).toEqual(["refused"]);
-  error.mockRestore();
 });
