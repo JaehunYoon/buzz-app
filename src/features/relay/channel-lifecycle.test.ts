@@ -2398,6 +2398,36 @@ describe("official switch", () => {
     }
   });
 
+  it("clears Official on an archived public channel from a read-only preview", async () => {
+    const h = channel([["public"], ["archived", "true"]], "stream", false);
+    try {
+      await h.owner.capability.run("official-off", id);
+      expect(h.publish).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          kind: 9002,
+          tags: [
+            ["h", id],
+            ["official", "false"],
+          ],
+        }),
+        expect.any(AbortSignal),
+      );
+      const readback = h.acceptDiscovery.mock.lastCall?.[0]?.[0];
+      expect(readback).toMatchObject({
+        kind: 39000,
+        pubkey: relayAuthor,
+        tags: expect.arrayContaining([["archived", "true"]]),
+      });
+      expect(readback?.tags).not.toContainEqual([
+        "l",
+        "official",
+        "buzz.community",
+      ]);
+    } finally {
+      h.owner.dispose();
+    }
+  });
+
   it("lets an unjoined viewer of a public preview turn it on and off, and nothing else", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
     const h = channel([["public"]], "stream", false);

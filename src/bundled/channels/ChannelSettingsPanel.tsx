@@ -395,7 +395,7 @@ export function ChannelSettingsPanel({
                       membership &&
                       communityFlagsShown.map((flag) => (
                         <CommunityFlagSetting
-                          key={`${flag}:${channel.id}`}
+                          key={`${flag}:${channel.id}:${!!channel.archived}`}
                           flag={flag}
                           channel={channel}
                           lifecycle={lifecycle}
@@ -476,8 +476,7 @@ const communityFlags: Record<
     // public channel from its read-only preview.
     eligible: (channel) =>
       (channel.channelType === "stream" || channel.channelType === "forum") &&
-      !channel.cached &&
-      !channel.archived,
+      !channel.cached,
   },
 };
 
@@ -513,10 +512,13 @@ function CommunityFlagSetting({
   );
   useEffect(() => membership.ensure(), [membership]);
   const [pending, setPending] = useState(false);
+  const [cleared, setCleared] = useState(false);
   const [error, setError] = useState<{ enabled: boolean; message: string }>();
+  const clearOnly = flag === "official" && !!channel.archived;
   // Once the signed flag shows what a failed toggle wanted, the change is in
   // effect, and "Try again" would flip it back.
-  if (error && set(channel) === error.enabled) setError(undefined);
+  if (!clearOnly && error && set(channel) === error.enabled)
+    setError(undefined);
   const operation = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => operation.current?.abort(), []);
   const alert = useId();
@@ -534,6 +536,7 @@ function CommunityFlagSetting({
         channel.id,
         controller.signal,
       );
+      if (clearOnly && !controller.signal.aborted) setCleared(true);
     } catch (error) {
       if (!controller.signal.aborted)
         setError({
@@ -556,6 +559,34 @@ function CommunityFlagSetting({
       if (!controller.signal.aborted) setPending(false);
     }
   };
+  const feedback = error && (
+    <p id={alert} role="alert" className="text-danger">
+      {error.message}
+    </p>
+  );
+  if (clearOnly)
+    return (
+      <PreferenceRow
+        icon={icon}
+        title={title}
+        subtitle="Clear the designation so it does not return when the channel is restored."
+        trailing={
+          <Button
+            size="sm"
+            variant="subtle"
+            aria-describedby={error ? alert : undefined}
+            disabled={disabled || cleared}
+            loading={pending}
+            onClick={() => void toggle(false)}
+          >
+            Clear Official status
+          </Button>
+        }
+        feedback={
+          feedback || (cleared && <p role="status">Official status cleared.</p>)
+        }
+      />
+    );
   return (
     <SwitchPreferenceRow
       icon={icon}
@@ -567,13 +598,7 @@ function CommunityFlagSetting({
       disabled={disabled}
       aria-busy={pending || undefined}
       onCheckedChange={(enabled) => void toggle(enabled)}
-      feedback={
-        error && (
-          <p id={alert} role="alert" className="text-danger">
-            {error.message}
-          </p>
-        )
-      }
+      feedback={feedback}
     />
   );
 }

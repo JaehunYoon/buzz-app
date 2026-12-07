@@ -21,6 +21,8 @@ import { PublishNotSent, PublishRejected } from "../../features/relay/outbox";
 import type { Role } from "../../features/communities/roster";
 import type { CommunityMembership } from "../moderation/membership";
 import type { ChannelDetailsCapability } from "../../features/relay/channel-details";
+import { DiscoveryState } from "../../features/relay/discovery";
+import { keypair, metadata } from "../../features/relay/testing";
 
 afterEach(() => {
   cleanup();
@@ -520,7 +522,7 @@ it.each<[string, ChannelSummary, Role | undefined, boolean, boolean]>([
     { ...publicStream, archived: true },
     "owner",
     false,
-    false,
+    true,
   ],
   // Its Official row still reads the role.
   [
@@ -575,6 +577,49 @@ it.each<[string, ChannelSummary, Role | undefined, boolean, boolean]>([
 
 const officialSwitch = () =>
   screen.queryByRole("switch", { name: "Official channel" });
+
+it("lets a maintainer clear Official on an archived public channel", async () => {
+  const user = userEvent.setup();
+  const capability = lifecycle();
+  const relay = keypair();
+  const discovery = new DiscoveryState(keypair().pubkey, relay.pubkey);
+  const { id, name } = publicStream;
+  discovery.accept(
+    metadata(relay, id, name, 1, [
+      ["t", "stream"],
+      ["public"],
+      ["archived", "true"],
+    ]),
+  );
+  const archived = discovery.get(id);
+  assert(archived);
+  expect(archived.archived).toBe(true);
+  expect(archived.official).toBeUndefined();
+  const maintainer = membership("member", ["maintainer"]);
+  const { rerender } = render(
+    autoJoinPanel(archived, "member", capability, membership("member")),
+  );
+  const clear = () =>
+    screen.queryByRole("button", { name: "Clear Official status" });
+  expect(clear()).toBeNull();
+  rerender(autoJoinPanel(archived, "member", capability, maintainer));
+  noAutoJoinSwitch();
+  expect(officialSwitch()).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Clear Official status" }),
+  );
+  expect(capability.run).toHaveBeenCalledExactlyOnceWith(
+    "official-off",
+    archived.id,
+    expect.any(AbortSignal),
+  );
+  discovery.accept(metadata(relay, id, name, 2, [["t", "stream"], ["public"]]));
+  const restored = discovery.get(id);
+  assert(restored);
+  rerender(autoJoinPanel(restored, "member", capability, maintainer));
+  expect(clear()).toBeNull();
+  expect(officialSwitch()).not.toBeChecked();
+});
 
 it.each<[string, Role | undefined, string[], boolean]>([
   ["an owner", "owner", [], true],

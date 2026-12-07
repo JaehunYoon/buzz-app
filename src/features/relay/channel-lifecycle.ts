@@ -475,10 +475,11 @@ export function createChannelLifecycle({
           // The relay accepts community flags only from community roles
           // (owner/admin, or a maintainer for official) that the channel's
           // own records cannot show. Check what signed metadata can: an
-          // active public channel of a type the flag applies to.
+          // public channel of a type the flag applies to.
           // Official needs a community role, not membership: reading the
           // channel's public metadata is enough to send it.
           const readOnly = flag?.flag === "official";
+          const clearingOfficial = readOnly && !flag?.enabled;
           const flaggable = async () => {
             assertAccess(id, readOnly);
             const metadata = await read([39000], id, signal);
@@ -488,15 +489,18 @@ export function createChannelLifecycle({
             if (
               !channel ||
               !openMetadata(channel) ||
-              exactLifecycleTag(channel, "archived") === "true" ||
+              (!clearingOfficial &&
+                exactLifecycleTag(channel, "archived") === "true") ||
               (flag?.flag === "official"
                 ? type !== "stream" && type !== "forum"
                 : type !== "stream")
             )
               throw new Error(
-                flag?.flag === "official"
-                  ? "Only active public channels can be official."
-                  : "Only active public channels can auto-join new members.",
+                clearingOfficial
+                  ? "Official status can only be cleared on public channels."
+                  : readOnly
+                    ? "Only active public channels can be official."
+                    : "Only active public channels can auto-join new members.",
               );
             if (
               flag?.flag === "official" &&
