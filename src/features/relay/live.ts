@@ -1,3 +1,8 @@
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 import {
   VERIFIED_PROFILE_MAX_SYNCS,
   verifiedProfileFilter,
@@ -6,6 +11,10 @@ import {
 } from "./verified-profile.ts";
 import { getLogger } from "../developer/logging.ts";
 import { CHANNEL_KINDS } from "./channel-kinds.ts";
+import {
+  communityDestination,
+  configuredRelayPolicy,
+} from "../communities/destination.ts";
 import { logSocketFrame, relayLabel } from "../developer/traffic.ts";
 
 import {
@@ -444,6 +453,7 @@ export function subscribeRelayTraffic(
     throw new Error("Invalid channel batch size");
   const replaySlots =
     channelBatchSize > REPLAY_BATCH_SIZE ? setupConcurrency : 0;
+  if (configuredRelayPolicy) communityDestination(url);
   const log = getLogger("relay-ws");
   const peer = relayLabel(url);
   let closed = false;
@@ -2257,8 +2267,7 @@ export function subscribeRelayTraffic(
     },
     watchPresence(authors) {
       const next = livePresenceAuthors(authors);
-      if (closed || JSON.stringify(next) === JSON.stringify(presenceAuthors))
-        return;
+      if (closed || sameStrings(next, presenceAuthors)) return;
       presenceAuthors = next;
       const route = routes.get("presence");
       if (route) {
@@ -2364,8 +2373,7 @@ export function subscribeRelayTraffic(
       const nextJoined = liveJoined(next, batchable);
       if (
         closed ||
-        (JSON.stringify(next) === JSON.stringify(interests) &&
-          JSON.stringify(nextJoined) === JSON.stringify(joined))
+        (sameStrings(next, interests) && sameStrings(nextJoined, joined))
       )
         return;
       if (denying) {

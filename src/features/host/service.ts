@@ -191,6 +191,9 @@ export type HostProcessOptions = Readonly<{
   /** The version of a managed process to run; required for one, refused for
    * any other. A version that is not installed fails with `not-installed`. */
   version?: string;
+  /** The MCP slots of `envAgent` whose values `agent-env` adds: those of the
+   * servers the process starts itself, as 16 upper-case hex digits. */
+  mcpSlots?: readonly string[];
   onStdout?(data: string): void;
   onStderr?(data: string): void;
 }>;
@@ -585,6 +588,7 @@ export class HostService extends Service implements Host, HostFileWrites {
       ...(options.secrets?.length && { secrets: options.secrets }),
       ...(options.envAgent && { envAgent: options.envAgent }),
       ...(options.version && { version: options.version }),
+      ...(options.mcpSlots?.length && { mcpSlots: options.mcpSlots }),
       onEvent,
     });
     // The host takes at most 1 MiB a write, so a longer one goes in pieces,

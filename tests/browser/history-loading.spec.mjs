@@ -83,8 +83,22 @@ test("landed pages keep reading ahead of a reader who stops at the top", async (
   // still within reach of the top, then reading stops.
   const reads = [];
   for (;;) {
-    reads.push(app.pending.shift());
-    reads.at(-1).release();
+    const read = app.pending.shift();
+    reads.push(read);
+    read.release();
+    // Wait for the page to land, not only for the geometry to rest: a
+    // released page can still be on its way, showing "Loading older…".
+    // Its aux closure is read once it has landed.
+    await expect
+      .poll(() =>
+        app.report.queries.some(
+          ({ filter }) =>
+            filter.include_aux &&
+            !filter.include_summaries &&
+            filter.until === read.filter.until,
+        ),
+      )
+      .toBe(true);
     await settle(page);
     if (!(await history(page).getByText("Loading older…").count())) break;
     await expect.poll(() => app.pending.length).toBe(1);

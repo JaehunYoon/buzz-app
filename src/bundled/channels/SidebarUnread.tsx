@@ -52,7 +52,7 @@ export function unreadPreviews(
 }
 
 type EdgeTarget = {
-  /** The row to reveal, or the card's badge when the row is past its edge. */
+  /** The row to reveal, or the card's unread row when the row is past its edge. */
   row: HTMLButtonElement;
   channelId: string;
 };
@@ -84,19 +84,19 @@ function unreadEdges(list: HTMLElement): Edges {
     const closed = row
       .closest("[data-sidebar-section]")
       ?.querySelector("details:not([open])");
-    // A row past a resized card's edge can't be scrolled to; the card's badge
+    // A row past a resized card's edge can't be scrolled to; the card's unread row
     // stands in for it, so the cue leads there.
     const clipped = !closed && row.closest("[data-card-clipped]") !== null;
-    const badge = clipped
+    const unreadRow = clipped
       ? row
           .closest("[data-card-body]")
-          ?.querySelector<HTMLButtonElement>("[data-card-waiting] button")
+          ?.querySelector<HTMLButtonElement>("button[data-card-waiting]")
       : undefined;
-    if (clipped && !badge) continue;
-    const anchor = closed?.querySelector("summary") ?? badge ?? row;
+    if (clipped && !unreadRow) continue;
+    const anchor = closed?.querySelector("summary") ?? unreadRow ?? row;
     const rect = anchor.getBoundingClientRect();
     if (!rect.height || !rect.width) continue;
-    const target = { row: badge ?? row, channelId };
+    const target = { row: unreadRow ?? row, channelId };
     if (rect.bottom <= viewport.top) edges.above.push(target);
     else if (rect.top >= viewport.top + list.clientHeight)
       edges.below.push(target);

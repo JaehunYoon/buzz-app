@@ -553,6 +553,7 @@ test.describe("Inline thread placement", () => {
       choices.enabled["fixture.message-link"] = true;
       localStorage.setItem(key, JSON.stringify(choices));
     });
+    await page.clock.install();
     await open(page, app);
     await page.evaluate(() => {
       window.fixtureMessageLinks.mode = "decline";
@@ -600,20 +601,27 @@ test.describe("Inline thread placement", () => {
         exact: true,
       }),
     ).toBeFocused();
-    await activate(
-      side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
-    );
+    // A root verified after 250ms reveals without an offer. Hold timers so a
+    // slow runner still verifies the root before that fallback can fire.
+    await pauseClock(page);
+    try {
+      await activate(
+        side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
+      );
+      await expect
+        .poll(() => offers(page))
+        .toEqual([
+          {
+            scope: scope(app),
+            channelId: "alpha",
+            messageId: linked.id,
+            threadRootId: linkedRoot.id,
+          },
+        ]);
+    } finally {
+      await page.clock.resume();
+    }
     await expect(side.locator(row(page, linked.id))).toBeVisible();
-    await expect
-      .poll(() => offers(page))
-      .toEqual([
-        {
-          scope: scope(app),
-          channelId: "alpha",
-          messageId: linked.id,
-          threadRootId: linkedRoot.id,
-        },
-      ]);
     await expect(
       sheet(page).getByText("Inline thread", { exact: true }),
     ).toBeVisible();

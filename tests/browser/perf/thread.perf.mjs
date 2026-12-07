@@ -17,7 +17,7 @@ const replyCount = 120;
 const channelDraft = "Keep this channel draft while reviewing the rich thread.";
 const threadDraft = "Keep this rich thread reply draft after closing.";
 const imagePath = fileURLToPath(
-  new URL("../../../public/shell-gradient.png", import.meta.url),
+  new URL("../../fixtures/attachment-media/portrait.png", import.meta.url),
 );
 const videoPath = fileURLToPath(
   new URL("../../fixtures/message-gallery/assets/sample.mp4", import.meta.url),

@@ -137,6 +137,10 @@ pub struct HostGrants {
     /// Credential slots, each with the requests its credential may be sent with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<secret_slots::SecretSlot>,
+    /// `deviceSettings.set` may change Buzz's own preferences on this device.
+    /// Every plugin can read them without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device_setting_writes: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -715,6 +719,10 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         serde_json::from_str(include_str!("../../../src/bundled/charts/manifest.json"))
             .expect("bundled charts manifest"),
         serde_json::from_str(include_str!(
+            "../../../src/bundled/link-previews/manifest.json"
+        ))
+        .expect("bundled link previews manifest"),
+        serde_json::from_str(include_str!(
             "../../../src/bundled/identity-naming/manifest.json"
         ))
         .expect("identity naming manifest"),
@@ -803,6 +811,10 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         ))
         .expect("community marketplace manifest"),
         serde_json::from_str(include_str!(
+            "../../../src/bundled/voice-jump/manifest.json"
+        ))
+        .expect("voice jump manifest"),
+        serde_json::from_str(include_str!(
             "../../../src/bundled/changesets/manifest.json"
         ))
         .expect("changesets manifest"),
@@ -843,6 +855,7 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.relay-staff"
             | "buzz.typesafe"
             | "buzz.plugin-development"
+            | "buzz.web-previews"
     ) || org_plugins()
         .iter()
         .any(|plugin| plugin.manifest.id == id && plugin.enabled_by_default)
@@ -3382,6 +3395,21 @@ mod tests {
         );
         pages["host"]["publicPages"] = serde_json::json!("true");
         assert!(serde_json::from_value::<Manifest>(pages).is_err());
+        assert!(!old.host.as_ref().unwrap().device_setting_writes);
+        let mut writes = manifest.clone();
+        writes["host"]["deviceSettingWrites"] = serde_json::json!(false);
+        let parsed: Manifest = serde_json::from_value(writes.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), manifest);
+        writes["host"]["deviceSettingWrites"] = serde_json::json!(true);
+        let parsed: Manifest = serde_json::from_value(writes.clone()).unwrap();
+        assert!(parsed.host.as_ref().unwrap().device_setting_writes);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), writes);
+        assert_ne!(
+            artifact_from_text(&manifest.to_string(), "export const x = 1".into()).unwrap(),
+            artifact_from_text(&writes.to_string(), "export const x = 1".into()).unwrap()
+        );
+        writes["host"]["deviceSettingWrites"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Manifest>(writes).is_err());
         for limit in [1, 4096, MAX_HOST_COMMAND_OUTPUT_BYTES] {
             let mut valid = manifest.clone();
             valid["host"]["commands"][0]["maxOutputBytes"] = serde_json::json!(limit);

@@ -4402,6 +4402,24 @@ function Composer({
     focus: () => input.current?.focus(),
   });
   const voiceCommands = useLatestCallbacks({ capture: voice.begin });
+  const queuedCommands = useLatestCallbacks({ onEdit: startQueuedEdit });
+  const leadingCommands = useLatestCallbacks({
+    removeAddressed: (pubkey: string) => {
+      const person = addressed.find((item) => item.pubkey === pubkey);
+      if (!person) return;
+      audience?.toggle(person);
+      // The removed avatar took focus with it; typing resumes in the draft.
+      input.current?.focus();
+    },
+    removeRecipient: (pubkey: string) => {
+      input.current?.removeRecipient(pubkey);
+    },
+    attach: (files: File[]) => {
+      const ids = attachFiles(files);
+      if (ids?.length)
+        pickerFocus.current = { ids, owner: document.activeElement };
+    },
+  });
   // Each keystroke projects new arrays; equal ones keep mention consumers still.
   const selectedRecipients = useEqualList(
     value.recipients,
@@ -4441,70 +4459,86 @@ function Composer({
   // Several agents show as avatars that remove on hover, ahead of the
   // toolbar's agent menu; one stays, since a message always goes to someone.
   const severalAddressed = routing && addressed.length > 1;
-  const renderLeadingTools = (tools: ReactNode) => (
-    <>
-      <div
-        className={styles.composerLeadingTools}
-        data-recipients={
-          (routing ? severalAddressed : !!value.recipients.length) || undefined
-        }
-      >
-        {severalAddressed && (
-          <RecipientAvatars
-            session={session}
-            recipients={addressed}
-            mentions={named.map((person) => person.pubkey)}
-            disabled={editingDisabled}
-            remove={(pubkey) => {
-              const person = addressed.find((item) => item.pubkey === pubkey);
-              if (!person) return;
-              audience?.toggle(person);
-              // The removed avatar took focus with it; typing resumes in the draft.
-              input.current?.focus();
-            }}
-          />
+  const stableAddressed = useEqualList(
+    addressed,
+    (a, b) => a.pubkey === b.pubkey && a.name === b.name,
+  );
+  const stableNamedPubkeys = useEqualList(
+    named.map((person) => person.pubkey),
+    (a, b) => a === b,
+  );
+  const attachDisabled = editingDisabled || !!editing.target || replyHeld;
+  const renderLeadingTools = useCallback(
+    (tools: ReactNode) => (
+      <>
+        <div
+          className={styles.composerLeadingTools}
+          data-recipients={
+            (routing ? severalAddressed : !!selectedRecipients.length) ||
+            undefined
+          }
+        >
+          {severalAddressed && (
+            <RecipientAvatars
+              session={session}
+              recipients={stableAddressed}
+              mentions={stableNamedPubkeys}
+              disabled={editingDisabled}
+              remove={leadingCommands.removeAddressed}
+            />
+          )}
+          {tools}
+          {!routing && !!selectedRecipients.length && (
+            <RecipientAvatars
+              session={session}
+              recipients={selectedRecipients}
+              mentions
+              disabled={editingDisabled}
+              remove={leadingCommands.removeRecipient}
+            />
+          )}
+        </div>
+        {canAttach && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              aria-label="Choose attachments"
+              onChange={(event) => {
+                leadingCommands.attach(
+                  Array.from(event.currentTarget.files ?? []),
+                );
+                event.currentTarget.value = "";
+              }}
+            />
+            <IconButton
+              hint="familiar"
+              size="sm"
+              type="button"
+              aria-label="Attach files"
+              title="Attach files"
+              disabled={attachDisabled}
+              onClick={() => picker.current?.click()}
+              icon={<PaperclipIcon size={16} />}
+            />
+          </>
         )}
-        {tools}
-        {!routing && !!value.recipients.length && (
-          <RecipientAvatars
-            session={session}
-            recipients={value.recipients}
-            mentions
-            disabled={editingDisabled}
-            remove={(pubkey) => input.current?.removeRecipient(pubkey)}
-          />
-        )}
-      </div>
-      {canAttach && (
-        <>
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            hidden
-            aria-label="Choose attachments"
-            onChange={(event) => {
-              const ids = attachFiles(
-                Array.from(event.currentTarget.files ?? []),
-              );
-              if (ids?.length)
-                pickerFocus.current = { ids, owner: document.activeElement };
-              event.currentTarget.value = "";
-            }}
-          />
-          <IconButton
-            hint="familiar"
-            size="sm"
-            type="button"
-            aria-label="Attach files"
-            title="Attach files"
-            disabled={editingDisabled || !!editing.target || replyHeld}
-            onClick={() => picker.current?.click()}
-            icon={<PaperclipIcon size={16} />}
-          />
-        </>
-      )}
-    </>
+      </>
+    ),
+    [
+      routing,
+      severalAddressed,
+      selectedRecipients,
+      session,
+      stableAddressed,
+      stableNamedPubkeys,
+      editingDisabled,
+      leadingCommands,
+      canAttach,
+      attachDisabled,
+    ],
   );
   const disclosure =
     !editing.target && forwarded.disclosure ? (
@@ -4537,8 +4571,8 @@ function Composer({
           session={host}
           channelId={channelId}
           disabled={disabled || !active || replyHeld || !!editing.target}
-          onEdit={startQueuedEdit}
-          focusComposer={() => input.current?.focus()}
+          onEdit={queuedCommands.onEdit}
+          focusComposer={toolCommands.focus}
         />
       )}
       {/* Stay inside a modal host, but outside workspace modal-isolation boundaries. */}

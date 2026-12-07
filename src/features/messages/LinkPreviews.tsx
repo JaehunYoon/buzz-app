@@ -130,6 +130,7 @@ export function LinkPreviews({
   registry,
   onOpenLink,
   settings,
+  className,
 }: {
   links: readonly PreviewLink[];
   /** Absent for a draft's links, which draw only renderers that set `drafts`. */
@@ -138,6 +139,8 @@ export function LinkPreviews({
   onOpenLink(url: string): boolean;
   /** Plugin Settings cards; without them, renderers that need setup draw no card. */
   settings?: LinkPreviewSettings | undefined;
+  /** Added to the group, for a host that bounds where the cards sit. */
+  className?: string | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -238,7 +241,9 @@ export function LinkPreviews({
     // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
     <div
       ref={container}
-      className={styles.previews}
+      className={
+        className ? `${styles.previews} ${className}` : styles.previews
+      }
       role="group"
       aria-label="Link previews"
       tabIndex={-1}

@@ -70,6 +70,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     conversationFolders: true,
     conversationSections: true,
     title: "ACP agent",
+    // A generic harness reports none of its own servers.
+    mcpServers: { transports: ["stdio", "http"], label: "ACP agent" },
     description:
       "Any harness that speaks the Agent Client Protocol, from a preset or a command you confirm.",
     defaults: () => ({ config: DEFAULT_CONFIG }),
