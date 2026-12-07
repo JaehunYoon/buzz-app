@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArtifactStorageService } from "../features/artifact-storage/service";
 import { provideArtifactStoreSync } from "../features/relay/artifact-store-sync";
 import { createAdminAccess } from "../bundled/admin-access";
@@ -23,6 +24,7 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { provideNavigation } from "../features/navigation/service";
+import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   bindDeepLinks,
   createRejectedLinks,
@@ -72,6 +74,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
 import { SeenService } from "../features/seen/service";
+import { ToursService } from "../features/tours/service";
 import { SoloNavigationService } from "../features/channel-navigation/solo-navigation";
 import { SidebarRowsService } from "../features/channel-navigation/sidebar-rows-service";
 import { SidebarSectionsService } from "../features/channel-navigation/sidebar-sections-service";
@@ -124,8 +127,7 @@ export function createServices() {
   const pluginInstallCore = createPluginInstallCore({
     plugins,
     requests: pluginInstallRequests,
-    openPlugins: () =>
-      navigation.open({ version: 1, kind: "settings", section: "plugins" }),
+    openPlugins: () => openPluginsForRequest(navigation),
   });
   createPluginInstallerService(ctx, { core: pluginInstallCore });
   const sidebarScope = new SidebarScopeService(ctx);
@@ -152,7 +154,14 @@ export function createServices() {
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
   );
-  const seen = new SeenService(ctx, communities);
+  const seen = new SeenService(
+    ctx,
+    communities,
+    isTauri()
+      ? (viewer, marks) => invoke<string[]>("seen_merge", { viewer, marks })
+      : undefined,
+  );
+  new ToursService(ctx, seen, identity);
   ctx.provide("communityReader", {
     snapshot: communities.snapshot,
     subscribe: communities.subscribe,

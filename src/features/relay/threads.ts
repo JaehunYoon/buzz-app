@@ -1,16 +1,11 @@
 import { ReadError, transientStatus } from "./errors";
 import { isRetryableRead, retryRead } from "./read-retry";
 import { readSubthread, subthreadMessages } from "./subthread";
-import {
-  canonicalChannel,
-  MissingThreadBounds,
-  threadBounds,
-  type ThreadCursor,
-} from "./thread-window";
+import { threadBounds, type ThreadCursor, unserved } from "./thread-window";
 import { isThreadContent, threadReference } from "./thread-reference";
 export { threadReference } from "./thread-reference";
 import type { ChannelMessage } from "./contracts";
-import type { EventData, ReadFilter, RelayEvent } from "./events";
+import type { EventData, RelayEvent } from "./events";
 import { newer } from "./events";
 import type { LocalEvents } from "./outbox";
 import type { Priority, RelayReader } from "./reader";
@@ -20,6 +15,7 @@ import { foldMessages } from "./fold";
 import { compareMessages, MessageClock } from "./message-order";
 import { shareMessageRows } from "./row-identity";
 import { RESUME_READ_AGE } from "./live";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const AUX = new Set([5, 7, 9005, 40003, 39005, 39006]);
 const PAGE_SIZE = 50;
@@ -28,12 +24,9 @@ const MAX_PAGES = 50;
 const MAX_EVENTS = 25_000;
 const MAX_BYTES = 32 * 1024 * 1024;
 /** The relay's `thread_window` row allowlist excludes legacy diffs (kind 40008). */
-const STRICT_WINDOW_KINDS = [9, 40002];
+const THREAD_WINDOW_KINDS = [9, 40002];
 const inChannel = (event: EventData, channelId: string) =>
   event.tags.some(([name, value]) => name === "h" && value === channelId);
-/** Relay thread-cursor order (seconds, id); rendered order is `compareMessages`. */
-const compare = (a: ThreadCursor, b: ThreadCursor) =>
-  a.created_at - b.created_at || a.id.localeCompare(b.id);
 
 export type ThreadSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -45,8 +38,8 @@ export type ThreadSnapshot = Readonly<{
   /** Continuation is possible, not a claim about total thread size or exhaustion. */
   canLoadMore: boolean;
   limited: boolean;
-  /** Older pages are demand-loaded; forward is the legacy bounded walk. */
-  direction?: "older" | "forward";
+  /** Set once a window is read or resumed; older pages are demand-loaded. */
+  direction?: "older";
   /** The in-flight or failed read, distinct from the traversal direction. */
   readKind?: "older" | "refresh" | undefined;
   /** Exact navigation target, folded independently of bounded thread traversal. */
@@ -69,7 +62,6 @@ export type ThreadSnapshot = Readonly<{
 export type ThreadResume = Readonly<{
   root: ChannelMessage;
   replies: readonly ChannelMessage[];
-  direction: "older" | "forward";
   canLoadMore: boolean;
   limited: boolean;
 }>;
@@ -241,11 +233,6 @@ export function createThreadView({
   let selectionRevision = 0;
   // A selected reply stays in the rows after a retarget back to the root.
   let selectedReply = false;
-  // Strict reads require transport-supplied binding authority. Missing scope is
-  // a configuration error, not evidence of an old relay that permits fallback.
-  let mode: "probe" | "older" | "legacy" = canonicalChannel.test(channelId)
-    ? "probe"
-    : "legacy";
   let cursor: ThreadCursor | undefined;
   let pages = 0;
   const isReply = (event: RelayEvent) =>
@@ -297,7 +284,7 @@ export function createThreadView({
   let snapshot: ThreadSnapshot = Object.freeze({
     status: "idle",
     root: undefined,
-    replies: Object.freeze([]),
+    replies: freezeArray([]),
     error: undefined,
     canLoadMore: false,
     limited: false,
@@ -371,7 +358,7 @@ export function createThreadView({
     const seeking =
       seek !== null &&
       (next.direction
-        ? next.direction === "older" && next.canLoadMore
+        ? next.canLoadMore
         : next.status === "idle" || next.status === "loading") &&
       next.replies.some(
         (row) =>
@@ -535,7 +522,7 @@ export function createThreadView({
       snapshot.replies.length === nextReplies.length &&
       snapshot.replies.every((row, index) => row === nextReplies[index])
         ? snapshot.replies
-        : Object.freeze(nextReplies);
+        : freezeArray(nextReplies);
     emit({
       ...snapshot,
       ...patch,
@@ -634,7 +621,7 @@ export function createThreadView({
     shown = resume;
     publish({
       status: "ready",
-      direction: resume.direction,
+      direction: "older",
       canLoadMore: resume.canLoadMore,
       limited: resume.limited,
     });
@@ -880,7 +867,7 @@ export function createThreadView({
       purge();
       return;
     }
-    if (!replace && (!snapshot.canLoadMore || snapshot.limited)) return;
+    if (!replace && !snapshot.canLoadMore) return;
     // A retry stays as quiet as the failure it follows.
     const background =
       established || sought || (replace && (!!shown || !!failed));
@@ -975,156 +962,12 @@ export function createThreadView({
         }
         rootId = threadReference(event)?.rootId ?? event.id;
       }
-      const rootFilter: ReadFilter = {
-        ids: [rootId],
-        "#h": [channelId],
-        limit: 1,
-      };
-      const filter: ReadFilter = {
-        kinds: [9, 40002, 40008],
-        "#h": [channelId],
-        "#e": [rootId],
-        depth_limit: 100,
-        limit: PAGE_SIZE,
-        include_aux: true,
-      };
-      const windowRead = (signal: AbortSignal) =>
-        reader.read(
-          [
-            {
-              ...filter,
-              kinds: STRICT_WINDOW_KINDS,
-              limit: nextPages === 0 ? INITIAL_WINDOW_SIZE : PAGE_SIZE,
-              thread_window: true,
-              ...(nextCursor
-                ? { until: nextCursor.created_at, before_id: nextCursor.id }
-                : {}),
-            },
-          ],
-          { signal, ...yielding },
-        );
-      let firstWindow: ReturnType<typeof windowRead> | undefined;
-      let root: readonly RelayEvent[] = [];
-      if (mode !== "legacy") {
-        // Strict requests cannot batch an ID lookup with a window. Admit the
-        // verified root first so channel-less root aux has visibility evidence:
-        // the first window's rows are read only after it.
-        // Revalidate once per run, not once per page of a retained-range repair.
-        const rootRead = reader.read([rootFilter], {
-          signal: owned.signal,
-          ...yielding,
-        });
-        // An admitting reader would drop root aux from a window answered
-        // before the root; only an unadmitting one overlaps the window.
-        if (unadmitted) {
-          firstWindow = windowRead(owned.signal);
-          firstWindow.catch(() => undefined);
-        }
-        const rootResponse = await rootRead;
-        if (!active()) return;
-        root = admit(rootResponse);
-        if (!active()) return;
-        if (
-          !root.some(
-            (event) =>
-              event.id === rootId &&
-              isThreadContent(event) &&
-              inChannel(event, channelId) &&
-              !threadReference(event),
-          )
-        ) {
-          rootUnavailable = true;
-          missing = true;
-          cursor = undefined;
-          pages = 0;
-          publish({ canLoadMore: false });
-          throw new Error("The original thread message is unavailable.");
-        }
-        if (proofEpoch === rootProofEpoch) verifiedRootId = rootId;
-        if (!retain(union(remote, related(root)))) return;
-        // An exact link can use proof for a root the reader already displays.
-        // The ordinary window still controls when a newly read root is shown.
-        if (
-          snapshot.root?.id === rootId &&
-          verifiedRootId === rootId &&
-          !snapshot.rootVerified
-        )
-          publishStatus({ rootVerified: true });
-      }
-      // A strict refresh re-reads from the newest end. Live replay covers
-      // minutes, not a long disconnect, so keep paging until a reply kept
-      // across the drop is reached.
-      const kept = replace ? (held ?? unverified()) : new Set<string>();
-      let reached = !kept.size;
-      let more = false;
-      // Where the loop passed the range the reader had, so a fill that never
-      // reaches a pre-refresh reply can settle back on it.
-      let range: { cursor: ThreadCursor | undefined } | undefined;
-      let oldest = Infinity;
-      for (
-        let page = 0;
-        page < targetPages ||
-        (mode === "older" && !reached && page < MAX_PAGES) ||
-        (through !== undefined && oldest > through() && nextPages < MAX_PAGES);
-        page++
-      ) {
-        let response: readonly RelayEvent[];
-        let bounds: ReturnType<typeof threadBounds> | undefined;
-        if (mode !== "legacy") {
-          try {
-            const read = firstWindow ?? windowRead(owned.signal);
-            firstWindow = undefined;
-            const page = await read;
-            if (!active()) return;
-            const bound = page.find((event) => event.kind === 39007);
-            if (!bound) throw new MissingThreadBounds();
-            bounds = threadBounds(bound); // Reader already verified signer and full request binding.
-            mode = "older";
-            response = [
-              ...root,
-              ...page.filter((event) => event.kind !== 39007),
-            ];
-          } catch (error) {
-            if (!active()) return;
-            if (
-              !(error instanceof MissingThreadBounds) ||
-              !error.legacyRows ||
-              mode !== "probe"
-            )
-              throw error;
-            // A 200 without bounds is not support. Probe rows never entered the
-            // session; retry from scratch without a reverse cursor or opt-in.
-            mode = "legacy";
-            nextCursor = undefined;
-            nextPages = 0;
-            response = await reader.read([rootFilter, filter], {
-              signal: owned.signal,
-            });
-          }
-        } else {
-          response = await reader.read(
-            [
-              rootFilter,
-              {
-                ...filter,
-                ...(nextCursor
-                  ? {
-                      thread_cursor: nextCursor.created_at,
-                      thread_cursor_id: nextCursor.id,
-                    }
-                  : {}),
-              },
-            ],
-            { signal: owned.signal },
-          );
-        }
-        if (!active()) return;
-        const events = admit(response);
-        if (!active()) return;
+      const threadRoot = rootId;
+      const requireRoot = (events: readonly RelayEvent[]) => {
         if (
           !events.some(
             (event) =>
-              event.id === rootId &&
+              event.id === threadRoot &&
               isThreadContent(event) &&
               inChannel(event, channelId) &&
               !threadReference(event),
@@ -1138,32 +981,97 @@ export function createThreadView({
           publish({ canLoadMore: false });
           throw new Error("The original thread message is unavailable.");
         }
-        if (proofEpoch === rootProofEpoch) verifiedRootId = rootId;
-        // Count traversal rows before presentation filtering. The bridge may return
-        // other content kinds, and appended auxiliaries do not consume its page limit.
-        const replies = events.filter(isReply).sort(compare);
+        if (proofEpoch === rootProofEpoch) verifiedRootId = threadRoot;
+      };
+      const windowRead = () =>
+        reader.read(
+          [
+            {
+              kinds: THREAD_WINDOW_KINDS,
+              "#h": [channelId],
+              "#e": [threadRoot],
+              depth_limit: 100,
+              limit: nextPages === 0 ? INITIAL_WINDOW_SIZE : PAGE_SIZE,
+              include_aux: true,
+              thread_window: true,
+              ...(nextCursor
+                ? { until: nextCursor.created_at, before_id: nextCursor.id }
+                : {}),
+            },
+          ],
+          { signal: owned.signal, ...yielding },
+        );
+      // Window requests cannot batch an ID lookup with a window. Admit the
+      // verified root first so channel-less root aux has visibility evidence:
+      // the first window's rows are read only after it.
+      // Revalidate once per run, not once per page of a retained-range repair.
+      const rootRead = reader.read(
+        [{ ids: [threadRoot], "#h": [channelId], limit: 1 }],
+        { signal: owned.signal, ...yielding },
+      );
+      let firstWindow: ReturnType<typeof windowRead> | undefined;
+      // An admitting reader would drop root aux from a window answered
+      // before the root; only an unadmitting one overlaps the window.
+      if (unadmitted) {
+        firstWindow = windowRead();
+        firstWindow.catch(() => undefined);
+      }
+      const rootResponse = await rootRead;
+      if (!active()) return;
+      const root = admit(rootResponse);
+      if (!active()) return;
+      requireRoot(root);
+      if (!retain(union(remote, related(root)))) return;
+      // An exact link can use proof for a root the reader already displays.
+      // The ordinary window still controls when a newly read root is shown.
+      if (
+        snapshot.root?.id === threadRoot &&
+        verifiedRootId === threadRoot &&
+        !snapshot.rootVerified
+      )
+        publishStatus({ rootVerified: true });
+      // A refresh re-reads from the newest end. Live replay covers minutes,
+      // not a long disconnect, so keep paging until a reply kept across the
+      // drop is reached.
+      const kept = replace ? (held ?? unverified()) : new Set<string>();
+      let reached = !kept.size;
+      let more = false;
+      // Where the loop passed the range the reader had, so a fill that never
+      // reaches a pre-refresh reply can settle back on it.
+      let range: { cursor: ThreadCursor | undefined } | undefined;
+      let oldest = Infinity;
+      for (
+        let page = 0;
+        page < targetPages ||
+        (!reached && page < MAX_PAGES) ||
+        (through !== undefined && oldest > through() && nextPages < MAX_PAGES);
+        page++
+      ) {
+        const read = firstWindow ?? windowRead();
+        firstWindow = undefined;
+        const served = await read;
+        if (!active()) return;
+        const bound = served.find((event) => event.kind === 39007);
+        if (!bound) throw unserved();
+        // The reader already verified the signer and the full request binding.
+        const next = threadBounds(bound);
+        const events = admit([
+          ...root,
+          ...served.filter((event) => event.kind !== 39007),
+        ]);
+        if (!active()) return;
+        requireRoot(events);
+        // Count traversal rows before presentation filtering.
+        const replies = events.filter(isReply);
         reached ||= replies.some((event) => kept.has(event.id));
         for (const event of replies)
           oldest = Math.min(oldest, event.created_at);
-        if (
-          !bounds &&
-          replies.some((event) => nextCursor && compare(event, nextCursor) <= 0)
-        )
-          throw new Error(
-            "Thread pagination did not advance. Refresh to try again.",
-          );
-        nextCursor = bounds
-          ? (bounds.cursor ?? undefined)
-          : (replies.at(-1) ?? nextCursor);
+        nextCursor = next ?? undefined;
         nextPages++;
         fetched = union(fetched, related(events));
-        if (fetched.length > maxEvents || listByteSize(fetched) > MAX_BYTES) {
-          retain(fetched);
-          return;
-        }
-        // Only strict bounds prove exhaustion. Legacy short pages may be filtered
-        // after LIMIT, so an empty continuation means merely no more returned.
-        more = bounds ? bounds.hasMore : replies.length > 0;
+        if (!retain(fetched, false)) return;
+        // Only the signed bounds prove exhaustion, never a short page.
+        more = next !== null;
         if (nextPages === targetPages) range = { cursor: nextCursor };
         // Each older page commits as it lands, so a later failure retries
         // from the next page rather than the first.
@@ -1181,7 +1089,7 @@ export function createThreadView({
       // pages read past the reader's range stay as evidence, but the range
       // settles back on the reader's: as the retained range, every later
       // refresh would re-read them all.
-      const unreached = mode === "older" && !reached && more;
+      const unreached = !reached && more;
       if (unreached && range) {
         nextCursor = range.cursor;
         nextPages = targetPages;
@@ -1210,7 +1118,7 @@ export function createThreadView({
         const result =
           branchSelection.id === subthreadId
             ? "selected"
-            : await readTarget(branchSelection.id, owned, rootId);
+            : await readTarget(branchSelection.id, owned, threadRoot);
         if (!active()) return;
         if (branchSelection.revision === selectionRevision)
           targetStatus = result === "selected" ? "ready" : "unavailable";
@@ -1219,7 +1127,7 @@ export function createThreadView({
         status: "ready",
         error: undefined,
         readKind: undefined,
-        direction: mode === "older" ? "older" : "forward",
+        direction: "older",
         canLoadMore: more && pages < MAX_PAGES,
         limited: more && pages >= MAX_PAGES,
       });
@@ -1310,7 +1218,6 @@ export function createThreadView({
         root,
         // Pending local sends are the outbox's to show, not a resume's.
         replies: replies.filter((row) => !row.delivery),
-        direction,
         canLoadMore,
         limited,
       });

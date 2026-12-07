@@ -205,7 +205,8 @@ for (const phase of ["open", "close", "reopen"])
         await expect(
           history.getByRole("button", { name: /^View 1 reply/ }),
         ).toHaveCount(20);
-        // Every reply is unread, so each opening starts at the first unread one.
+        // Dwell observes visible replies. The thread-wide frontier stays behind
+        // the oldest reply, so reopening also pages back to the unread line.
         await expect(
           history.locator("[data-new-messages-boundary]"),
         ).toBeInViewport();

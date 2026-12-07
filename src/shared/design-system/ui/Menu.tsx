@@ -110,6 +110,8 @@ type PopupProps = Omit<ComponentProps<typeof BaseMenu.Popup>, "className"> &
     children: ReactNode;
     /** Compact is for short action lists; larger choices retain panel corners. */
     size?: "compact" | "default" | "wide";
+    /** Show context actions immediately when opened without a context trigger. */
+    contextActions?: boolean;
   };
 
 function PositionedPopup({
@@ -119,6 +121,7 @@ function PositionedPopup({
   children,
   collisionAvoidance,
   collisionPadding = 8,
+  contextActions,
   size = "default",
   side = "bottom",
   sideOffset = 4,
@@ -148,7 +151,7 @@ function PositionedPopup({
           finalFocus={focus.finalFocus}
           data-buzz-ui=""
           data-size={size}
-          data-context-menu={contextMenu || undefined}
+          data-context-menu={contextMenu || contextActions || undefined}
           className="buzz-menu-popup text-body-sm"
         >
           {children}
@@ -284,6 +287,15 @@ export function MenuGroupLabel({
 
 export function MenuSeparator() {
   return <BaseMenu.Separator className="buzz-menu-separator" />;
+}
+
+/** One of a menu's sibling groups of items. A divider is drawn between
+ * sections that render something, so a section whose items are all absent
+ * leaves no leading, trailing or doubled divider. */
+export function MenuSection({ children }: { children?: ReactNode }) {
+  return (
+    <BaseMenu.Group className="buzz-menu-section">{children}</BaseMenu.Group>
+  );
 }
 
 export function MenuIcon({ children }: { children: ReactNode }) {

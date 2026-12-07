@@ -1008,7 +1008,13 @@ fn reload_from_exact_folder(name: &str, with_trimmed_sibling: bool) {
 }
 #[test]
 fn reload_reads_the_exact_recorded_folder_name() {
-    for name in [" plugin", "plugin ", " plugin "] {
+    // Windows strips trailing spaces from folder names.
+    let names: &[&str] = if cfg!(windows) {
+        &[" plugin"]
+    } else {
+        &[" plugin", "plugin ", " plugin "]
+    };
+    for &name in names {
         reload_from_exact_folder(name, true);
         reload_from_exact_folder(name, false);
     }
@@ -1422,18 +1428,21 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
         let id = plugin.manifest.id.as_str();
         let default = !matches!(
             id,
-            "buzz.docs"
+            "buzz.acp"
+                | "buzz.docs"
                 | "buzz.pi"
                 | "buzz.usage"
                 | "buzz.reminders"
                 | "buzz.workflows"
                 | "buzz.mesh-compute"
                 | "buzz.focus"
-                | "buzz.finder"
+                | "buzz.community-marketplace"
                 | "buzz.drafts-and-sent"
                 | "buzz.changesets"
                 | "buzz.charts"
                 | "buzz.performance-diagnostics"
+                | "buzz.smart-routing"
+                | "buzz.bitties"
         );
         assert_eq!(plugin.enabled, default, "{id}");
         if id == "buzz.channels" {
@@ -1464,6 +1473,7 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
         "buzz.bestie",
         "buzz.reminders",
         "buzz.workflows",
+        "buzz.bitties",
     ] {
         for enabled in [true, false] {
             manager

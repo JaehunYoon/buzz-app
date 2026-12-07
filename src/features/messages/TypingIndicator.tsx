@@ -2,6 +2,7 @@ import { useChannelActivitySubscription } from "../agents/use-channel-agent-acti
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import messageStyles from "./Messages.module.css";
 import {
+  useNamedLatestMessage,
   usePresentedAgents,
   usePresentedRequests,
   useReplacedTypers,
@@ -22,6 +23,7 @@ import {
   openProfileTranscript,
   profileActivityViewKey,
   profileActivityViewTarget,
+  type TranscriptInvocation,
 } from "../profiles/target";
 import {
   currentActivity,
@@ -29,7 +31,9 @@ import {
   type CurrentActivity,
 } from "../agents/current-activity";
 import {
+  localActivity,
   localWorkLabel,
+  localWorkMatchesThread,
   localWorkRoot,
   type LocalWork,
 } from "../agents/local-activity";
@@ -97,8 +101,18 @@ function knownAgentsOf(
     if (profiles.get(entry.pubkey)?.isAgent) known.add(entry.pubkey);
   return known;
 }
-const threadRootsOf = (rows: readonly { id: string; replyCount: number }[]) =>
-  new Set(rows.filter((row) => row.replyCount > 0).map((row) => row.id));
+const threadRootsByRows = new WeakMap<readonly object[], ReadonlySet<string>>();
+/** Store snapshots call this on every notification; rows only change by identity. */
+const threadRootsOf = (rows: readonly { id: string; replyCount: number }[]) => {
+  let roots = threadRootsByRows.get(rows);
+  if (!roots) {
+    const found = new Set<string>();
+    for (const row of rows) if (row.replyCount > 0) found.add(row.id);
+    roots = found;
+    threadRootsByRows.set(rows, roots);
+  }
+  return roots;
+};
 function channelRowsOf(
   session: AgentSession,
   channelId: string,
@@ -116,9 +130,20 @@ export function useLiveConversationAgents(
   channelId: string,
   threadRootId: string | undefined,
   includeThreads = true,
+  latestMessageId?: string,
 ): readonly string[] {
-  const presented = usePresentedAgents(session, channelId, threadRootId);
-  const presentedRequests = usePresentedRequests(session, channelId);
+  const presented = usePresentedAgents(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
+  const presentedRequests = usePresentedRequests(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const watchChannel = !threadRootId && !includeThreads;
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -179,10 +204,26 @@ export function useConversationAgents(
   channelId: string,
   threadRootId: string | undefined,
   includeThreads = true,
+  latestMessageId?: string,
 ) {
-  const replaced = useReplacedTypers(session, channelId, threadRootId);
-  const presented = usePresentedAgents(session, channelId, threadRootId);
-  const presentedRequests = usePresentedRequests(session, channelId);
+  const replaced = useReplacedTypers(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
+  const presented = usePresentedAgents(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
+  const presentedRequests = usePresentedRequests(
+    session,
+    channelId,
+    threadRootId,
+    latestMessageId,
+  );
   const entries = useSyncExternalStore(
     session.typing.subscribe,
     session.typing.snapshot,
@@ -239,9 +280,9 @@ export function useConversationAgents(
     getDetails,
     getDetails,
   );
-  // A message's live bubble is the agent's working indicator, as is mounted
-  // history presenting every request it is working on here. Uncovered work
-  // keeps the conversation's busy cue.
+  // The latest message's live bubble is the agent's working indicator, as is
+  // mounted history presenting every request it is working on here. Uncovered
+  // work keeps the conversation's busy cue.
   const readCovered = () => {
     const snapshot = session.agentActivity?.snapshot(channelId);
     return [...details.keys()]
@@ -270,6 +311,7 @@ export function useConversationAgents(
     activity,
     details,
     entries,
+    presentedRequests,
     replaced,
     agents,
     knownAgents,
@@ -283,7 +325,8 @@ function ChooserItems({ items }: { items: () => ReactNode }) {
   return items();
 }
 
-/** Incoming conversation activity over existing stores; no reads or capture. */
+/** Incoming conversation activity over existing stores. It reads only the
+ * missing profiles of the people it names; no capture. */
 export function TypingIndicator({
   session,
   channelId,
@@ -291,11 +334,19 @@ export function TypingIndicator({
   canOpenActivity,
   openActivity,
   previousAuthor,
+  latestMessageId,
   inFlow = false,
   audience = "all",
+  presented = true,
 }: {
   audience?: "all" | "humans" | "agents";
+  /** False while a covered tab keeps this mounted: nobody sees the label. */
+  presented?: boolean | undefined;
   previousAuthor?: string | undefined;
+  /** For a cue in flow, the conversation's latest message. A live bubble on an
+   * earlier message then leaves this cue in place: newer messages sit between
+   * the two. A cue outside the timeline ignores it. */
+  latestMessageId?: string | undefined;
   inFlow?: boolean;
   session: ComposerSession & Partial<Pick<RelaySession, "agentActivity">>;
   channelId: string;
@@ -305,10 +356,17 @@ export function TypingIndicator({
     | ((target: string, origin?: MessageLinkOrigin) => boolean)
     | undefined;
 }) {
+  const named = useNamedLatestMessage(
+    session,
+    channelId,
+    threadRootId,
+    !inFlow,
+  );
   const {
     activity,
     details,
     entries,
+    presentedRequests,
     replaced,
     agents: activeAgents,
     knownAgents,
@@ -318,6 +376,11 @@ export function TypingIndicator({
     channelId,
     threadRootId,
     !inFlow && audience !== "humans",
+    // A cue in flow takes the latest message from its timeline's render, so it
+    // never lags a render behind its rows. A cue outside the timeline, such as
+    // the composer's status, has no rows of its own: it follows the latest
+    // message the timeline names, so it says what the timeline's cue shows.
+    inFlow ? latestMessageId : named,
   );
   const subscribeActivity = useChannelActivitySubscription(
     session.agentActivity,
@@ -347,9 +410,26 @@ export function TypingIndicator({
         threadRootId,
         session.agentActivity,
         hostedAgents,
+      ).filter(
+        ({ work }) =>
+          !work || !presentedRequests.has(`${agent}\n${work.messageId}`),
       ),
     ]),
   );
+  const singleInvocation = (agent: string) => {
+    const requests = activity?.local?.filter(
+      (work) =>
+        work.agent === agent &&
+        work.channelId === channelId &&
+        (work.state === "working" || work.state === "waiting") &&
+        (threadRootId
+          ? localWorkMatchesThread(work, threadRootId)
+          : !inFlow || !work.thread) &&
+        !presentedRequests.has(`${agent}\n${work.messageId}`),
+    );
+    const work = requests?.length === 1 ? requests[0] : undefined;
+    return work?.physicalThreadRootId ? work : undefined;
+  };
   const { pending, stop } = useWorkStops(
     [...controls.values()].flatMap((rows) => rows.map((row) => row.control)),
   );
@@ -386,6 +466,30 @@ export function TypingIndicator({
       !details.has(entry.pubkey) &&
       !replaced.has(entry.pubkey),
   );
+  // A typer need not have a loaded message here. While the label is shown,
+  // read the named typers' profiles as a live want, so a fleet seeing one pulse
+  // staggers its reads. A cancelled background read counts as an eviction.
+  const readEvictions = () => session.profiles.evictions?.() ?? 0;
+  const evictions = useSyncExternalStore(
+    session.profiles.subscribe,
+    readEvictions,
+    readEvictions,
+  );
+  const unloaded = presented
+    ? humans
+        .slice(0, 2)
+        .map((entry) => entry.pubkey)
+        .filter((pubkey) => !profiles.has(pubkey))
+        .sort()
+        .join(":")
+    : "";
+  useEffect(() => {
+    void evictions;
+    if (unloaded)
+      void session.profiles
+        .ensure(unloaded.split(":"), "background", { live: true })
+        .catch(() => {});
+  }, [session, unloaded, evictions]);
   const name = (pubkey: string) =>
     resolveName(pubkey, profiles.get(pubkey)?.name ?? pubkey.slice(0, 10));
   const scopeLabel = (pubkey: string, workRoot?: string) => {
@@ -429,7 +533,7 @@ export function TypingIndicator({
     : undefined;
   const agentStatus = (
     pubkey: string,
-    navigate: (target: string, origin?: MessageLinkOrigin) => void,
+    navigate: NavigateActivity,
     work?: LocalWork,
     workRoot?: string,
   ) => {
@@ -481,7 +585,14 @@ export function TypingIndicator({
           onOpen={() =>
             navigate(
               target,
-              workRoot ? { rootId: workRoot } : activityOrigin(pubkey),
+              work?.physicalThreadRootId
+                ? { rootId: work.threadRootId }
+                : workRoot
+                  ? { rootId: workRoot }
+                  : activityOrigin(pubkey),
+              work?.physicalThreadRootId
+                ? { channelId, rootId: work.threadRootId }
+                : undefined,
             )
           }
         />
@@ -508,9 +619,30 @@ export function TypingIndicator({
           ", ",
         )}${humans.length > 2 ? ` and ${humans.length - 2} others` : ""}${humans.length === 1 ? " is typing" : " are typing"}`
     : "";
-  const firstStep = firstAgent ? details.get(firstAgent)?.label : undefined;
+  const uncovered =
+    firstAgent && presentedRequests.size
+      ? localActivity(
+          {
+            local:
+              activity?.local?.filter(
+                (work) =>
+                  (threadRootId || !inFlow || !work.thread) &&
+                  !presentedRequests.has(`${work.agent}\n${work.messageId}`),
+              ) ?? noRows,
+          },
+          channelId,
+          threadRootId,
+        ).get(firstAgent)
+      : undefined;
+  const uncoveredStep =
+    uncovered &&
+    (uncovered.state === "working" || uncovered.state === "waiting")
+      ? localWorkLabel(uncovered)
+      : undefined;
+  const firstStep =
+    uncoveredStep ?? (firstAgent ? details.get(firstAgent)?.label : undefined);
   const previewText =
-    (firstAgent && replaced.has(firstAgent)) ||
+    (firstAgent && replaced.has(firstAgent) && !uncoveredStep) ||
     firstStep === "Working" ||
     firstStep === "Received · waiting to start" ||
     firstStep === "Starting"
@@ -581,9 +713,8 @@ export function TypingIndicator({
                       )
                     }
                     state={
-                      details.get(firstAgent)?.label ===
-                        "Received · waiting to start" ||
-                      details.get(firstAgent)?.label === "Starting"
+                      firstStep === "Received · waiting to start" ||
+                      firstStep === "Starting"
                         ? "waiting"
                         : "working"
                     }
@@ -592,11 +723,16 @@ export function TypingIndicator({
                 }
                 openTarget={
                   openActivity &&
-                  ((target, origin) => {
+                  ((target, origin, invocation) => {
                     const agent = profileActivityViewKey(target);
                     const show = (next: string) => openActivity(next, origin);
                     return agent && (origin?.rootId || knownConversation(agent))
-                      ? openProfileTranscript(target, show)
+                      ? openProfileTranscript(
+                          target,
+                          show,
+                          undefined,
+                          invocation,
+                        )
                       : show(target);
                   })
                 }
@@ -609,10 +745,19 @@ export function TypingIndicator({
                 {(navigate) =>
                   agents.flatMap((pubkey) => {
                     const requests = controls.get(pubkey) ?? [];
-                    if (!requests.length)
+                    if (!requests.length) {
+                      const work = singleInvocation(pubkey);
                       return (
-                        <div key={pubkey}>{agentStatus(pubkey, navigate)}</div>
+                        <div key={pubkey}>
+                          {agentStatus(
+                            pubkey,
+                            navigate,
+                            work,
+                            work?.physicalThreadRootId,
+                          )}
+                        </div>
                       );
+                    }
                     return requests.map(
                       ({ control, work, threadRootId: root }) => (
                         <NavigationCard key={control.key}>
@@ -656,6 +801,12 @@ export function TypingIndicator({
   );
 }
 
+type NavigateActivity = (
+  target: string,
+  origin?: MessageLinkOrigin,
+  invocation?: TranscriptInvocation,
+) => void;
+
 function AgentChooser({
   label,
   content,
@@ -665,13 +816,9 @@ function AgentChooser({
 }: {
   label: string;
   content: ReactNode;
-  openTarget?:
-    | ((target: string, origin?: MessageLinkOrigin) => boolean)
-    | undefined;
+  openTarget?: ((...args: Parameters<NavigateActivity>) => boolean) | undefined;
   directTarget?: string | undefined;
-  children(
-    navigate: (target: string, origin?: MessageLinkOrigin) => void,
-  ): ReactNode;
+  children(navigate: NavigateActivity): ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -699,14 +846,14 @@ function AgentChooser({
     document.addEventListener("keydown", dismiss, true);
     return () => document.removeEventListener("keydown", dismiss, true);
   }, [open]);
-  const navigate = (target: string, origin?: MessageLinkOrigin) => {
+  const navigate: NavigateActivity = (target, origin, invocation) => {
     const previous = document.activeElement;
     // The popup action unmounts after navigation. Existing panel navigation
     // captures activeElement, so give it the retained avatar control instead.
     trigger.current?.focus({ preventScroll: true });
     // Close through Base UI so its hover/press state resets too. A retained
     // conversation keeps this control mounted after navigation.
-    if (openTarget?.(target, origin)) {
+    if (openTarget?.(target, origin, invocation)) {
       if (actions.current) actions.current.close();
       else setOpen(false);
     } else if (previous instanceof HTMLElement)

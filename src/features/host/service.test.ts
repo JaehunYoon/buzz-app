@@ -1,7 +1,8 @@
 import { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HostService, type Host } from "./service";
+import { bundledFileWrites, HostService, type Host } from "./service";
+import { bundledOwner } from "../../plugins/provenance";
 import { runtimePerformance } from "../developer/runtime-performance";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -1919,4 +1920,118 @@ it("renderer disposal suppresses an opted-in acknowledgement without claiming na
     expect.any(Uint8Array),
     expect.anything(),
   );
+});
+
+it("posts an immutable raw byte snapshot and decodes the binary response frame", async () => {
+  const { fiber, host } = await oncePlugin();
+  const payload = new Uint8Array([0x00, 0x0a, 0xff, 0xfe]);
+  const postInput = {
+    url: "https://api.example.test/ingest",
+    headers: { "Content-Type": "application/x-protobuf", "X-Note": "café" },
+    timeoutMs: 15_000,
+  };
+  const frame = byteFrame(new Uint8Array([0x08, 0x96, 0x01, 0xff]), {
+    status: 202,
+    headers: { "content-type": "application/x-protobuf" },
+  });
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(frame)
+    .mockResolvedValueOnce(
+      byteFrame(new Uint8Array(), { status: 204, headers: {} }),
+    );
+  try {
+    const pending = host.postBytes?.(payload, postInput);
+    payload.fill(1);
+    const result = await pending;
+    expect(result).toMatchObject({
+      status: 202,
+      headers: { "content-type": "application/x-protobuf" },
+    });
+    expect(result?.body).toEqual(new Uint8Array([0x08, 0x96, 0x01, 0xff]));
+    expect(result?.body.buffer).toBe(frame);
+    const [command, body, options] = vi.mocked(invoke).mock.calls[0] ?? [];
+    expect(command).toBe("plugin_host_post_bytes");
+    expect(body).toEqual(new Uint8Array([0x00, 0x0a, 0xff, 0xfe]));
+    const header = new Headers(options?.headers).get("x-buzz-post-bytes");
+    expect(header).toMatch(/^[\x20-\x7e]+$/);
+    expect(JSON.parse(header ?? "")).toEqual({
+      id: "example.plugin",
+      revision: "abc",
+      request: postInput,
+    });
+    // Accepts an empty request body and empty response body.
+    const empty = await host.postBytes?.(new Uint8Array(), {
+      url: "https://api.example.test/ingest",
+    });
+    expect(empty?.status).toBe(204);
+    expect(empty?.body.length).toBe(0);
+  } finally {
+    await fiber.dispose();
+  }
+});
+
+it("validates postBytes inputs, desktop ownership, and disposal before/after IPC", async () => {
+  const { root, plugin } = pluginContext();
+  const input = { url: "https://api.example.test/ingest" };
+  await expect(
+    root.host.postBytes?.(new Uint8Array([1]), input),
+  ).rejects.toThrow("Byte requests require an installed desktop plugin");
+  vi.mocked(isTauri).mockReturnValueOnce(false);
+  await expect(
+    plugin.host.postBytes?.(new Uint8Array([1]), input),
+  ).rejects.toThrow("Byte requests require an installed desktop plugin");
+  for (const badBytes of [new Uint8Array(1024 * 1024 + 1), [1, 2]]) {
+    await expect(
+      plugin.host.postBytes?.(badBytes as Uint8Array, input),
+    ).rejects.toThrow("Invalid byte post request");
+  }
+  for (const timeoutMs of [0, 1.5, 180_001]) {
+    await expect(
+      plugin.host.postBytes?.(new Uint8Array([1]), { ...input, timeoutMs }),
+    ).rejects.toThrow("Invalid byte post request");
+  }
+  await expect(
+    plugin.host.postBytes?.(new Uint8Array([1]), {
+      url: "https://api.example.test/ingest",
+      headers: { "X-Big": "x".repeat(16 * 1024) },
+    }),
+  ).rejects.toThrow("Byte post metadata is too large");
+  expect(invoke).not.toHaveBeenCalled();
+
+  const { fiber, host } = await oncePlugin();
+  let finish!: (value: unknown) => void;
+  vi.mocked(invoke).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = host.postBytes?.(new Uint8Array([1]), input);
+  await fiber.dispose();
+  finish(byteFrame());
+  await expect(pending).rejects.toThrow("inactive");
+});
+
+it("gives a plugin's own host its file writes, and nothing else any", async () => {
+  const root = new Context();
+  new HostService(root);
+  let host!: Host;
+  await root
+    .extend({
+      pluginOwner: bundledOwner({ id: "buzz.codex", revision: "bundled" }),
+    })
+    .plugin({
+      inject: ["host"],
+      apply: (ctx: Context) => {
+        host = ctx.host;
+      },
+    });
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  await bundledFileWrites(host)?.removeFile("/a");
+  expect(invoke).toHaveBeenCalledWith("plugin_host_remove_file", {
+    id: "buzz.codex",
+    revision: "bundled",
+    path: "/a",
+  });
+  expect(bundledFileWrites({ ...host })).toBeUndefined();
 });

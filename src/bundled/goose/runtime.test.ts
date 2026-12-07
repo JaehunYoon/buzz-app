@@ -6,6 +6,10 @@ import type { SectionChoices } from "../../features/agent-harness/sections/choic
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
+  createToolOperation,
+  type AgentToolAuthority,
+} from "../../features/agents/tool-operation";
+import {
   type RecommendedRun,
   recommendedRun,
 } from "../../features/agents/recommended";
@@ -603,7 +607,7 @@ it("starts one worker for providers replaced in turn, once every replaced one ha
     await vi.waitFor(() =>
       expect(
         f.fake.geese[1]?.turns
-          .map((turn) => turn.text.match(/Request: "(\w+)"/)?.[1])
+          .map((turn) => turn.text.match(/"content":"(\w+)"/)?.[1])
           .sort(),
       ).toEqual(["Second", "Third"]),
     );
@@ -1228,6 +1232,56 @@ describe("GooseRuntime", () => {
     } finally {
       f.runtime.dispose();
     }
+  });
+
+  it("supplies an operation proof only while the Goose turn runs unstopped", async () => {
+    const provider = createToolOperation("example/proposal", () => ({
+      viewer: "a".repeat(64),
+      community: "https://relay.example.test",
+      check: () => {},
+      release: () => {},
+    }));
+    let authority: AgentToolAuthority | undefined;
+    const tool: AddedTool = {
+      name: "consumer_propose",
+      description: "Propose a question.",
+      inputSchema: { type: "object" },
+      operation: provider.operation,
+      async call(_client, _context, args, proof) {
+        if (!proof) throw new Error("Expected operation proof");
+        authority = provider.resolve(proof, args);
+        authority.check();
+        expect(authority.context.channel).toBe(channel);
+        return "accepted";
+      },
+    };
+    const f = setup({ hold: true, added: [tool] });
+    // A native call's check reads the owner's attention switch.
+    Object.assign(f.agent, { attention: { enabled: () => false } });
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    await f.deliver(message("1", "@Gander propose"), { interruptible });
+    await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    const process = f.goose();
+    const sessionId = process?.turns[0]?.sessionId;
+    if (!process || !sessionId) throw new Error("Goose turn did not start");
+    const call = () =>
+      process.mcp(sessionId, "tools/call", {
+        name: tool.name,
+        arguments: { question: "Question" },
+      });
+    const accepted = await call();
+    expect(JSON.stringify(accepted)).not.toContain("active native agent call");
+    expect(accepted?.result).not.toMatchObject({ isError: true });
+    expect(JSON.stringify(accepted)).toContain("accepted");
+    expect(authority).toBeDefined();
+    expect(() => authority?.check()).toThrow("call has ended");
+    authority = undefined;
+    await interruptible.mock.calls[0]?.[0]();
+    const refused = await call();
+    expect(refused?.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(refused)).not.toContain("accepted");
+    expect(JSON.stringify(refused)).toContain("turn has ended");
+    expect(authority).toBeUndefined();
   });
 
   it("returns no read that the owner's Stop overtook", async () => {
@@ -2552,18 +2606,21 @@ describe("goose memory reads", () => {
     );
     await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(2));
     reads[1]?.answer("old notes");
+    // mem_set reads its write back.
+    await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(3));
+    reads[2]?.answer("new");
     await expect(saved).resolves.toMatch(/^saved; version [0-9a-f]{16}$/);
     expect(agent.remember).toHaveBeenCalledWith("mem/notes", "new", 1);
     const after = body(call("mem_get", { slug: "core" }));
-    await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(memoryRead).toHaveBeenCalledTimes(4));
     reads[0]?.answer("before the write");
     await expect(before).resolves.toBe("before the write");
     // The old read finishing must not drop the newer one.
     const later = body(call("mem_get", { slug: "core" }));
-    reads[2]?.answer("after the write");
+    reads[3]?.answer("after the write");
     await expect(after).resolves.toBe("after the write");
     await expect(later).resolves.toBe("after the write");
-    expect(memoryRead).toHaveBeenCalledTimes(3);
+    expect(memoryRead).toHaveBeenCalledTimes(4);
   });
 
   it("keeps a shared read for the others when one caller stops waiting", async () => {
@@ -5465,6 +5522,36 @@ describe("goose turns through the agent gateway", () => {
         session: "session-1",
         value: { v: 1, identity },
       });
+      const launcherId = g.opens[0]?.inference[headers.launcher_session];
+      localSessions(f.storage, self).set("malformed/key", {
+        at: 1,
+        sessions: ["session-bad"],
+        binding: { session: "session-bad", value: { v: 1 } },
+      });
+      const usage = (id: string) => ({
+        id,
+        revision: id,
+        gaps: [],
+        startedAt: 1,
+        lastAt: 2,
+        observations: [],
+      });
+      const decorated = await f.runtime.withLauncherSessionIds(self, [
+        usage("session-1"),
+        usage("session-unbound"),
+        usage("session-bad"),
+      ]);
+      expect(decorated).toEqual([
+        {
+          ...usage("session-1"),
+          launcherSessionId: launcherId,
+          revision: expect.any(String),
+        },
+        usage("session-unbound"),
+        usage("session-bad"),
+      ]);
+      expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+      expect(decorated[2]).not.toHaveProperty("launcherSessionId");
       await f.deliver(
         message("2", "Again", {
           tags: [
