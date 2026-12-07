@@ -15523,40 +15523,72 @@ it("keeps interrupted text work when leaving during Huddle continuation setup", 
   }
 });
 
-it("stops the interrupted text shell when Stop cancels its queued Huddle handoff", async () => {
+it("stops late shells when Stop cancels a queued Huddle handoff and preserves earlier work", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
-  const f = fixture([{ processId: "typed-shell" }]);
+  const terminals: { processId: string }[] = [];
+  const f = fixture(terminals);
+  const original = f.delivery("start a dev server");
   const d = f.delivery("finish my work");
   const { agent, config } = scoped(d, "channel");
   f.soloChannels.add("channel");
   const preparing = deferred<void>();
   const proceed = deferred<void>();
+  let opening: ReturnType<typeof f.runtime.voice> | undefined;
   try {
-    await f.runtime.run({ ...d, config });
+    await f.runtime.run({ ...original, config });
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    terminals.push({ processId: "earlier-server" });
+    await f.complete(0);
+    await f.runtime.run({ ...d, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    terminals.push({ processId: "typed-shell" });
+    f.emit({
+      method: "item/started",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-2",
+        item: { id: "exec", type: "commandExecution", command: "build" },
+      },
+    });
     f.core.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
       preparing.resolve();
       await proceed.promise;
       return null;
     });
-    const connection = await join(f, d, {
+    const beforeJoin = f.sent.length;
+    opening = join(f, d, {
       config,
       conversation: { channelId: "channel" },
       resumeOnClose: () => true,
     });
+    await vi.waitFor(() =>
+      expect(
+        f.sent
+          .slice(beforeJoin)
+          .some((wire) => wire.method === "thread/backgroundTerminals/list"),
+      ).toBe(true),
+    );
+    terminals.push({ processId: "late-shell" });
+    const connection = await opening;
     await preparing.promise;
     await f.runtime.session(agent, { channelId: "channel" }, "interrupt");
     expect(
-      f.sent.find(
-        (wire) => wire.method === "thread/backgroundTerminals/terminate",
-      )?.params,
-    ).toEqual({ threadId: "thread-1", processId: "typed-shell" });
+      f.sent
+        .filter(
+          (wire) => wire.method === "thread/backgroundTerminals/terminate",
+        )
+        .map((wire) => wire.params),
+    ).toEqual([
+      { threadId: "thread-1", processId: "typed-shell" },
+      { threadId: "thread-1", processId: "late-shell" },
+    ]);
     proceed.resolve();
     await connection.close();
-    expect(f.starts()).toHaveLength(1);
+    expect(f.starts()).toHaveLength(2);
   } finally {
     proceed.resolve();
     await f.runtime.dispose();
+    await (await opening?.catch(() => undefined))?.close();
   }
 });
 

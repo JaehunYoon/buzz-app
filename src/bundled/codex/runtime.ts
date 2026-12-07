@@ -4313,6 +4313,24 @@ export class CodexRuntime {
     );
   }
 
+  private async handoffTerminals(
+    rpc: AppServer,
+    threadId: string,
+    baseline: Set<string>,
+    linger: boolean,
+  ) {
+    const until = Date.now() + (linger ? STOP_LINGER_MS : 0);
+    const owned = new Set<string>();
+    // The interrupted turn still owns the lane while Codex promotes any of
+    // its foreground commands to background terminals.
+    for (;;) {
+      for (const id of await this.terminalIds(rpc, threadId))
+        if (!baseline.has(id)) owned.add(id);
+      if (Date.now() >= until) return owned;
+      await new Promise((resolve) => setTimeout(resolve, LINGER_POLL_MS));
+    }
+  }
+
   private async cancelHandoffTerminals(
     rpc: AppServer,
     threadId: string,
@@ -4952,6 +4970,8 @@ export class CodexRuntime {
     const earlyActions: { id: string; turnId: string; observedAt: number }[] =
       [];
     let actionReady = false;
+    let ranCommand = false;
+    let handoffBaseline: Set<string> | undefined;
     const reportAction = (event: (typeof earlyActions)[number]) => {
       if (
         event.turnId === active.turnId &&
@@ -4984,6 +5004,8 @@ export class CodexRuntime {
         if (step)
           for (const taken of active.activity.values())
             taken.step?.(step.tool, step.target, step.origin);
+        if (method === "item/started" && item.type === "commandExecution")
+          ranCommand = true;
         if (method === "item/started" && item.command)
           this.status(agent.key, key, "Working", item.command);
         if (method === "item/completed" && item.type === "commandExecution")
@@ -5244,6 +5266,12 @@ export class CodexRuntime {
           // Application context is a developer message that updates on each turn.
           additionalContext,
         };
+        if (!this.target && !agent.protection && !request.unaddressed)
+          handoffBaseline =
+            fresh && !seat
+              ? new Set()
+              : await this.terminalIds(rpc, threadId).catch(() => undefined);
+        signal.throwIfAborted();
         // A lost start reply can leave an accepted turn running without its ID.
         turnMayBeRunning = true;
         const turn = await rpc
@@ -5340,10 +5368,14 @@ export class CodexRuntime {
             !!taken.event && !taken.unaddressed && taken.finalDelivery !== true,
         );
         const handoffs = active.voiceHandoff;
-        // Capture the interrupted task's shells before a new turn can start.
-        const preserved =
-          handoffs && pending.length
-            ? await this.terminalIds(rpc, threadId).catch(() => undefined)
+        const ownedTerminals =
+          handoffs && pending.length && handoffBaseline
+            ? await this.handoffTerminals(
+                rpc,
+                threadId,
+                handoffBaseline,
+                ranCommand,
+              ).catch(() => undefined)
             : undefined;
         if (handoffs && active.voiceHandoff === handoffs && pending.length) {
           let cleanup: Promise<void> | undefined;
@@ -5356,7 +5388,7 @@ export class CodexRuntime {
               (cleanup ??= this.cancelHandoffTerminals(
                 rpc,
                 threadId,
-                preserved,
+                ownedTerminals,
               )),
             ...(continuation?.typedOnly && { typedOnly: true as const }),
           };
@@ -5368,7 +5400,14 @@ export class CodexRuntime {
           continuing = true;
         } else {
           for (const taken of active.requests) taken.answered(true);
-          await this.terminals(rpc, threadId, STOP_LINGER_MS, earlierTerminals);
+          await this.terminals(
+            rpc,
+            threadId,
+            STOP_LINGER_MS,
+            handoffs && handoffBaseline
+              ? Promise.resolve(handoffBaseline)
+              : earlierTerminals,
+          );
           this.status(agent.key, key, "Stopped", notice);
         }
       } else if (status === "interrupted") {
