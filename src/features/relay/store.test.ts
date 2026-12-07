@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { cachedRoster } from "./testing";
 import { assert, afterEach, describe, expect, it, vi } from "vitest";
 import { huddleDescription } from "../huddle/lifecycle";
@@ -8,7 +10,9 @@ import { createRelaySession } from "./session";
 import type { LiveCallbacks } from "./live";
 import type { HeadPersistence } from "./persistence";
 import { eventDto, type RelayEvent } from "./events";
-import { FRESH_FOR } from "./store";
+import { createChannelStore, FRESH_FOR } from "./store";
+import { createRelayReader } from "./reader";
+import { createProfileDirectory } from "./profile-directory";
 import {
   bounds,
   flush,
@@ -2994,6 +2998,82 @@ it("re-reads an unchanged head as it was and a changed one with its change", asy
     expect(await readHead(first, second, edit)).toBe("second, edited");
     expect(await readHead(first, second, edit)).toBe("second, edited");
     expect(await readHead(first)).toBe("first");
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps only the newest copy of a re-read head's events", async () => {
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  let clock = 1_000_000;
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  // The channel store alone: a session also keeps copies, as unread
+  // evidence and recent events.
+  const { reader } = createRelayReader(scripted.transport);
+  const store = createChannelStore(
+    {
+      read: (filters, settings) => reader.read(filters, settings),
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      media: () => undefined,
+      revokeAccess: (commit) => commit(),
+      visible: (events) => events,
+    },
+    createProfileDirectory(reader),
+    { prepared: true, now: () => clock },
+  );
+  const queries = store.queries;
+  try {
+    queries.ensureList();
+    scripted
+      .next()
+      .respond([
+        roster(relay, "a", [viewer.pubkey]),
+        metadata(relay, "a", "A"),
+      ]);
+    await flush();
+    const events = Array.from({ length: 50 }, (_, index) =>
+      message(alice, "a", `message ${index}`, 10 + index),
+    );
+    const copies = new Map<string, WeakRef<RelayEvent>[]>();
+    // Each read returns new verified copies, as a relay transport does.
+    const readHead = async () => {
+      clock += FRESH_FOR;
+      queries.prepare?.("a");
+      const read = scripted.pending.find(
+        (entry) => entry.filters[0]?.["#h"]?.[0] === "a",
+      );
+      assert(read);
+      scripted.pending.splice(scripted.pending.indexOf(read), 1);
+      read.respond([
+        ...events.map((event) => {
+          const copy = eventDto(JSON.parse(JSON.stringify(event)));
+          copies.set(copy.id, [
+            ...(copies.get(copy.id) ?? []),
+            new WeakRef(copy),
+          ]);
+          return copy;
+        }),
+        bounds(relay, "a", "head", { has_more: false, next_cursor: null }),
+      ]);
+      await flush();
+      // A pending profile read holds its head until it answers.
+      for (const other of scripted.pending.splice(0)) other.respond([]);
+      await flush();
+      return queries.list().channels.find((channel) => channel.id === "a")
+        ?.preview;
+    };
+    for (let read = 0; read < 20; read += 1)
+      expect(await readHead()).toBe("message 49");
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    collect();
+    const reachable = [...copies.values()].map((refs) =>
+      refs.flatMap((ref, read) => (ref.deref() ? [read] : [])),
+    );
+    expect(reachable).toEqual(events.map(() => [19]));
+    expect(queries.list().channels[0]?.preview).toBe("message 49");
   } finally {
     store.dispose();
   }

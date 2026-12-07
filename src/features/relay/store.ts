@@ -421,8 +421,12 @@ export function createChannelStore(
       input.author === author &&
       sameEvents(input.events, events) &&
       !ownersChanged(foldOwners.get(previous))
-    )
+    ) {
+      // New copies of the same events: the rows now answer for these, so
+      // that the copies they were folded from need not stay reachable.
+      foldInputs.set(previous, { channelId, author, events });
       return previous;
+    }
     const started = performance.now();
     const owners = new Map<string, string | undefined>();
     const rows = foldMessages(channelId, author, events, {
