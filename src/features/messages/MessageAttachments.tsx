@@ -94,7 +94,7 @@ export function MessageAttachments({
   mode,
   scope,
   mediaSeek,
-  seekTarget,
+  seekGroup,
   onPlayback,
   onOpenMediaReview,
   onLent,
@@ -120,7 +120,7 @@ export function MessageAttachments({
   mode?: "inline" | "thread" | undefined;
   scope?: string | undefined;
   mediaSeek?: MediaSeek | undefined;
-  seekTarget?: Attachment | undefined;
+  seekGroup?: readonly Attachment[] | undefined;
   onPlayback?: ((playback: MediaPlayback) => void) | undefined;
   onOpenMediaReview?:
     | ((
@@ -367,7 +367,7 @@ export function MessageAttachments({
               imageList={imageOnly || group.length >= 4}
               grid={group.length >= 4}
               seek={mediaSeek}
-              openOnSeek={!!seekTarget && group.includes(seekTarget)}
+              openOnSeek={group === seekGroup}
             >
               {(allowSeek) => renderItems(allowSeek ? mediaSeek : undefined)}
             </CollapsibleMediaGroup>

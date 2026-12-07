@@ -867,8 +867,10 @@ function MessageRowContent({
     claimed,
     gallery: !!onOpenMediaReview,
   });
-  const seekTarget = mediaSeek
-    ? row.attachments.find((item) => item.kind === "video")
+  const seekGroup = mediaSeek
+    ? attachmentGroups.find((group) =>
+        group.some((item) => item.kind === "video"),
+      )
     : undefined;
   const attachmentList = {
     row,
@@ -896,7 +898,7 @@ function MessageRowContent({
         mode={mediaMode}
         scope={scope}
         mediaSeek={mediaSeek}
-        seekTarget={seekTarget}
+        seekGroup={seekGroup}
         onPlayback={onMediaPlayback}
         onLent={trackLent}
         list={observeAttachments}

@@ -6812,6 +6812,83 @@ it.each(["enclosing message", "row"] as const)(
   },
 );
 
+it.each(["unsupported URL", "renderer claim"] as const)(
+  "opens and seeks the first listed video after an attachment skipped for %s",
+  (reason) => {
+    const claimed = reason === "renderer claim";
+    const skippedUrl = claimed
+      ? "https://relay.test/media/claimed.mp4"
+      : "unsupported://clip";
+    const items = [
+      {
+        id: "video",
+        title: "Video card",
+        key: "fixture:video",
+        pluginId: "fixture",
+        revision: "one",
+        matches: () => true,
+        ownsAttachment: (
+          _message: ChannelMessage,
+          attachment: ChannelMessage["attachments"][number],
+        ) => attachment.url === skippedUrl,
+        component: () => <p>Plugin video card</p>,
+      },
+    ];
+    const none: never[] = [];
+    const empty = { snapshot: () => none, subscribe: () => () => {} };
+    const props = {
+      row: {
+        ...row,
+        attachments: [
+          { kind: "video" as const, url: skippedUrl },
+          {
+            kind: "video" as const,
+            url: "https://relay.test/media/listed.mp4",
+          },
+        ],
+      },
+      scope: `listed-video-${reason}`,
+      profile: undefined,
+      media: (url: string) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+      onOpenLink: () => false,
+      day: false,
+      retry: undefined,
+      ...(claimed && {
+        extensions: {
+          tools: empty,
+          inline: empty,
+          messages: { ...empty, snapshot: () => items },
+        },
+      }),
+    };
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue();
+    const view = renderDom(<MessageRow {...props} />);
+    try {
+      if (claimed) expect(screen.getByText("Plugin video card")).toBeVisible();
+      const toggle = screen.getByRole("button", { name: "Video" });
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(view.container.querySelector("video")).toBeNull();
+
+      view.rerender(
+        <MessageRow {...props} mediaSeekTo={7} mediaSeekRequest={1} />,
+      );
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      const video = view.container.querySelector("video");
+      if (!video) throw new Error("Missing listed video");
+      fireEvent.loadedMetadata(video);
+      fireEvent.loadedMetadata(video);
+      expect(video.currentTime).toBe(7);
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      play.mockRestore();
+    }
+  },
+);
+
 it("seeks each shown video once and ignores old seeks when a group reopens", () => {
   const props = {
     row: {
