@@ -17,7 +17,10 @@ const roster = (role: "owner" | "admin" | "member", created_at = 1) => ({
 function setup(role: "owner" | "admin" | "member") {
   const listeners = new Set<() => void>();
   let currentRole = role;
-  const read = vi.fn(async () => [roster(currentRole)]);
+  let rosterTime = 1;
+  const read = vi.fn(async () => [roster(currentRole, rosterTime)]);
+  const routeListeners = new Set<() => void>();
+  let routeStatus: "pending" | "live" = "pending";
   const live = new Set<
     (batch: { events: ReturnType<typeof roster>[] }) => void
   >();
@@ -33,6 +36,16 @@ function setup(role: "owner" | "admin" | "member") {
     session: {
       relayAuthor: relayKey,
       read,
+      live: {
+        snapshot: () => ({
+          status: "connected",
+          routes: [{ id: "membership", status: routeStatus }],
+        }),
+        subscribe(listener: () => void) {
+          routeListeners.add(listener);
+          return () => routeListeners.delete(listener);
+        },
+      },
       subscribeLive(
         listener: (batch: { events: ReturnType<typeof roster>[] }) => void,
         options?: { replay?: boolean },
@@ -64,11 +77,38 @@ function setup(role: "owner" | "admin" | "member") {
     replay,
     read,
     ensureProfiles,
-    role(next: "owner" | "admin" | "member") {
+    role(next: "owner" | "admin" | "member", createdAt = rosterTime + 1) {
       currentRole = next;
+      rosterTime = createdAt;
+    },
+    membershipRoute(status: "pending" | "live") {
+      routeStatus = status;
+      for (const listener of routeListeners) listener();
     },
   };
 }
+
+it("repairs a retained roster when the membership stream establishes without replaying the change", async () => {
+  const f = setup("member");
+  const release = f.membership.ensure();
+  try {
+    await vi.waitFor(() => expect(f.membership.snapshot().role).toBe("member"));
+    f.role("admin");
+    f.membershipRoute("live");
+    await vi.waitFor(() => expect(f.membership.snapshot().role).toBe("admin"));
+
+    f.membershipRoute("pending");
+    f.role("member");
+    f.membershipRoute("live");
+    await vi.waitFor(() => expect(f.membership.snapshot().role).toBe("member"));
+    expect(f.read).toHaveBeenCalledTimes(3);
+    f.membershipRoute("live");
+    expect(f.read).toHaveBeenCalledTimes(3);
+  } finally {
+    release();
+    f.membership.dispose();
+  }
+});
 
 for (const [role, allowed] of [
   ["owner", true],
@@ -220,7 +260,7 @@ it("applies newer roster replay without allowing old reads or replays to restore
 });
 
 it("keeps an explicit refresh pending when a delayed live roster arrives", async () => {
-  const { membership, live, read } = setup("owner");
+  const { membership, live, read, role, membershipRoute } = setup("owner");
   const release = membership.ensure();
   await vi.waitFor(() => expect(membership.snapshot().role).toBe("owner"));
   let finish!: (events: ReturnType<typeof roster>[]) => void;
@@ -231,17 +271,23 @@ it("keeps an explicit refresh pending when a delayed live roster arrives", async
       }),
   );
   const pending = membership.refresh();
+  membershipRoute("live");
   for (const listener of live) listener({ events: [roster("admin", 2)] });
   expect(membership.snapshot()).toMatchObject({
     role: "admin",
     refreshing: true,
   });
+  expect(read).toHaveBeenCalledTimes(2);
+  role("admin", 4);
   finish([roster("member", 3)]);
   await pending;
-  expect(membership.snapshot()).toMatchObject({
-    role: "member",
-    refreshing: false,
-  });
+  await vi.waitFor(() =>
+    expect(membership.snapshot()).toMatchObject({
+      role: "admin",
+      refreshing: false,
+    }),
+  );
+  expect(read).toHaveBeenCalledTimes(3);
   release();
   membership.dispose();
 });

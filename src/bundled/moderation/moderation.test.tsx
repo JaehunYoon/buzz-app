@@ -5,7 +5,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ConversationService } from "../../features/conversation/service";
 import type { CommunityReader } from "../../features/communities/service";
 import { provideNavigation } from "../../features/navigation/service";
-import type { ChannelMessage } from "../../features/relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+} from "../../features/relay/contracts";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { flush } from "../../features/relay/testing";
@@ -37,14 +40,29 @@ async function setup(
   role: "owner" | "admin" | "member",
   grants: readonly string[] = [],
   roster?: Promise<void>,
-  { communityModeration = true, viewerRole = "member", archived = false } = {},
+  {
+    communityModeration = true,
+    viewerRole = "member",
+    archived = false,
+  }: {
+    communityModeration?: boolean;
+    viewerRole?: ChannelSummary["viewerRole"];
+    archived?: boolean;
+  } = {},
 ) {
+  let channelRole: ChannelSummary["viewerRole"] = viewerRole;
+  const channelListeners = new Set<() => void>();
+  const channelSummary = () => ({ viewerRole: channelRole, archived });
   const session = {
     relayAuthor: relayKey,
     communityModeration,
     channels: {
-      get: () => ({ viewerRole, archived }),
-      subscribeList: () => () => {},
+      get: channelSummary,
+      list: () => ({ channels: [channelSummary()] }),
+      subscribeList(listener: () => void) {
+        channelListeners.add(listener);
+        return () => channelListeners.delete(listener);
+      },
     },
     subscribeLive: () => () => {},
     read: async () => {
@@ -127,7 +145,17 @@ async function setup(
     await waitFor(() =>
       expect(access.membership.snapshot().status).toBe("ready"),
     );
-  return { conversation, session, row, offered };
+  return {
+    conversation,
+    session,
+    row,
+    offered,
+    access,
+    updateChannelRole(role: ChannelSummary["viewerRole"]) {
+      channelRole = role;
+      for (const listener of channelListeners) listener();
+    },
+  };
 }
 
 it("offers moderation on rows already shown once the roster loads", async () => {
@@ -214,11 +242,31 @@ it("offers only legacy authority when the relay lacks community moderation", asy
   expect(grantOnly.offered(member)).toEqual([]);
 });
 
-it("retains channel-local removal when the relay supports community moderation", async () => {
+it("retains channel-local removal on a capable relay until the channel role is revoked", async () => {
   const channelAdmin = await setup("member", [], undefined, {
     viewerRole: "admin",
   });
   expect(channelAdmin.offered(member)).toEqual(["Remove message"]);
+  expect(channelAdmin.access.status(manifest.id)).toBe("allowed");
+  const statuses: string[] = [];
+  const menus: string[][] = [];
+  const unsubscribeAccess = channelAdmin.access.subscribe(() =>
+    statuses.push(channelAdmin.access.status(manifest.id)),
+  );
+  const remove = channelAdmin.conversation.actions
+    .snapshot()
+    .find((action) => action.id === "moderation-remove");
+  const unsubscribeMenu = remove?.subscribe?.(() =>
+    menus.push(channelAdmin.offered(member)),
+  );
+  try {
+    channelAdmin.updateChannelRole("member");
+    expect(statuses.at(-1)).toBe("denied");
+    expect(menus.at(-1)).toEqual([]);
+  } finally {
+    unsubscribeAccess();
+    unsubscribeMenu?.();
+  }
 });
 
 it("hides removal in archived channels for channel admins and community moderators", async () => {

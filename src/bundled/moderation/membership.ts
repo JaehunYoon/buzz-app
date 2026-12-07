@@ -41,6 +41,7 @@ export function createCommunityMembership(relay: RelayData) {
   let disposed = false;
   let demands = 0;
   let stopLive: (() => void) | undefined;
+  let refreshAfterRead = false;
   let cancellationRetried = "";
   const listeners = new Set<() => void>();
   const publish = (next: MembershipSnapshot) => {
@@ -55,6 +56,7 @@ export function createCommunityMembership(relay: RelayData) {
       controller?.abort();
       stopLive?.();
       stopLive = undefined;
+      refreshAfterRead = false;
       value = initial;
       latestRoster = undefined;
     }
@@ -76,11 +78,12 @@ export function createCommunityMembership(relay: RelayData) {
       refreshing,
     });
   };
-  const load = async (
-    fresh: boolean,
+  const load = async ({
+    fresh = false,
     reacquired = false,
     retryDelay = INITIAL_READ_RETRY_MS,
-  ) => {
+    recovery = false,
+  } = {}) => {
     const connection = current();
     if (
       disposed ||
@@ -93,7 +96,7 @@ export function createCommunityMembership(relay: RelayData) {
     if (demands && !stopLive) {
       const session = connection.session;
       const subscribedKey = key;
-      stopLive = session.subscribeLive(
+      const stopEvents = session.subscribeLive(
         ({ events }) => {
           if (disposed || !demands || subscribedKey !== key) return;
           const author = session.relayAuthor;
@@ -115,6 +118,29 @@ export function createCommunityMembership(relay: RelayData) {
         },
         { replay: true },
       );
+      const membershipIsLive = () => {
+        const state = session.live?.snapshot();
+        return (
+          state?.status === "connected" &&
+          state.routes.some(
+            (route) => route.id === "membership" && route.status === "live",
+          )
+        );
+      };
+      let wasLive = membershipIsLive();
+      const stopStatus = session.live?.subscribe(() => {
+        const isLive = membershipIsLive();
+        const established = isLive && !wasLive;
+        wasLive = isLive;
+        if (!established || disposed || !demands || subscribedKey !== key)
+          return;
+        if (value.refreshing) refreshAfterRead = true;
+        else void load({ fresh: true, recovery: true });
+      });
+      stopLive = () => {
+        stopEvents();
+        stopStatus?.();
+      };
     }
     if (
       !fresh &&
@@ -124,7 +150,8 @@ export function createCommunityMembership(relay: RelayData) {
     controller?.abort();
     const owner = new AbortController();
     controller = owner;
-    explicitRefresh = fresh;
+    refreshAfterRead = false;
+    explicitRefresh = fresh && !recovery;
     const capturedKey = key;
     const retained = value.status === "ready" ? value.members : null;
     publish({
@@ -158,7 +185,7 @@ export function createCommunityMembership(relay: RelayData) {
         cancellationRetried !== capturedKey
       ) {
         cancellationRetried = capturedKey;
-        return load(true);
+        return load({ fresh: true, recovery });
       }
       publish({
         status: value.members ? "ready" : "error",
@@ -168,11 +195,20 @@ export function createCommunityMembership(relay: RelayData) {
         refreshing: false,
         error: `Could not load members: ${message(reason)}`,
       });
-      if (!retained && demands) {
+      if ((!retained || recovery) && demands) {
         setTimeout(() => {
           if (demands && !owner.signal.aborted && controller === owner)
-            void load(true, false, Math.min(retryDelay * 2, MAX_READ_RETRY_MS));
+            void load({
+              fresh: true,
+              recovery,
+              retryDelay: Math.min(retryDelay * 2, MAX_READ_RETRY_MS),
+            });
         }, retryDelay);
+      }
+    } finally {
+      if (refreshAfterRead && controller === owner && demands && !disposed) {
+        refreshAfterRead = false;
+        void load({ fresh: true, recovery: true });
       }
     }
   };
@@ -180,8 +216,7 @@ export function createCommunityMembership(relay: RelayData) {
     const before = key;
     const connection = current();
     for (const listener of listeners) listener();
-    if (before !== key && demands && connection.status === "ready")
-      void load(false);
+    if (before !== key && demands && connection.status === "ready") void load();
   };
   const stop = relay.subscribe(relayChanged);
   return {
@@ -193,7 +228,7 @@ export function createCommunityMembership(relay: RelayData) {
     ensure() {
       const reacquired = demands === 0;
       demands++;
-      void load(false, reacquired);
+      void load({ reacquired });
       let released = false;
       return () => {
         if (released) return;
@@ -202,10 +237,11 @@ export function createCommunityMembership(relay: RelayData) {
         if (!demands) {
           stopLive?.();
           stopLive = undefined;
+          refreshAfterRead = false;
         }
       };
     },
-    refresh: () => load(true),
+    refresh: () => load({ fresh: true }),
     dispose() {
       disposed = true;
       stop();
