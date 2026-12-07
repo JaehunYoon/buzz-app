@@ -925,6 +925,7 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            canOpenLink={canOpenLink}
             extensions={extensions}
           />
         )}

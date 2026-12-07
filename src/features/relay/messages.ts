@@ -442,19 +442,22 @@ export function createMessages(
       throw new Error(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
+    // The note's own custom emoji come first: a reader keeps the first tag
+    // for a shortcode, and the quote reads its emoji from the snapshot.
+    const noteEmoji = emojiTags(note);
+    const noteCodes = new Set(noteEmoji.map(([, code]) => code ?? ""));
     const event = {
       kind: 9,
-      content: forwardBody(snapshot, note),
+      content: forwardBody(snapshot, note, noteCodes),
       tags: [
         ["h", channelId],
         forwardTag(snapshot),
         ...mentionTags(channelId, withDmAgents(channelId, [])),
         ...mediaTags,
-        ...(snapshot.emoji ?? []).map(({ shortcode, url }) => [
-          "emoji",
-          shortcode,
-          url,
-        ]),
+        ...noteEmoji,
+        ...(snapshot.emoji ?? [])
+          .filter(({ shortcode }) => !noteCodes.has(shortcode))
+          .map(({ shortcode, url }) => ["emoji", shortcode, url]),
         ...signedMessageTokenTags(),
       ],
     };
@@ -570,7 +573,6 @@ export function createMessages(
           ...referenceTags(options.references ?? []),
           ...pickTags(channelId, options.mentions ?? [], options.picks ?? {}),
           ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
-          ...emojiTags(note),
           ...caption.tags,
         ];
         if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)

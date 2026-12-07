@@ -107,8 +107,25 @@ export function forwardQuote(snapshot: ForwardSnapshot): string {
     .map((line) => `> ${line}`)
     .join("\n")}`;
 }
-export function forwardBody(snapshot: ForwardSnapshot, note: string): string {
-  return [literal(note.trim()), forwardQuote(snapshot)]
+/** The note as literal text, except `:shortcode:` tokens for the custom
+ * emoji it carries tags for, which stay readable as emoji. */
+function literalNote(note: string, emoji: ReadonlySet<string>): string {
+  if (!emoji.size) return literal(note);
+  return note
+    .split(/(:[a-zA-Z0-9_-]{1,64}:)/g)
+    .map((part, index) =>
+      index % 2 && emoji.has(part.slice(1, -1).toLowerCase())
+        ? part
+        : literal(part),
+    )
+    .join("");
+}
+export function forwardBody(
+  snapshot: ForwardSnapshot,
+  note: string,
+  emoji: ReadonlySet<string> = new Set(),
+): string {
+  return [literalNote(note.trim(), emoji), forwardQuote(snapshot)]
     .filter(Boolean)
     .join("\n\n");
 }
