@@ -531,6 +531,28 @@ for (const kind of ["mention", "thread reply"]) {
         ),
       )
       .toBe(false);
+    // Another alert for the conversation already shown, as a repeat Solo
+    // timer wake sends, is a new opening: it takes focus back to the reply box.
+    const reply = page.getByRole("textbox", {
+      name: root ? "Reply to thread" : "Message #Beta",
+      exact: true,
+    });
+    await row.click();
+    await expect(reply).not.toBeFocused();
+    const shown = await page.evaluate(
+      () => window.fixtureNavigation.snapshot().entry,
+    );
+    expect(
+      await page.evaluate(
+        (target) =>
+          window.fixtureNavigation.open(target, { focus: "composer" }),
+        shown.target,
+      ),
+    ).toEqual({ status: "opened" });
+    expect(
+      await page.evaluate(() => window.fixtureNavigation.snapshot().entry.id),
+    ).toBe(shown.id);
+    await expect(reply).toBeFocused();
     if (!root) {
       // Fractional reflow must not leave the last row clipped at maximum scroll.
       await row.evaluate((element) => {

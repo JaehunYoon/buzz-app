@@ -22,6 +22,9 @@ export type PageReloadHandler = () => boolean;
 
 export type PageNavigation = Readonly<{
   entryId: string;
+  /** This opening of the visit. Opening the shown visit again gets a new ID; a
+   * session rebinding the same opening keeps it. */
+  openingId: string;
   target: OpenTarget;
   signal: AbortSignal;
   /** Suppress destination autofocus when the opening control retains focus. */
@@ -160,6 +163,7 @@ export function provideNavigation(
       const presentation = bindPresentation(
         {
           entryId: attempt.entry.id,
+          openingId: attempt.id,
           // Presenters see the visit beneath a join dialog, never the dialog.
           target: withoutJoin(attempt.entry.target),
           signal: retainedSignal,
@@ -308,6 +312,7 @@ function bindPresentation(
   };
   const request: PageNavigation = Object.freeze({
     entryId: parent.entryId,
+    openingId: parent.openingId,
     target: parent.target,
     signal: lifetime.signal,
     ...(parent.traversal && { traversal: parent.traversal }),

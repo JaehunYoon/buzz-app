@@ -11,15 +11,15 @@ function Opening({ opening }: { opening: string | undefined }) {
 const interrupted = () => screen.getByRole("status").textContent;
 
 it("reports input that comes after an opening began, per opening", () => {
-  const { rerender } = render(<Opening opening="visit-1" />);
+  const { rerender } = render(<Opening opening="opening-1" />);
   expect(interrupted()).toBe("false");
   fireEvent.pointerDown(document.body);
   expect(interrupted()).toBe("true");
-  // A session rebinding the same visit keeps what the person did.
-  rerender(<Opening opening="visit-1" />);
+  // A session rebinding the same opening keeps what the person did.
+  rerender(<Opening opening="opening-1" />);
   expect(interrupted()).toBe("true");
   // A new opening starts clean, and a key press counts as input too.
-  rerender(<Opening opening="visit-2" />);
+  rerender(<Opening opening="opening-2" />);
   expect(interrupted()).toBe("false");
   fireEvent.keyDown(document.body, { key: "a" });
   expect(interrupted()).toBe("true");
@@ -29,6 +29,6 @@ it("ignores input before an opening and without one", () => {
   const { rerender } = render(<Opening opening={undefined} />);
   fireEvent.pointerDown(document.body);
   expect(interrupted()).toBe("false");
-  rerender(<Opening opening="visit-1" />);
+  rerender(<Opening opening="opening-1" />);
   expect(interrupted()).toBe("false");
 });

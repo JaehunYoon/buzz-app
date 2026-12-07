@@ -3436,6 +3436,7 @@ function linkVisits() {
   const visit = (entryId: string, messageId: string, traversal?: true) =>
     ({
       entryId,
+      openingId: entryId,
       target: {
         version: 1,
         kind: "conversation",

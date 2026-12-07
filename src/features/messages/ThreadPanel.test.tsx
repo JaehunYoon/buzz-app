@@ -156,6 +156,7 @@ const viewer = "c".repeat(64);
 function ordinaryNavigation() {
   return {
     entryId: "thread-visit",
+    openingId: "thread-visit",
     target: {
       version: 1,
       kind: "conversation",
@@ -2763,6 +2764,7 @@ it("retained navigation keeps the mounted editor when another message belongs to
   const next = {
     ...ordinaryNavigation(),
     entryId: "next",
+    openingId: "next",
     signal: new AbortController().signal,
   };
   next.target.messageId = "c".repeat(64);
@@ -2798,7 +2800,11 @@ it.each(["unavailable", "error", "cancelled"] as const)(
     const editor = screen.getByRole("region", { name: "Composer" });
     const reader = h.view;
     reader.retarget.mockResolvedValue(result);
-    const next = { ...ordinaryNavigation(), entryId: "next" };
+    const next = {
+      ...ordinaryNavigation(),
+      entryId: "next",
+      openingId: "next",
+    };
     next.target.messageId = "c".repeat(64);
     await act(async () =>
       mounted.rerender(
@@ -2841,7 +2847,11 @@ it.each(["unavailable", "error", "cancelled"] as const)(
           release = resolve;
         }),
     );
-    const retried = { ...ordinaryNavigation(), entryId: "retried" };
+    const retried = {
+      ...ordinaryNavigation(),
+      entryId: "retried",
+      openingId: "retried",
+    };
     retried.target.messageId = next.target.messageId;
     await act(async () =>
       mounted.rerender(
@@ -2872,7 +2882,11 @@ it("a link into a different thread replaces the reader and its editor", async ()
   const editor = screen.getByRole("region", { name: "Composer" });
   const previous = h.view;
   previous.retarget.mockResolvedValue("different");
-  const next = { ...ordinaryNavigation(), entryId: "other-thread" };
+  const next = {
+    ...ordinaryNavigation(),
+    entryId: "other-thread",
+    openingId: "other-thread",
+  };
   next.target.messageId = "d".repeat(64);
   await act(async () =>
     mounted.rerender(
@@ -2900,7 +2914,11 @@ it("a workspace diverts a wrong-root link without replacing its confirmed reader
   const editor = screen.getByRole("region", { name: "Composer" });
   const previous = h.view;
   previous.retarget.mockResolvedValue("different");
-  const next = { ...ordinaryNavigation(), entryId: "wrong-root" };
+  const next = {
+    ...ordinaryNavigation(),
+    entryId: "wrong-root",
+    openingId: "wrong-root",
+  };
   next.target.messageId = "d".repeat(64);
   await act(async () =>
     mounted.rerender(
@@ -3104,6 +3122,7 @@ function visitPlaces() {
   const visit = (entryId: string, traversal?: true) => ({
     ...ordinaryNavigation(),
     entryId,
+    openingId: entryId,
     ...(traversal && { traversal }),
     position: (key: string) => places.get(`${entryId}:${key}`),
     savePosition(key: string, value: JsonValue) {

@@ -1600,9 +1600,9 @@ function ThreadMessages({
   }, [focusRequest]);
   // Input while the thread loads hands focus to the person instead.
   const replyOpeningInterrupted = useInputSince(
-    navigation?.focus === "composer" ? navigation.entryId : undefined,
+    navigation?.focus === "composer" ? navigation.openingId : undefined,
   );
-  // Once per visit: a session rebinding the same visit is not a new opening.
+  // Once per opening: a session rebinding the same opening does not ask again.
   const composerVisit = useRef<string>(undefined);
   useEffect(() => {
     if (
@@ -1611,10 +1611,10 @@ function ThreadMessages({
       replyOpeningInterrupted ||
       navigation.signal.aborted ||
       !active ||
-      composerVisit.current === navigation.entryId
+      composerVisit.current === navigation.openingId
     )
       return;
-    composerVisit.current = navigation.entryId;
+    composerVisit.current = navigation.openingId;
     setReplyFocus((value) => value + 1);
   }, [navigation, active, replyFocused, replyOpeningInterrupted]);
   const pendingReplyFocus = usePendingRequest(replyFocus);

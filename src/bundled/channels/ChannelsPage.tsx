@@ -1326,24 +1326,24 @@ function ChannelWorkspace({
     (!requestedMessage || cached || !!current?.cached || !!exact);
   // Input while the opening loads hands focus to the person instead.
   const composerOpeningInterrupted = useInputSince(
-    navigation?.focus === "composer" ? navigation.entryId : undefined,
+    navigation?.focus === "composer" ? navigation.openingId : undefined,
   );
   // The conversation already shown keeps its composer mounted, so autofocus
-  // cannot take it; request it once per visit. A session rebinding the same
-  // visit is not a new opening.
+  // cannot take it; request it once per opening. Opening the shown visit
+  // again asks again; a session rebinding the same opening does not.
   const composerVisit = useRef<string>(undefined);
   useEffect(() => {
     if (
       navigation?.focus !== "composer" ||
       navigation.signal.aborted ||
       composerOpeningInterrupted ||
-      composerVisit.current === navigation.entryId ||
+      composerVisit.current === navigation.openingId ||
       !currentId ||
       currentId !== requestedChannel ||
       !composerOwnsOpening
     )
       return;
-    composerVisit.current = navigation.entryId;
+    composerVisit.current = navigation.openingId;
     setComposerFocus((value) => value + 1);
   }, [
     navigation,
