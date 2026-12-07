@@ -501,7 +501,18 @@ export function usePluginKeys({
           const shown = actions.current?.stopShowing();
           if (joins && waiting)
             actions.current?.enter(waiting.returnTo, SHOW_FRAMES, shown);
-          else actions.current?.enter(document.activeElement);
+          // A fresh press starts from here, but takes over what the stale
+          // one showed, so Escape still hides it.
+          else
+            actions.current?.enter(
+              document.activeElement,
+              SHOW_FRAMES,
+              shown && {
+                revealed: shown.revealed,
+                expanded: shown.expanded,
+                restore: shown.restore,
+              },
+            );
         },
       },
       // ⌘D (Ctrl+D off macOS) is new in this version: a shortcut someone

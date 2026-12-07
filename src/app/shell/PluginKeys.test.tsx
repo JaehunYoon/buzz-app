@@ -581,6 +581,24 @@ it("a second ⌘D while a hidden sidebar shows joins the first: Escape hides it 
   expect(draft).toHaveFocus();
 });
 
+it("a fresh ⌘D after the scope changed takes over the sidebar the stale press showed: Escape hides it and goes back to the fresh press's field", async () => {
+  const { row, draft, replaceSession } = setup({
+    hidden: true,
+    extra: <input aria-label="Other" />,
+  });
+  const other = screen.getByRole("textbox", { name: "Other" });
+  draft.focus();
+  ctrlD();
+  replaceSession();
+  act(() => other.focus());
+  ctrlD();
+  await frames(2);
+  expect(row("Bestie")).toHaveFocus();
+  press("Escape", { code: "Escape" });
+  expect(screen.getByTestId("sidebar")).not.toBeVisible();
+  expect(other).toHaveFocus();
+});
+
 it("Escape before the list shows hides the sidebar the press showed and keeps its release", async () => {
   const { draft } = setup({ hidden: true, collapsed: true });
   draft.focus();
