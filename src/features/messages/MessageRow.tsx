@@ -1,4 +1,5 @@
 import { ForwardedMessage } from "./ForwardedMessage";
+import { AskSourceMarker } from "../solo/AskSourceMarker";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import {
   ActivityDisclosure,
@@ -1660,6 +1661,13 @@ function MessageRowContent({
                   <PinnedLineMark session={session} row={row} continuation />
                 )}
             </div>
+            {session && !renderMessage && !row.membership && !row.huddle && (
+              <AskSourceMarker
+                session={session}
+                message={row}
+                onOpenLink={openLink}
+              />
+            )}
             {row.sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}

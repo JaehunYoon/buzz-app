@@ -42,6 +42,7 @@ export const historySize = 640;
 export const test = base.extend({
   productionBroker: [false, { option: true }],
   openingAdminSetup: [false, { option: true }],
+  channelCreation: [false, { option: true }],
   enabledPlugins: [[], { option: true }],
   builderlab: [{}, { option: true }],
   /** The production broker's live setup deadline. It runs in Node, so the
@@ -164,6 +165,7 @@ export const test = base.extend({
       browser,
       productionBroker,
       openingAdminSetup,
+      channelCreation,
       enabledPlugins,
       builderlab,
       liveSetupTimeoutMs,
@@ -1170,6 +1172,16 @@ export const test = base.extend({
               ? filter.ids.includes(event.id)
               : filter.kinds.includes(event.kind)),
         );
+      if (channelCreation && filter.kinds?.includes(9007))
+        return (report.soloCreations ?? []).filter(
+          (event) =>
+            (!filter.ids || filter.ids.includes(event.id)) &&
+            (!filter.authors || filter.authors.includes(event.pubkey)) &&
+            (!filter["#h"] ||
+              filter["#h"].includes(
+                event.tags.find(([key]) => key === "h")?.[1],
+              )),
+        );
       // These ordinary fixture channels have no Huddle creation receipt.
       if (filter.kinds?.length === 1 && filter.kinds[0] === 9007) return [];
       // The real relay can return both current metadata and rosters in one query.
@@ -2105,11 +2117,54 @@ export const test = base.extend({
         report.lifecyclePublications.push(event);
         return;
       }
+      if (channelCreation && event.kind === 9007) {
+        const id = event.tags.find(([key]) => key === "h")?.[1];
+        expect(id).toMatch(/^[0-9a-f-]{36}$/);
+        expect(event.tags).toContainEqual(["visibility", "private"]);
+        expect(event.tags).toContainEqual(["t", "buzz.solo"]);
+        if (!rosterIds.includes(id)) {
+          rosterIds.push(id);
+          soloChannels.push(id);
+          ownSoloChannels.push(id);
+          histories.set(`${community}/${id}`, []);
+        }
+        servedMembers.set(
+          id,
+          event.tags.filter(([key]) => key === "p").map(([, key]) => key),
+        );
+        soloDetails.set(
+          `${community}/${id}`,
+          sign(
+            39000,
+            [
+              ["d", id],
+              ["t", "stream"],
+              ["private"],
+              ["P", viewer],
+              ...event.tags.filter(([key]) =>
+                ["name", "about", "ttl", "t"].includes(key),
+              ),
+            ],
+            "",
+            relayKey,
+            ++lifecycleTime,
+          ),
+        );
+        report.soloCreations ??= [];
+        report.soloCreations.push(event);
+        return;
+      }
       if (event.kind === 9) {
         report.publications.push({ community, event });
         const channel = event.tags.find(([name]) => name === "h")?.[1];
         histories.get(`${community}/${channel}`).push(event);
-        relay.publish(community, event);
+        // A newly created chat can receive its first send before a live REQ.
+        const newChat =
+          channelCreation &&
+          report.soloCreations?.some((create) =>
+            create.tags.some(([key, id]) => key === "h" && id === channel),
+          );
+        relay.publish(community, event, { requireSubscriber: !newChat });
         return;
       }
       if (event.kind === 30177) {
@@ -2316,7 +2371,9 @@ export const test = base.extend({
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
-            ...(openingAdminSetup ? { supported_nips: [29] } : {}),
+            ...(openingAdminSetup || channelCreation
+              ? { supported_nips: [29] }
+              : {}),
             // Solo details publications below retain label changes as well as names.
             ...(ownSoloChannels.length || memberRoleChanges
               ? {
@@ -2679,6 +2736,7 @@ export const test = base.extend({
                     : {
                         authority: async () => ({
                           relayAuthor: getPublicKey(relayKey),
+                          ...(channelCreation ? { channelCreation: true } : {}),
                           ...(ownSoloChannels.length
                             ? { channelIdentity: true }
                             : {}),

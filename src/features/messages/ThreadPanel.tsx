@@ -272,7 +272,7 @@ function ThreadHeader({
   }, []);
   return (
     <PanelHeader
-      title="Thread"
+      title={<span data-ask-thread="">Thread</span>}
       actions={
         <>
           {actions}
@@ -2774,6 +2774,7 @@ function ThreadMessages({
               <div
                 ref={rowsRef}
                 data-thread-rows=""
+                data-ask-thread-root={snapshot.root?.id}
                 data-activity-history-scope=""
                 inert={positioning}
               >

@@ -269,6 +269,14 @@ describe("composer resources", () => {
     const h = mount("x ");
     h.insert();
     const markdown = h.markdown();
+    await h.user.click(
+      h.view.getByRole("button", { name: "Remove attached Fix login" }),
+    );
+    expect(links(h.markdown())).toEqual([]);
+    expect(h.markdown()).toContain("x ");
+    expect(document.activeElement).toBe(h.input);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe(markdown);
     // One Backspace removes the trailing space, the next the whole atom.
     await h.user.keyboard("{Backspace}{Backspace}");
     expect(h.markdown()).toBe("x ");

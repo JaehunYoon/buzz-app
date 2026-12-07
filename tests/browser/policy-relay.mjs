@@ -330,6 +330,7 @@ export function policyRelay({
               authors: [relayAuthor],
               "#d": ids,
               limit: ids.length + 1,
+              ...(filters[0].consistency ? { consistency: "strong" } : {}),
             },
             {
               kinds: [39002],
@@ -337,6 +338,7 @@ export function policyRelay({
               "#d": ids,
               "#p": [viewer],
               limit: ids.length + 1,
+              ...(filters[1].consistency ? { consistency: "strong" } : {}),
             },
           ]);
           const community = communityOf(url);
@@ -493,6 +495,17 @@ export function policyRelay({
         const filter = filters[0],
           community = communityOf(url);
         report.queries.push({ community, filter, at: performance.now() });
+        if (filter.kinds?.length === 1 && filter.kinds[0] === 45010) {
+          expect(filter).toEqual({
+            kinds: [45010],
+            artifact: "current",
+            "#h": [expect.any(String)],
+            "#d": [expect.any(String)],
+            limit: 500,
+          });
+          // A newly created fixture chat has no workspace artifacts.
+          return Response.json([]);
+        }
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([
             "authors",

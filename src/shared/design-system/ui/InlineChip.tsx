@@ -4,6 +4,7 @@ import {
   CircleNotchIcon,
   LinkIcon,
   RobotIcon,
+  XIcon,
 } from "../icons/index";
 import { useSyncExternalStore } from "react";
 
@@ -16,6 +17,7 @@ import {
 
 import { Avatar } from "./Avatar";
 import { PreviewCard } from "./PreviewCard";
+import { IconButton } from "./IconButton";
 
 /**
  * A reference to a person, agent, channel, message, or link, shown inline in a
@@ -43,6 +45,8 @@ export function InlineChip({
   qualifier,
   interactive = true,
   onActivate,
+  onRemove,
+  removeDisabled = false,
 }: {
   address: ChipAddress;
   /** Scoped display data supplied by a host that already owns identity lookup. */
@@ -58,6 +62,9 @@ export function InlineChip({
   interactive?: boolean;
   /** An explicit owner-provided action; previews never imply a deep-open. */
   onActivate?: (address: ChipAddress) => void;
+  /** A staged reference can be removed without opening its destination. */
+  onRemove?: (() => void) | undefined;
+  removeDisabled?: boolean | undefined;
 }) {
   const face = useChipFace(address, suppliedFace);
   const Icon = KIND_ICON[address.kind];
@@ -137,6 +144,30 @@ export function InlineChip({
     : face.resolved
       ? "resolved"
       : "unresolved";
+
+  if (onRemove) {
+    return (
+      // biome-ignore lint/a11y/useSemanticElements: A chip sits inside a paragraph; a fieldset cannot.
+      <span
+        data-buzz-ui=""
+        className="inline-chip"
+        data-kind={address.kind}
+        data-state={state}
+        role="group"
+        aria-label={`Attached ${face.label}`}
+      >
+        {content}
+        <IconButton
+          variant="bare"
+          size="xs"
+          aria-label={`Remove attached ${face.label}`}
+          disabled={removeDisabled}
+          icon={<XIcon size={12} aria-hidden="true" />}
+          onClick={onRemove}
+        />
+      </span>
+    );
+  }
 
   // An unresolved or still-resolving reference has nothing truthful to preview
   // or open. A chip that invites an action and does nothing is worse than an

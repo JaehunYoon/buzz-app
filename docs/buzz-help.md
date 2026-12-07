@@ -246,10 +246,19 @@ if that desktop app is up and running.
 
 - Select your agent’s avatar next to Search to start a private Solo chat.
   Switch agents inside the composer or pick a recent Ask chat to continue it in the panel.
+  Write follow-ups in the compact composer below the messages. Each new
+  question moves into view, with the answer underneath.
   Ask chats stay in the agent’s dropdown.
-  Drag a sidebar channel or chat icon, or a message’s Copy link button, into
-  the prompt to add its permalink. Drop the link onto the agent avatar to
-  open Ask with the permalink already in the draft.
+  Drag the agent avatar beside Search onto a message, thread title, sidebar
+  channel or chat, or a link to attach a named context pill in Ask.
+  Use the pill’s Remove button to detach it; it sends as a normal link.
+  Add your question and send when ready. Press Escape to cancel a drag.
+  You can also paste a link into the prompt.
+  Chats started with conversation links remember their sources. Open a source
+  from the chat, or use **Your agent chat** on the original message to return.
+  **Post back** on an answer prepares an attributed forward in the source's
+  draft, keeping any note already there. With several sources, choose one.
+  Review the draft and send it yourself; asking never posts back automatically.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in

@@ -142,6 +142,8 @@ export function ChannelSidebarRow({
       ref={selectRef}
       type="button"
       data-channel-id={channel.id}
+      data-buzz-link={link}
+      data-buzz-link-label={channel.name}
       data-solo-destination-id={
         channel.channelType === "solo" ? channel.id : undefined
       }

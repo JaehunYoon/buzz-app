@@ -3682,7 +3682,35 @@ export function EditableInput({
           ) : host.resource ? (
             <>
               <span className="sr-only">Resource: </span>
-              <span className={styles.resource}>{host.resource.label}</span>
+              <InlineChip
+                address={{ kind: "link", id: host.resource.uri }}
+                face={{
+                  label: host.resource.label,
+                  resolved: true,
+                  loading: false,
+                }}
+                interactive={false}
+                removeDisabled={disabled}
+                onRemove={() => {
+                  const editor = view.current;
+                  const pos = host.position();
+                  if (
+                    !editor?.editable ||
+                    composing.current ||
+                    editor.composing ||
+                    pos === undefined
+                  )
+                    return;
+                  const node = editor.state.doc.nodeAt(pos);
+                  if (!node?.attrs.resource) return;
+                  editor.dispatch(
+                    closeHistory(editor.state.tr)
+                      .delete(pos, pos + node.nodeSize)
+                      .scrollIntoView(),
+                  );
+                  editor.focus();
+                }}
+              />
             </>
           ) : (
             (decoration?.content ?? host.source)

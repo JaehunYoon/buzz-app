@@ -636,6 +636,8 @@ function SoloConversationRow({
           type="button"
           selected={selected}
           data-solo-channel-id={id}
+          data-buzz-link={`buzz://channel/${encodeURIComponent(id)}`}
+          data-buzz-link-label={title}
           data-solo-destination-id={id}
           aria-current={selected ? "page" : undefined}
           aria-describedby={shared ? soloSharedMarkId(id) : undefined}

@@ -1,4 +1,5 @@
 import { hostComposerProvenance } from "../messages/mention-draft";
+import { askSourceDescription } from "./ask-sources";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
 import {
@@ -640,7 +641,11 @@ export function SoloDraft({
               }
             : undefined,
           // Unguarded, so a restart can retry it like any New chat.
-          { admins, ...(region ? { labels: [region] } : {}) },
+          {
+            admins,
+            ...(region ? { labels: [region] } : {}),
+            ...(compact ? { description: askSourceDescription(text) } : {}),
+          },
         );
       } catch (reason) {
         if (startKey) writeView(scope, startKey, null);

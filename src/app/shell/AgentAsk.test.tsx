@@ -56,6 +56,13 @@ it("switches between recent chats and agents in the same panel", async () => {
         private: true,
       },
       {
+        id: "archived-chat",
+        name: "Archived chat",
+        channelType: "solo",
+        private: true,
+        archived: true,
+      },
+      {
         id: "second-chat",
         name: "Second chat",
         channelType: "solo",
@@ -70,6 +77,7 @@ it("switches between recent chats and agents in the same panel", async () => {
       sections: [{ id: "workspace", name: "Project workspace" }],
       assignments: {
         "first-chat": askWorkspaceId(first.pubkey),
+        "archived-chat": askWorkspaceId(first.pubkey),
         "second-chat": askWorkspaceId(second.pubkey),
       },
     },
@@ -119,11 +127,16 @@ it("switches between recent chats and agents in the same panel", async () => {
       assign,
     },
   } as unknown as RelaySession;
-  const navigation = { open: vi.fn() } as unknown as Navigation;
+  const navigation = {
+    open: vi.fn(),
+    snapshot: () => ({ attempt: { id: "current" } }),
+    subscribe,
+  } as unknown as Navigation;
   const user = userEvent.setup();
   render(<AgentAsk session={session} navigation={navigation} />);
   await user.click(screen.getByRole("button", { name: "Ask an agent" }));
   expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
 
   await user.type(
     screen.getByRole("textbox", { name: "Message First agent" }),

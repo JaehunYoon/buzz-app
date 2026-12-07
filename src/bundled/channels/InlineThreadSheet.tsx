@@ -99,7 +99,7 @@ export function InlineThreadSheet({
           if (!next) close();
         }}
         host={host}
-        title="Thread"
+        title={<span data-ask-thread="">Thread</span>}
         containsComposer
         tall={tall}
         quick={{ placeholder, onReveal: () => setFocusRequest(1) }}
