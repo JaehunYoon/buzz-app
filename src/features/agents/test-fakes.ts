@@ -17,7 +17,18 @@ export function memoryStorage(): Storage & AgentStore {
     setItem: (key, value) => void items.set(key, String(value)),
   };
   const { compactCompletedWakes: _, ...agentStore } = localStore(storage);
-  return Object.assign(storage, agentStore);
+  return Object.assign(storage, agentStore, {
+    compareAndSwap: async (
+      key: string,
+      expected: string | null,
+      value: string,
+    ) => {
+      const held = storage.getItem(key);
+      if (held !== expected) return held;
+      storage.setItem(key, value);
+      return value;
+    },
+  });
 }
 
 /** Agent storage files that programs share. Each program loads its own copy
