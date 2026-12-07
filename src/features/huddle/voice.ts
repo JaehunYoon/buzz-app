@@ -39,7 +39,6 @@ export function createHuddleVoices(
   function mayUseOrigin(
     agent: Agent,
     destination: HuddleDestination,
-    room: string,
     participants: readonly string[],
   ) {
     if (
@@ -49,20 +48,22 @@ export function createHuddleVoices(
     )
       return false;
     const parent = session.channels.get?.(destination.channelId);
-    const members = session.channels.get?.(room)?.members;
-    if (
-      !parent?.members ||
-      !members ||
-      parent.pending ||
-      parent.cached ||
-      parent.archived
-    )
+    if (!parent || parent.pending || parent.cached || parent.archived)
       return false;
-    const parentMembers = new Set(parent.members);
+    if (
+      parent.visibility === "public" &&
+      !parent.hidden &&
+      !parent.metadataCached &&
+      !parent.metadataPending &&
+      parent.channelType !== "dm"
+    )
+      return true;
+    // The relay checks access at join. A participant can lose access while
+    // connected, so still validate the live audience of a private origin.
+    const readers = new Set(parent.members);
     return (
-      parentMembers.has(agent.pubkey) &&
-      members.every((member) => parentMembers.has(member)) &&
-      participants.every((member) => parentMembers.has(member))
+      readers.has(agent.pubkey) &&
+      participants.every((member) => readers.has(member))
     );
   }
   function open(
@@ -79,7 +80,7 @@ export function createHuddleVoices(
     ) =>
       session === callSession &&
       huddles.snapshot().id === call &&
-      mayUseOrigin(agent, destination, room, participants);
+      mayUseOrigin(agent, destination, participants);
     const id = crypto.randomUUID();
     const abort = new AbortController();
     let connection: AgentVoiceConnection | undefined;
@@ -284,8 +285,7 @@ export function createHuddleVoices(
         agent.protectionRevision !== seat.agent.protectionRevision ||
         (seat.inOrigin &&
           (!destination ||
-            !room ||
-            !mayUseOrigin(agent, destination, room, call.participants))) ||
+            !mayUseOrigin(agent, destination, call.participants))) ||
         types.find((type) => type.key === agent.type)?.voice !== seat.voice
       ) {
         // Keep closing seats reserved: native permits only one connection per agent.
@@ -308,7 +308,7 @@ export function createHuddleVoices(
             call.id,
             destination,
             room,
-            mayUseOrigin(agent, destination, room, call.participants),
+            mayUseOrigin(agent, destination, call.participants),
           ),
         );
     }

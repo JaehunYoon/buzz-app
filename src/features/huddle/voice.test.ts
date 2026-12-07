@@ -83,6 +83,11 @@ function setup() {
     name: "Room",
     members: ["owner", "a", "b"],
   };
+  let parent: ChannelSummary = {
+    id: "parent",
+    name: "Parent",
+    members: ["a", "b", "owner"],
+  };
   let running = [agent("a"), agent("b")];
   const connections = new Map<
     string,
@@ -117,8 +122,7 @@ function setup() {
     viewer: "owner",
     session: {
       channels: {
-        get: (id: string) =>
-          id === "room" ? room : { id: "parent", members: ["a", "b", "owner"] },
+        get: (id: string) => (id === "room" ? room : parent),
         subscribeList: m.subscribe,
         resolve: resolveRoom,
       },
@@ -171,6 +175,10 @@ function setup() {
     },
     room: (patch: Partial<ChannelSummary>) => {
       room = { ...room, ...patch };
+      m.notify();
+    },
+    parent: (patch: Partial<ChannelSummary>) => {
+      parent = { ...parent, ...patch };
       m.notify();
     },
     agents: (next: Agent[]) => {
@@ -622,12 +630,13 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
 
-it.each(["signed roster", "connected peers"] as const)(
-  "retires the parent-bound Codex seat when a room-only guest appears in the %s",
-  async (source) => {
+it.each(["private", "public"] as const)(
+  "uses the originating Codex session while connected participants can read the %s conversation",
+  async (visibility) => {
     const f = setup();
+    f.parent({ visibility });
     f.call({ participants: ["owner"] });
-    f.room({ members: ["owner", "a"] });
+    f.room({ members: ["owner", "a", "guest"] });
     f.agents([{ ...agent("a"), type: "buzz.codex/codex" }]);
     f.types([
       { key: "buzz.codex/codex", voice: f.voice },
@@ -636,22 +645,28 @@ it.each(["signed roster", "connected peers"] as const)(
     await vi.waitFor(() =>
       expect(f.seatArgs.get("a")?.conversation.channelId).toBe("parent"),
     );
-    const parent = required(f.seatArgs.get("a"));
-    const original = required(f.connections.get("a"));
-    if (source === "signed roster") {
-      f.room({ members: ["owner", "a", "guest"] });
+    const seat = required(f.seatArgs.get("a"));
+    const connection = required(f.connections.get("a"));
+    // The relay admits the guest while they have access. In a private
+    // conversation, their access can then be removed during the call.
+    f.parent({ members: ["owner", "a", "guest"] });
+    f.call({ participants: ["owner", "guest"] });
+    required(f.callbacks.get("a"))({
+      type: "participants",
+      participants: ["owner", "guest"],
+    });
+    f.parent({ members: ["owner", "a"] });
+    if (visibility === "public") {
+      expect(seat.signal.aborted).toBe(false);
+      expect(connection.close).not.toHaveBeenCalled();
     } else {
-      required(f.callbacks.get("a"))({
-        type: "participants",
-        participants: ["owner", "guest"],
-      });
+      await seat.output(Array<number>(960).fill(0));
+      expect(f.bridge.send).not.toHaveBeenCalled();
+      await vi.waitFor(() =>
+        expect(f.seatArgs.get("a")?.conversation.channelId).toBe("room"),
+      );
+      expect(seat.signal.aborted).toBe(true);
+      expect(connection.close).toHaveBeenCalledOnce();
     }
-    await parent.output(Array<number>(960).fill(0));
-    expect(f.bridge.send).not.toHaveBeenCalled();
-    await vi.waitFor(() =>
-      expect(f.seatArgs.get("a")?.conversation.channelId).toBe("room"),
-    );
-    expect(parent.signal.aborted).toBe(true);
-    expect(original.close).toHaveBeenCalledOnce();
   },
 );
