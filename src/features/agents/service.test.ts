@@ -549,6 +549,10 @@ describe("the disabled Attention runner prototype", () => {
         const send = tools.find(({ name }) => name === "send");
         expect(send?.inputSchema.properties).not.toHaveProperty("path");
         expect(send?.inputSchema.properties).not.toHaveProperty("files");
+        expect(send?.inputSchema.properties).not.toHaveProperty("final");
+        expect(instructions).not.toContain("Local files to attach");
+        expect(instructions).not.toContain("attaches local files");
+        expect(instructions).not.toContain("final: true");
         expect(instructions).toContain("Inspect the release.");
         expect(instructions).toContain(`Buzz destination: channel ${channel}`);
         sessionIds.add(sessionId);
@@ -932,6 +936,68 @@ describe("the disabled Attention runner prototype", () => {
     expect(complete.mock.calls[0]?.[0].sessionId).not.toEqual(
       complete.mock.calls[1]?.[0].sessionId,
     );
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("completes a published timer when its Interest changes during the final model call", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const finishing = runnerGate();
+    const finish = runnerGate();
+    const f = await setup({
+      attentionPrototypeRoute:
+        () =>
+        async ({ history }) => {
+          if (!history.length)
+            return {
+              id: "send",
+              name: "send",
+              arguments: { text: "Completed report", audience: "everyone" },
+            };
+          expect(history[0]?.result.ok).toBe(true);
+          finishing.resolve();
+          await finish.promise;
+          return undefined;
+        },
+    });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/default": prototypeInterest,
+        "watch/timer": prototypeTimer(1000),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await finishing.promise;
+    try {
+      await f.service.save(bot, {
+        attention: {
+          "interest/default": {
+            ...prototypeInterest,
+            instructions: "Updated.",
+          },
+        },
+      });
+    } finally {
+      finish.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(f.activity.reader.work()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            attentionTimerId: "watch/timer",
+            state: "done",
+          }),
+        ]),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attention["watch/timer"]).toBeUndefined(),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(
+      (await published(f.native, 9)).map(({ content }) => content),
+    ).toEqual(["Completed report"]);
     expect(f.run).not.toHaveBeenCalled();
   });
 

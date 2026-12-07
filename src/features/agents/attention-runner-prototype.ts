@@ -12,6 +12,7 @@ const tools = sessionTools().flatMap(({ load: _, ...tool }) => {
   const {
     path: _path,
     files: _files,
+    final: _final,
     ...properties
   } = tool.inputSchema.properties as Record<string, unknown>;
   return [
@@ -97,8 +98,8 @@ export async function runAttentionPrototype(
       }),
       signal,
     );
-    check();
     if (!call) return;
+    check();
     try {
       if (call.name !== "read" && call.name !== "send")
         throw new Error("Only Buzz read and send are available in this wake.");

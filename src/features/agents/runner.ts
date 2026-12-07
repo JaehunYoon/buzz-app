@@ -3750,6 +3750,17 @@ export class AgentRunners {
         const base = composeBase(
           { scope: "thread", place: "standalone" },
           handle.promptSections?.(context.channel, context.root),
+          [
+            "tools",
+            "threading",
+            "workspace-layout",
+            "memory",
+            "repo-conventions",
+            "commit-identity",
+            "working-location",
+            "session-model",
+            "product-help",
+          ],
         );
         const instructions = [
           base.text,
@@ -3757,7 +3768,7 @@ export class AgentRunners {
           this.host.team(agent.key),
           context.channel &&
             `Buzz destination: channel ${context.channel}${context.root ? `, thread ${context.root}` : " at the top level"}.`,
-          "Use Buzz read and inline send for this wake.",
+          "Use only Buzz read and inline send for this wake. If it has no destination, pass the channel explicitly. Finish once no further tool call is needed.",
           text,
           context.channel &&
             ownerInstructions(
