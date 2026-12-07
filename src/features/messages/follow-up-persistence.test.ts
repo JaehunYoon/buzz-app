@@ -7,7 +7,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { QueuedFollowUps } from "./QueuedFollowUps";
-import handoffCaptures from "./follow-up-handoff-captures.fixtures.json";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools";
@@ -6853,18 +6852,76 @@ it("keeps the earlier-message alert for a readable saved hold", async () => {
   );
 });
 
-describe("keeping an earlier build's order when forwarding its recovered queue", () => {
+describe("keeping a newer build's order when forwarding its recovered queue", () => {
   beforeEach(() => {
     followUpRelease.durableIntents = false;
     followUpRelease.agentDmQueue = false;
   });
-  // Saved by e380bb3c65: the first message's turn is unfinished and carried in
-  // the hand-off's `after`; its relay delivery is pending in one, accepted in the other.
+  /**
+   * What two windows leave behind with the switches on: the first message's
+   * relay delivery is pending or accepted, its turn is unfinished, and a Send
+   * now of the second message carries it in the hand-off's `after`, with the
+   * third row still saved. The records come from this build's own writer.
+   */
+  async function writtenWithSwitchesOn(accepted: boolean) {
+    followUpRelease.durableIntents = true;
+    const earlier = fixture(scope, [], true);
+    await earlier.owner.ready;
+    const relay = deferredVoid();
+    earlier.publish.mockImplementationOnce(async () => {
+      await relay.promise;
+    });
+    earlier.enqueue({ ...message, text: "first" });
+    await admitted();
+    earlier.finish();
+    await vi.waitFor(() => expect(earlier.publish).toHaveBeenCalledOnce());
+    await releasesSettled(scope);
+    const later = fixture(scope, [], true);
+    await later.owner.ready;
+    const second = later.enqueue({ ...message, text: "second" });
+    const third = later.enqueue({ ...message, text: "third" });
+    await admitted();
+    later.finish();
+    await releasesSettled(scope);
+    later.queue.sendNow(second);
+    await vi.waitFor(() => expect(later.publish).toHaveBeenCalledOnce());
+    if (accepted) {
+      // The relay took the first message and its row was cleaned up.
+      relay.resolve();
+      await vi.waitFor(() =>
+        expect(
+          earlier.saved().find((item) => item.event.content === "first")
+            ?.acknowledged,
+        ).toBe(true),
+      );
+    }
+    await releasesSettled(scope);
+    const capture = {
+      view: Object.fromEntries(
+        Object.keys(localStorage).map((key) => [
+          key,
+          localStorage.getItem(key) ?? "",
+        ]),
+      ),
+      outbox: structuredClone(journals.get(scope) ?? []),
+      id: third,
+      recovered: later.send.mock.results[0]?.value as string,
+      firstEvent: earlier.send.mock.results[0]?.value as string,
+    };
+    // Close both windows, as the restart does, and keep only the records.
+    earlier.dispose();
+    later.dispose();
+    earlier.owner.dispose();
+    later.owner.dispose();
+    localStorage.clear();
+    followUpRelease.durableIntents = false;
+    return capture;
+  }
   for (const captured of ["pending", "accepted"] as const)
     it.each(["healthy", "reread fails"])(
       `keeps the fourth row queued after the third finishes, earlier relay ${captured}, %s`,
       async (mode) => {
-        const dump = handoffCaptures[captured];
+        const dump = await writtenWithSwitchesOn(captured === "accepted");
         for (const [key, value] of Object.entries(dump.view))
           localStorage.setItem(key, value);
         const store = followUpStorage(scope);
