@@ -11,9 +11,9 @@ export type ChannelCreation = "members" | "maintainers";
 
 const TTL = 5 * 60_000;
 type Snapshot = Readonly<{
-  value?: ChannelCreation;
-  supportsPolicyEdits?: boolean;
-  supportsMaintainerGrants?: boolean;
+  verifiedPolicy: ChannelCreation | undefined;
+  discovered: boolean;
+  supportsMaintainerGrants: boolean;
   error?: string;
   nextReadAt: number;
 }>;
@@ -24,12 +24,7 @@ const notify = () => {
   for (const listener of listeners) listener();
 };
 
-export function channelCreationFromInfo(info: unknown): ChannelCreation {
-  return (info as { channel_creation?: unknown } | null)?.channel_creation ===
-    "maintainers"
-    ? "maintainers"
-    : "members";
-}
+const READ_ERROR = "Could not read who can create channels.";
 
 function loadChannelCreation(
   community: string,
@@ -54,23 +49,29 @@ function loadChannelCreation(
   })
     .then(
       (info) => {
+        const policy = info.channel_creation;
+        const verifiedPolicy =
+          policy === "members" || policy === "maintainers" ? policy : undefined;
+        const previous = entry.snapshot?.verifiedPolicy;
+        const missingPolicy =
+          verifiedPolicy === undefined && previous !== undefined;
         entry.snapshot = {
-          value: channelCreationFromInfo(info),
-          supportsPolicyEdits:
-            info.channel_creation === "members" ||
-            info.channel_creation === "maintainers",
+          verifiedPolicy: verifiedPolicy ?? previous,
+          discovered: true,
+          ...(missingPolicy ? { error: READ_ERROR } : {}),
           supportsMaintainerGrants:
             Array.isArray(info.supported_extensions) &&
             info.supported_extensions.includes("buzz-community-maintainers"),
           nextReadAt: performance.now() + TTL,
         };
-        return true;
+        return !missingPolicy;
       },
       () => {
-        const value = entry.snapshot?.value;
         entry.snapshot = {
-          ...(value === undefined ? {} : { value }),
-          error: "Could not read who can create channels.",
+          verifiedPolicy: entry.snapshot?.verifiedPolicy,
+          discovered: entry.snapshot?.discovered ?? false,
+          supportsMaintainerGrants: false,
+          error: READ_ERROR,
           nextReadAt: performance.now() + TTL,
         };
         return false;
@@ -121,8 +122,11 @@ export function useChannelCreation(community: string | undefined) {
     return () => clearTimeout(timer);
   }, [community, snapshot]);
   return {
-    policy: snapshot?.value,
-    supportsPolicyEdits: snapshot?.supportsPolicyEdits === true,
+    policy:
+      snapshot?.verifiedPolicy ??
+      (snapshot?.discovered ? "members" : undefined),
+    supportsPolicyEdits:
+      snapshot?.verifiedPolicy !== undefined && !snapshot.error,
     supportsMaintainerGrants: snapshot?.supportsMaintainerGrants === true,
     readError: snapshot?.error,
     retry: () => community && loadChannelCreation(community, true),

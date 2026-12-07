@@ -110,6 +110,7 @@ it("revalidates a changed policy while the creation controls stay mounted", asyn
   vi.useFakeTimers();
   readInfo
     .mockResolvedValueOnce({ channel_creation: "maintainers" })
+    .mockResolvedValueOnce({})
     .mockResolvedValueOnce({ channel_creation: "members" });
   const { result } = renderHook(() => useChannelCreation("expiry.example"));
   await act(async () => {
@@ -119,7 +120,13 @@ it("revalidates a changed policy while the creation controls stay mounted", asyn
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
   });
+  expect(result.current.policy).toBe("maintainers");
+  expect(result.current.readError).toBeDefined();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+  });
   expect(result.current.policy).toBe("members");
+  expect(result.current.readError).toBeUndefined();
 });
 
 it("revalidates creation policy after the wall clock moves backwards", async () => {
@@ -165,4 +172,38 @@ it("confirms an accepted setting with a read started after any older request", a
   });
   expect(readInfo).toHaveBeenCalledTimes(3);
   expect(result.current.policy).toBe("maintainers");
+});
+
+it("keeps the verified restriction when a save readback omits policy", async () => {
+  readInfo
+    .mockResolvedValueOnce({ channel_creation: "maintainers" })
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ channel_creation: "members" });
+  settings.mockResolvedValueOnce({ accepted: true });
+  const community = "omitted-policy.example";
+  const { result } = renderHook(() => useChannelCreation(community));
+  await waitFor(() => expect(result.current.policy).toBe("maintainers"));
+
+  await act(async () => {
+    await expect(saveChannelCreation(community, "members")).rejects.toThrow(
+      "its policy could not be refreshed",
+    );
+  });
+  expect(result.current.policy).toBe("maintainers");
+  expect(result.current.readError).toBeDefined();
+  expect(result.current.supportsPolicyEdits).toBe(false);
+
+  await act(async () => {
+    await result.current.retry();
+  });
+  expect(result.current.policy).toBe("maintainers");
+  expect(result.current.readError).toBeDefined();
+
+  await act(async () => {
+    await result.current.retry();
+  });
+  expect(result.current.policy).toBe("members");
+  expect(result.current.readError).toBeUndefined();
+  expect(result.current.supportsPolicyEdits).toBe(true);
 });
