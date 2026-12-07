@@ -1130,6 +1130,19 @@ it("edits one part of a message's current text with find and replace", async () 
   await edit({ find: ". ", replace: ".\n\n" });
   expect(published[2]?.content).toBe("PR is up: #12.\n\nCI is running.");
   published.pop();
+  // null for a skipped field, as some models send, is left out too.
+  await edit({ text: null, find: "#12", replace: "#13" });
+  expect(published[2]?.content).toBe("PR is up: #13. CI is running.");
+  published.pop();
+  await expect(
+    edit({ find: "PR is up: #12. CI is running.", replace: " " }),
+  ).rejects.toThrow("leave the message empty");
+  await expect(edit({ text: " \n" })).rejects.toThrow(
+    "leave the message empty",
+  );
+  await expect(edit({ text: "", find: "", replace: "" })).rejects.toThrow(
+    "Pass text, or find and replace.",
+  );
   await expect(edit({ find: "#12" })).rejects.toThrow("find needs replace");
   await expect(edit({ replace: "x" })).rejects.toThrow("replace needs find");
   await expect(

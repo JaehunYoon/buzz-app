@@ -876,16 +876,19 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const target = await tools.event(id);
     const channel = tag(target, "h");
     if (!channel) throw new Error(`${id} is not a channel message.`);
-    // Models that fill every optional field send "" for the ones they skip.
-    // Only "" is left out: whitespace can be what find means to match, and
-    // an empty replace deletes what find matched.
+    // Models that fill every optional field send "" or null for the ones they
+    // skip. Only those are left out: whitespace can be what find means to
+    // match, and an empty replace deletes what find matched. Not
+    // ignoreBlankFields, whose trim would drop a whitespace find.
     const given = Object.fromEntries(
       Object.entries(args).filter(
-        ([key, value]) => !(value === "" && (key === "text" || key === "find")),
+        ([key, value]) =>
+          value !== null &&
+          !(value === "" && (key === "text" || key === "find")),
       ),
     );
     const find = typeof given.find === "string" ? given.find : undefined;
-    if (find !== undefined && given.text !== undefined)
+    if (find !== undefined && typeof given.text === "string")
       throw new Error("Pass text, or find and replace, not both.");
     if (find !== undefined && typeof given.replace !== "string")
       throw new Error("find needs replace.");
@@ -898,10 +901,15 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (!tools.client.effectiveEdit)
       throw new Error("This host cannot obtain effective edit state.");
     const effective = await tools.client.effectiveEdit(id, channel);
+    if (find === undefined && typeof given.text !== "string")
+      throw new Error("Pass text, or find and replace.");
     const content =
       find !== undefined
         ? replaceOnce(effective.content, find, given.replace as string)
-        : required(given, "text");
+        : (given.text as string);
+    // As the composer refuses an empty message.
+    if (!content.trim())
+      throw new Error("The edit would leave the message empty.");
     await checkCodeBlocks(content);
     const after = (effective.created_at + 1) * 1000;
     if (after - Date.now() > 5000)
