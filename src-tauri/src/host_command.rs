@@ -1224,6 +1224,16 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_path_entry_never_finds_a_chosen_name_in_buzzs_own_folder() {
+        let probe = std::env::current_dir().unwrap().join("chosen-probe");
+        crate::test_executable::write_executable(&probe, "");
+        let found = super::resolve_chosen("chosen-probe", std::ffi::OsStr::new(":"));
+        fs::remove_file(&probe).unwrap();
+        assert_eq!(found, None);
+    }
+
     #[tokio::test]
     async fn env_shebang_uses_the_path_that_resolved_the_command() {
         let directory = tempfile::tempdir().unwrap();
