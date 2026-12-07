@@ -7,7 +7,10 @@ import {
   createCommunityMembership,
   canUseModeration,
 } from "./moderation/membership";
-import { mayRemoveInChannel } from "./moderation/moderation";
+import {
+  mayRemoveInChannel,
+  subscribeModerationChannels,
+} from "./moderation/moderation";
 import { createStaff } from "./relay-staff/staff";
 
 export type AdminAccessState =
@@ -39,30 +42,13 @@ export function createAdminAccess(
     membership,
     staff,
     subscribe(listener: () => void) {
-      const currentChannels = () => {
-        const connection = relay.snapshot();
-        return connection.status === "ready"
-          ? connection.session.channels
-          : undefined;
-      };
-      let channels = currentChannels();
-      let stopChannels = channels?.subscribeList(listener);
       const stops = [
         membership.subscribe(listener),
         staff.subscribe(listener),
         reader.subscribe(listener),
-        relay.subscribe(() => {
-          const nextChannels = currentChannels();
-          if (channels !== nextChannels) {
-            stopChannels?.();
-            channels = nextChannels;
-            stopChannels = channels?.subscribeList(listener);
-          }
-          listener();
-        }),
+        subscribeModerationChannels(relay, listener),
       ];
       return () => {
-        stopChannels?.();
         for (const stop of stops) stop();
       };
     },

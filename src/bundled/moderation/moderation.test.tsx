@@ -50,20 +50,30 @@ async function setup(
     archived?: boolean;
   } = {},
 ) {
-  let channelRole: ChannelSummary["viewerRole"] = viewerRole;
-  const channelListeners = new Set<() => void>();
-  const channelSummary = () => ({ viewerRole: channelRole, archived });
-  const session = {
+  const channelStore = (initialRole: ChannelSummary["viewerRole"]) => {
+    let channelRole = initialRole;
+    const listeners = new Set<() => void>();
+    const channelSummary = () => ({ viewerRole: channelRole, archived });
+    return {
+      queries: {
+        get: channelSummary,
+        list: () => ({ channels: [channelSummary()] }),
+        subscribeList(listener: () => void) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      updateRole(role: ChannelSummary["viewerRole"]) {
+        channelRole = role;
+        for (const listener of listeners) listener();
+      },
+    };
+  };
+  let channels = channelStore(viewerRole);
+  let session = {
     relayAuthor: relayKey,
     communityModeration,
-    channels: {
-      get: channelSummary,
-      list: () => ({ channels: [channelSummary()] }),
-      subscribeList(listener: () => void) {
-        channelListeners.add(listener);
-        return () => channelListeners.delete(listener);
-      },
-    },
+    channels: channels.queries,
     subscribeLive: () => () => {},
     read: async () => {
       await roster;
@@ -87,15 +97,20 @@ async function setup(
       ];
     },
   } as unknown as RelaySession;
+  let generation = 1;
+  const relayListeners = new Set<() => void>();
   const data = {
     snapshot: () => ({
       status: "ready",
-      generation: 1,
+      generation,
       scope: `https://primary.example:${viewer}`,
       viewer,
       session,
     }),
-    subscribe: () => () => {},
+    subscribe(listener: () => void) {
+      relayListeners.add(listener);
+      return () => relayListeners.delete(listener);
+    },
   } as unknown as RelayData;
   const root = new Context();
   provideNavigation(root);
@@ -152,8 +167,18 @@ async function setup(
     offered,
     access,
     updateChannelRole(role: ChannelSummary["viewerRole"]) {
-      channelRole = role;
-      for (const listener of channelListeners) listener();
+      channels.updateRole(role);
+    },
+    replaceSession() {
+      const oldChannels = channels;
+      channels = channelStore("member");
+      session = {
+        ...session,
+        channels: channels.queries,
+      } as unknown as RelaySession;
+      generation++;
+      for (const listener of relayListeners) listener();
+      return oldChannels;
     },
   };
 }
@@ -242,7 +267,7 @@ it("offers only legacy authority when the relay lacks community moderation", asy
   expect(grantOnly.offered(member)).toEqual([]);
 });
 
-it("retains channel-local removal on a capable relay until the channel role is revoked", async () => {
+it("tracks channel-local removal and eligibility after relay session replacement", async () => {
   const channelAdmin = await setup("member", [], undefined, {
     viewerRole: "admin",
   });
@@ -260,6 +285,17 @@ it("retains channel-local removal on a capable relay until the channel role is r
     menus.push(channelAdmin.offered(member)),
   );
   try {
+    const oldChannels = channelAdmin.replaceSession();
+    await waitFor(() => expect(statuses.at(-1)).toBe("denied"));
+    expect(menus.at(-1)).toEqual([]);
+    channelAdmin.updateChannelRole("admin");
+    expect(statuses.at(-1)).toBe("allowed");
+    expect(menus.at(-1)).toEqual(["Remove message"]);
+
+    const notifications = menus.length;
+    oldChannels.updateRole("member");
+    expect(menus).toHaveLength(notifications);
+
     channelAdmin.updateChannelRole("member");
     expect(statuses.at(-1)).toBe("denied");
     expect(menus.at(-1)).toEqual([]);

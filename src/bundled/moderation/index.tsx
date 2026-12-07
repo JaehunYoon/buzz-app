@@ -9,6 +9,7 @@ import { ModerateDialog } from "./ModerateDialog";
 import {
   mayModerate,
   mayRemoveInChannel,
+  subscribeModerationChannels,
   type ModerationMode,
 } from "./moderation";
 
@@ -73,17 +74,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
       icon: () => <Icon size={16} aria-hidden="true" />,
       matches: (message, session) => !!moderatedIn(mode, message, session),
       subscribe: (listener) => {
-        const stopRelay = relay.subscribe(listener);
+        const stopRelay =
+          mode === "remove"
+            ? subscribeModerationChannels(relay, listener)
+            : relay.subscribe(listener);
         const stopMembership = membership.subscribe(listener);
-        const connection = relay.snapshot();
-        const stopChannels =
-          mode === "remove" && connection.status === "ready"
-            ? connection.session.channels.subscribeList(listener)
-            : undefined;
         return () => {
           stopRelay();
           stopMembership();
-          stopChannels?.();
         };
       },
       component: ({ message, session, close }) => {

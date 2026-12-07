@@ -2,6 +2,7 @@
 // the relay authorizes every removal and timeout.
 import { communityRequest } from "../../features/communities/api";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import type { RelayData } from "../../features/relay/service";
 import { MODERATOR, type Member } from "./api";
 
 const rank = (member: Member | undefined) => {
@@ -18,6 +19,33 @@ export const mayRemoveInChannel = (channel: ChannelSummary | undefined) =>
   !channel.cached &&
   !channel.readOnly &&
   (channel.viewerRole === "owner" || channel.viewerRole === "admin");
+
+export function subscribeModerationChannels(
+  relay: RelayData,
+  listener: () => void,
+) {
+  const currentChannels = () => {
+    const connection = relay.snapshot();
+    return connection.status === "ready"
+      ? connection.session.channels
+      : undefined;
+  };
+  let channels = currentChannels();
+  let stopChannels = channels?.subscribeList(listener);
+  const stopRelay = relay.subscribe(() => {
+    const nextChannels = currentChannels();
+    if (channels !== nextChannels) {
+      stopChannels?.();
+      channels = nextChannels;
+      stopChannels = channels?.subscribeList(listener);
+    }
+    listener();
+  });
+  return () => {
+    stopRelay();
+    stopChannels?.();
+  };
+}
 
 export const mayModerate = (
   mode: ModerationMode,
