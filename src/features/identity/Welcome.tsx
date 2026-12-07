@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { OnboardingBack } from "./OnboardingBack";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -128,13 +129,14 @@ import { WireframeScreen } from "./Wireframe";
 /**
  * A setup page that still leads to the held community's join: setup running,
  * paused past the connect choice, or failed with a way to continue. Replace's
- * restart, and its question, don't: the restart drops what first run holds.
+ * restart, its question and a failure Try again restarts from don't: the
+ * restart drops what first run holds.
  */
 function leadsToJoin(progress: SetupSnapshot, stuck: boolean) {
   if (progress.status === "running") return !progress.restarts;
   if (progress.status === "paused")
     return progress.at !== "connect-choice" && progress.at !== "replace-key";
-  return progress.status === "failed" && !stuck;
+  return progress.status === "failed" && !stuck && !progress.restarts;
 }
 
 /** How long a replaced key's sign-out may take to restart Buzz before setup says so. */
@@ -473,6 +475,40 @@ export function Welcome({
     !profileStep &&
     !joinError &&
     !creating;
+  /**
+   * An OS link first run takes, in place of the community it held, looked up
+   * as an address entered here is. Only a link taken before sign-in asks on
+   * the invited page (`ask`).
+   */
+  const takeLink = useCallback((link: JoinRequest, ask: boolean) => {
+    fromLink.current = true;
+    appLink.current = undefined;
+    setFinding(link.community);
+    setInviteCode(link.code);
+    // Opening a link is not Continue: its join always waits for Join.
+    setJoinAtOnce(false);
+    setInvited(ask ? { arrival: ++lookups.current } : undefined);
+  }, []);
+  /**
+   * A key already here opens a link first run declines at once, through the
+   * deep-link owner: nothing this landing held can open over it later, from
+   * Continue without signing in (`enterApp`) or the invited page's Continue.
+   */
+  const dropHeldLink = useCallback(() => {
+    appLink.current = undefined;
+    fromLink.current = false;
+    setFinding(undefined);
+    setInvited(undefined);
+    setInviteCode("");
+  }, []);
+  // A link Use a different account left for the app (`appLink`) is taken
+  // once setup rests on Join a community, as an OS link offered there is: a
+  // sign-in to an account with no saved communities ends there, where an
+  // address entered would drop it.
+  useEffect(() => {
+    const link = appLink.current;
+    if (resting && link) takeLink(link, false);
+  }, [resting, takeLink]);
   useEffect(
     () =>
       invites.firstRun?.handle((link) => {
@@ -484,13 +520,22 @@ export function Welcome({
           const started =
             setup.snapshot().status !== "idle" ||
             login.snapshot().status !== "signed-out";
+          const held = finding === link.community && inviteCode === link.code;
           if (
             progress.status !== "idle" ||
             auth.status !== "signed-out" ||
             started
-          )
-            return finding === link.community && inviteCode === link.code;
-          if (!noIdentity) return false;
+          ) {
+            // The deep-link owner lets its copy go, so the one held here,
+            // typed first or not, is the link now: every way back that holds
+            // a link keeps it.
+            if (held) fromLink.current = true;
+            return held;
+          }
+          if (!noIdentity) {
+            if (keyLanding) dropHeldLink();
+            return false;
+          }
           // The link replaces what shows: a failed sign-in's page gives way,
           // with no sign-in left to cancel. A restart's expected key still
           // applies: the next Sign in is still that restart's.
@@ -499,20 +544,16 @@ export function Welcome({
           // The invited page asks I'm new or I've used Buzz before afresh.
           setFindingAccount(false);
         }
-        fromLink.current = true;
-        appLink.current = undefined;
-        setFinding(link.community);
-        setInviteCode(link.code);
-        // Opening a link is not Continue: its join always waits for Join.
-        setJoinAtOnce(false);
-        // Only a link taken before sign-in asks on the invited page.
-        setInvited(resting ? undefined : { arrival: ++lookups.current });
+        takeLink(link, !resting);
         return true;
       }),
     [
       invites.firstRun,
       setup,
       login,
+      takeLink,
+      dropHeldLink,
+      keyLanding,
       noIdentity,
       resting,
       progress.status,

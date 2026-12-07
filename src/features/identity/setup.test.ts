@@ -100,6 +100,26 @@ it("reports an error as not retryable only when it says so", async () => {
   expect(setup.snapshot()).toMatchObject({ retryable: true });
 });
 
+/** Setup run through `steps`, the one at `failing` rejecting. */
+async function failedAt(
+  failing: number,
+  steps: readonly Omit<SetupStep, "run">[],
+) {
+  const setup = createSetup();
+  await setup.start(
+    steps.map(
+      (step, index): SetupStep => ({
+        ...step,
+        run: () =>
+          index === failing
+            ? Promise.reject<void>(new Error("Failed"))
+            : Promise.resolve(),
+      }),
+    ),
+  );
+  return setup.snapshot();
+}
+
 it.each([
   ["the unlink before it", 0, true],
   ["the link itself", 1, true],
@@ -107,19 +127,60 @@ it.each([
 ])(
   "says Continue skips the link only while a linking step is left: %s failing",
   async (_label, failing, skipsLink) => {
-    const run = (index: number) => () =>
-      index === failing
-        ? Promise.reject(new Error("Failed"))
-        : Promise.resolve();
-    const setup = createSetup();
-    await setup.start([
-      { label: "Unlinking", run: run(0) },
-      { label: "Linking", run: run(1), links: true },
-      { label: "Backing up", run: run(2) },
+    const failed = await failedAt(failing, [
+      { label: "Unlinking" },
+      { label: "Linking", links: true },
+      { label: "Backing up" },
     ]);
-    expect(setup.snapshot()).toMatchObject({ status: "failed", skipsLink });
+    expect(failed).toMatchObject({ status: "failed", skipsLink });
   },
 );
+
+it.each([
+  ["the account check before it", 0, true],
+  ["the sign-out that restarts", 1, true],
+  ["the sign-in after it", 2, false],
+])(
+  "says Try again restarts Buzz only while a restarting step is left: %s failing",
+  async (_label, failing, restarts) => {
+    const failed = await failedAt(failing, [
+      { label: "Checking" },
+      { label: "Signing out", restarts: true },
+      { label: "Signing in" },
+    ]);
+    expect(failed.status).toBe("failed");
+    expect("restarts" in failed && failed.restarts === true).toBe(restarts);
+  },
+);
+
+it("says a running step restarts Buzz while a restarting step is left, as its failure would", async () => {
+  const releases: (() => void)[] = [];
+  const held = () => new Promise<void>((resolve) => releases.push(resolve));
+  const setup = createSetup();
+  const started = setup.start([
+    { label: "Checking", run: held },
+    { label: "Signing out", run: held, restarts: true },
+    { label: "Signing in", run: held },
+  ]);
+  const running = (label: string, restarts: boolean) =>
+    expect(setup.snapshot()).toEqual({
+      status: "running",
+      label,
+      ...(restarts ? { restarts } : {}),
+    });
+  running("Checking", true);
+  for (const [index, label, restarts] of [
+    [1, "Signing out", true],
+    [2, "Signing in", false],
+  ] as const) {
+    releases[index - 1]?.();
+    await vi.waitFor(() => expect(releases).toHaveLength(index + 1));
+    running(label, restarts);
+  }
+  releases[2]?.();
+  await started;
+  expect(setup.snapshot()).toEqual({ status: "done" });
+});
 
 it("ignores Try again unless failed, and a second click", async () => {
   const setup = createSetup();

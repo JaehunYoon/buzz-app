@@ -42,7 +42,12 @@ export type SetupPause =
   | "no-identity";
 export type SetupSnapshot = Readonly<
   | { status: "idle" }
-  | { status: "running"; label: string; restarts?: true }
+  | {
+      status: "running";
+      label: string;
+      /** This step or one planned after it restarts Buzz, as Replace's sign-out does. */
+      restarts?: true;
+    }
   | { status: "paused"; at: SetupPause }
   | {
       status: "failed";
@@ -58,6 +63,8 @@ export type SetupSnapshot = Readonly<
       unsupportedBackup?: boolean;
       /** Builderlab's correlation ID for the refusal, for support to look up. */
       reference?: string;
+      /** Try again runs a step that restarts Buzz, as Replace's sign-out does. */
+      restarts?: true;
     }
   | { status: "done" }
 >;
@@ -495,18 +502,19 @@ export function createSetup() {
     const steps = [...planned];
     for (let index = 0; index < steps.length; index++) {
       const step = steps[index] as SetupStep;
-      publish({
-        status: "running",
-        label: step.label,
-        ...(step.restarts ? { restarts: true as const } : {}),
-      });
+      const left = steps.slice(index);
+      // One rule for both snapshots, so a failure doesn't change what the
+      // running page said: a step still left restarts Buzz.
+      const restarts = left.some((later) => later.restarts)
+        ? { restarts: true as const }
+        : {};
+      publish({ status: "running", label: step.label, ...restarts });
       try {
         const picked = await step.run();
         if (picked && "next" in picked)
           steps.splice(index + 1, 0, ...picked.next);
         else if (picked) rest = picked;
       } catch (error) {
-        const left = steps.slice(index);
         failed = { steps: left, rest };
         publish({
           status: "failed",
@@ -518,6 +526,7 @@ export function createSetup() {
             error.retryable === false
           ),
           skipsLink: left.some((step) => step.links === true),
+          ...restarts,
           bound: boundElsewhere(error),
           ...(error instanceof Error &&
           "correlationId" in error &&

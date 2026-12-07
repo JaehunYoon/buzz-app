@@ -6447,7 +6447,7 @@ it("a build with no Builderlab sign-in keeps an invite link on Enter your privat
   expect(identity.snapshot().status).toBe("missing");
 });
 
-it("Sign in after a refused join's Use a different account reaches the post-setup Join a community page, not the old refusal", async () => {
+it("Sign in after a refused join's Use a different account reaches the post-setup Join a community page holding the invite, not the old refusal", async () => {
   const member = keypair();
   const relay = nativeRelay(member);
   relay.admitted = false;
@@ -6469,12 +6469,95 @@ it("Sign in after a refused join's Use a different account reaches the post-setu
     screen.getByRole("button", { name: "Use a different account" }),
   );
   await user.click(await screen.findByRole("button", { name: "Sign in" }));
+  // The account has no saved communities, so setup rests on Join a
+  // community, which looks up the invite Use a different account held, as
+  // a link opened there is, and its Join claims the code again.
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join Community" }),
   ).toBeVisible();
+  expect(screen.getByText("relay.example.com:8443")).toBeVisible();
   expect(
     screen.queryByRole("heading", { name: "This community needs an invite" }),
   ).toBeNull();
+  relay.refusal = undefined;
+  await user.click(screen.getByRole("button", { name: "Join" }));
+  await waitFor(() =>
+    expect(claims(relay)).toEqual([claimOf(relay), claimOf(relay)]),
+  );
+  expect(links.requests.snapshot()).toBeUndefined();
+});
+
+it("a newer link the key landing declines is the one Continue without signing in opens, not the refused one Use a different account held", async () => {
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  relay.refusal = "invite_expired";
+  const { communities, links } = firstRunWithLinks({
+    connect: vi.fn().mockResolvedValue(credential),
+    servers: hostingServers,
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+  await screen.findByRole("heading", { name: "Connect to a community" });
+  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
+  links.arrive(osInvite(relay.origin));
+  await user.click(await screen.findByRole("button", { name: "Join" }));
+  await screen.findByRole("heading", {
+    name: "This community needs an invite",
+  });
+  await user.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  await screen.findByRole("button", { name: "Continue without signing in" });
+  // The key here opens the newer link at once, through the deep-link owner.
+  links.arrive(osInvite("https://other.example.com", "other"));
+  await waitFor(() => expect(links.offers.at(-1)).toEqual(["other", false]));
+  const newer = {
+    community: "https://other.example.com",
+    code: "other",
+    viewer: member.pubkey,
+  };
+  await waitFor(() => expect(links.requests.snapshot()).toEqual(newer));
+  await user.click(continueWithoutSigningIn());
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(links.requests.snapshot()).toEqual(newer);
+});
+
+it("an invite link pasted on the landing, then opened from the OS during setup, is kept by Use a different account after the relay refuses it", async () => {
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  relay.refusal = "invite_expired";
+  const { communities, links } = firstRunWithLinks({
+    connect: vi.fn().mockResolvedValue(credential),
+  });
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: SIGN_IN });
+  await user.type(urlField(), `${inviteLink}{Enter}`);
+  await user.click(await screen.findByRole("button", { name: CONNECT }));
+  await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
+  await screen.findByRole("heading", { name: "Join Community" });
+  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
+  // The same invite from the OS: first run holds it, so the deep-link owner
+  // lets its copy go.
+  links.arrive(osInvite(relay.origin));
+  await waitFor(() => expect(links.offers).toEqual([[inviteCode, true]]));
+  await user.click(screen.getByRole("button", { name: "Join" }));
+  await screen.findByRole("heading", {
+    name: "This community needs an invite",
+  });
+  await user.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Continue without signing in" }),
+  );
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(links.requests.snapshot()).toEqual({
+    community: relay.origin,
+    code: inviteCode,
+    viewer: member.pubkey,
+  });
 });
 
 it.each([
@@ -7427,6 +7510,33 @@ it("a held invite link is not named on the replace question or on Replace's rest
   await user.click(replaceKeyButton());
   await waitFor(() => expect(signOuts()).toHaveLength(1));
   expect(screen.getByRole("status")).toHaveTextContent("Signing in…");
+  expectNoNext();
+  expect(claims(relay)).toEqual([]);
+});
+
+it("a held invite link is not named on a failed Replace restart, whose Try again restarts and drops it", async () => {
+  const relay = nativeRelay(keypair());
+  const fallback = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "nsec_backup_confirmed") return true;
+    if (command === "sign_out") throw new Error("Sign-out failed.");
+    return (fallback as typeof invoke)(command, args);
+  });
+  firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect: vi.fn().mockResolvedValue(credential),
+    servers: hostingServers,
+    account: afterRefusedLink(linkedTo(owned.pubkey)),
+  });
+  const user = userEvent.setup();
+  await invitedHeading("relay.example.com:8443");
+  await leaveWithKey(user);
+  await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
+  await expectReplaceQuestion(true);
+  await user.click(replaceKeyButton());
+  expect(
+    await screen.findByRole("button", { name: "Try again" }),
+  ).toBeVisible();
   expectNoNext();
   expect(claims(relay)).toEqual([]);
 });
