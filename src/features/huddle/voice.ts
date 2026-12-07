@@ -28,6 +28,7 @@ export function createHuddleVoices(
     Huddles,
     "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
   > & {
+    transcriptionSignal?(call: string): AbortSignal | undefined;
     trackVoiceTranscript?(call: string, final: Promise<void>): void;
     voiceAgent?(): string | undefined;
     endedByOwner?(call: string): boolean;
@@ -250,6 +251,10 @@ export function createHuddleVoices(
               huddles.trackVoiceTranscript?.(call, final),
           }),
           ownerTranscriptDisabled: true,
+          ...(!remoteCall &&
+            huddles.transcriptionSignal && {
+              transcriptionSignal: () => huddles.transcriptionSignal?.(call),
+            }),
           ...(transcription === "off" && { transcriptDisabled: true }),
           ...(transcriptDestination && {
             transcriptDestination:

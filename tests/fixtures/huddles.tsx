@@ -145,6 +145,10 @@ const room = {
   get parentChannelId() {
     return legacyRoom ? undefined : lifecycleParent;
   },
+  ...(new URLSearchParams(location.search).has("transcription") && {
+    huddleTranscript: { channelId: destination.channelId },
+    huddleTranscription: "origin" as const,
+  }),
   members: invitePicker ? [viewer] : [viewer, peer],
 };
 let discussionRows: ChannelMessage[] = [

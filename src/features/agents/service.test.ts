@@ -5701,6 +5701,48 @@ describe("voice launch and transcripts", () => {
     }
   });
 
+  it("stops agent publication for speech that began before transcription was disabled", async () => {
+    const voice = vi.fn(async (_seat: AgentVoiceSeat<Config>) => ({
+      input: vi.fn(),
+      close: vi.fn(),
+    }));
+    const f = await setup({ voice });
+    try {
+      await f.service.create({ type: "example/echo", name: "Echo" });
+      const agent = f.service.find(bot);
+      const open = f.service
+        .types()
+        .find((type) => type.key === "example/echo")?.voice;
+      if (!agent || !open) throw new Error("Missing voice fixture");
+      let permission: AbortController | undefined = new AbortController();
+      await open({
+        agent,
+        conversation: { channelId: channel },
+        transcriptDestination: { channelId: channel },
+        streamTranscript: () => false,
+        transcriptionSignal: () => permission?.signal,
+        signal: new AbortController().signal,
+        output: async () => {},
+        ended: () => {},
+      });
+      const seat = voice.mock.calls[0]?.[0];
+      if (!seat) throw new Error("Missing opened seat");
+      seat.transcriptDelta?.("Before");
+      permission.abort();
+      permission = undefined;
+      seat.transcriptDelta?.(" while off");
+      permission = new AbortController();
+      await seat.transcript("agent", "Do not publish across opt-out");
+      expect(await published(f.native, 9)).toHaveLength(0);
+      await seat.transcript("agent", "After enabling");
+      expect(await published(f.native, 9)).toEqual([
+        expect.objectContaining({ content: "After enabling" }),
+      ]);
+    } finally {
+      await f.ctx.fiber.dispose();
+    }
+  });
+
   it.each([undefined, "a".repeat(64)])(
     "posts agent speech to the specified channel or thread and leaves human publication to the host (%s)",
     async (root) => {

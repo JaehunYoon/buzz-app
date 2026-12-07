@@ -260,30 +260,57 @@ it("routes internal links and signed mentions while leaving unbound or edited na
   expect(screen.getByText(/@Taylor/)).toBeTruthy();
 });
 
-it.each([false, true])(
-  "discloses the typed message audience when routed outside the Huddle (%s)",
-  (routed) => {
-    render(
-      <HuddleDiscussionView
-        discussion={{
-          ...discussion("failed"),
-          ...(routed && { conversation: { channelId: "parent" } }),
-          postingLocation: routed
-            ? "a thread in #design"
-            : "the temporary Huddle channel",
-        }}
-        composer={<textarea aria-label="Message" />}
-        older={() => {}}
-        retry={() => {}}
-        recover={() => {}}
-      />,
-    );
-    expect(
-      screen.getByText(
-        routed
-          ? "Posting to a thread in #design. Anyone with access to this conversation can read messages sent here."
-          : "Posting to the temporary Huddle channel.",
-      ),
-    ).toBeTruthy();
-  },
-);
+it("links to the posting thread and names its channel audience", () => {
+  const root = "a".repeat(64);
+  const parentId = "b".repeat(64);
+  const openLink = vi.fn(() => true);
+  render(
+    <HuddleDiscussionView
+      discussion={{
+        ...discussion("failed"),
+        conversation: { channelId: "design", root, parentId },
+        postingLocation: "a thread in #design",
+        postingChannel: "#design",
+      }}
+      openLink={openLink}
+      composer={<textarea aria-label="Message" />}
+      older={() => {}}
+      retry={() => {}}
+      recover={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("link", { name: "a thread in #design" }));
+  expect(openLink).toHaveBeenCalledExactlyOnceWith(
+    `buzz://message?channel=design&id=${parentId}&thread=${root}`,
+  );
+  expect(screen.getByText(/Anyone with access to #design/)).toBeTruthy();
+});
+
+it("follows a growing transcript until the reader scrolls away", () => {
+  const value = discussion("failed");
+  const view = () => (
+    <HuddleDiscussionView
+      discussion={value}
+      composer={<textarea aria-label="Message" />}
+      older={() => {}}
+      retry={() => {}}
+      recover={() => {}}
+    />
+  );
+  const mounted = render(view());
+  const log = screen.getByRole("log", { name: "Huddle messages" });
+  Object.defineProperties(log, {
+    scrollHeight: { configurable: true, value: 300 },
+    clientHeight: { value: 100 },
+  });
+  const newest = value.rows.at(-1);
+  assert(newest);
+  newest.text = "A longer transcript.";
+  mounted.rerender(view());
+  expect(log.scrollTop).toBe(300);
+  log.scrollTop = 10;
+  fireEvent.scroll(log);
+  newest.text = "A much longer transcript.";
+  mounted.rerender(view());
+  expect(log.scrollTop).toBe(10);
+});

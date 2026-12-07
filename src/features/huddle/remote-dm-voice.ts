@@ -349,5 +349,6 @@ export function withRemoteDmVoiceCalls(
     voiceListening: huddles.voiceListening,
     voiceThinking: huddles.voiceThinking,
     trackVoiceTranscript: huddles.trackVoiceTranscript,
+    transcriptionSignal: huddles.transcriptionSignal,
   };
 }

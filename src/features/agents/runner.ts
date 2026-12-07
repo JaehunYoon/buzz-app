@@ -1346,30 +1346,43 @@ export class AgentRunners {
     const publication = new AbortController();
     let finishing = 0;
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    const streaming =
-      !seat.transcriptDisabled && destination && seat.streamTranscript
-        ? streamVoiceTranscript(
-            destination,
-            publication.signal,
-            seat.streamTranscript,
-            (event) =>
-              handle.publish(event, () => publication.signal.throwIfAborted()),
-            async (id) => {
-              publication.signal.throwIfAborted();
-              const events = await handle.query([
-                {
-                  ids: [id],
-                  kinds: [9],
-                  "#h": [destination.channelId],
-                  limit: 1,
-                  consistency: "strong",
-                },
-              ]);
-              return events.some((event) => event.id === id);
+    const consent = () =>
+      seat.transcriptionSignal
+        ? seat.transcriptionSignal()
+        : publication.signal;
+    const canStream =
+      !seat.transcriptDisabled && destination && seat.streamTranscript;
+    let streaming: ReturnType<typeof streamVoiceTranscript> | undefined;
+    let streamingConsent: AbortSignal | undefined;
+    let speechConsent: AbortSignal | null | undefined;
+    const transcriptStream = (permission: AbortSignal) => {
+      if (!destination || !seat.streamTranscript || seat.transcriptDisabled)
+        return;
+      if (streamingConsent === permission) return streaming;
+      streamingConsent = permission;
+      const signal = AbortSignal.any([publication.signal, permission]);
+      streaming = streamVoiceTranscript(
+        destination,
+        signal,
+        seat.streamTranscript,
+        (event) => handle.publish(event, () => signal.throwIfAborted()),
+        async (id) => {
+          signal.throwIfAborted();
+          const events = await handle.query([
+            {
+              ids: [id],
+              kinds: [9],
+              "#h": [destination.channelId],
+              limit: 1,
+              consistency: "strong",
             },
-          )
-        : undefined;
-    if (streaming)
+          ]);
+          return events.some((event) => event.id === id);
+        },
+      );
+      return streaming;
+    };
+    if (canStream)
       seat.signal.addEventListener(
         "abort",
         () => {
@@ -1379,12 +1392,18 @@ export class AgentRunners {
         },
         { once: true },
       );
-    const { trackTranscriptFinal, ...providerSeat } = seat;
+    const {
+      trackTranscriptFinal,
+      transcriptionSignal: _consent,
+      ...providerSeat
+    } = seat;
     return voice({
       ...providerSeat,
-      ...(streaming && {
+      ...(canStream && {
         transcriptDelta: (delta) => {
-          if (!seat.signal.aborted) streaming.append(delta);
+          if (seat.signal.aborted) return;
+          if (speechConsent === undefined) speechConsent = consent() ?? null;
+          if (speechConsent) transcriptStream(speechConsent)?.append(delta);
         },
       }),
       agent,
@@ -1399,12 +1418,22 @@ export class AgentRunners {
           (destination || seat.ownerTranscriptDisabled)
         )
           return;
-        if (streaming) {
+        const permission =
+          speechConsent === undefined ? consent() : speechConsent;
+        speechConsent = undefined;
+        if (!permission || permission.aborted) return;
+        const liveStream = transcriptStream(permission);
+        if (liveStream) {
           finishing++;
           try {
-            const final = streaming.finish(text).then((id) => {
-              if (id) onPublished?.(id);
-            });
+            const final = liveStream.finish(text).then(
+              (id) => {
+                if (id && !permission.aborted) onPublished?.(id);
+              },
+              (error: unknown) => {
+                if (!permission.aborted) throw error;
+              },
+            );
             trackTranscriptFinal?.(final);
             await final;
           } finally {
@@ -1417,21 +1446,28 @@ export class AgentRunners {
         }
         if (!text.trim()) return;
         const name = speaker === "owner" ? ownerName : agent.name;
-        const published = await handle.publish(
-          {
-            kind: 9,
-            content: destination
-              ? text
-              : `${name} (transcribed by ${agent.name}): ${text}`,
-            tags: [
-              ["h", destination?.channelId ?? seat.conversation.channelId],
-              [MESSAGE_SOURCE_TAG, "huddle-transcript"],
-              ...threadReplyTags(destination?.root, destination?.parentId),
-            ],
-          },
-          () => seat.signal.throwIfAborted(),
-        );
-        onPublished?.(published.id);
+        const published = await handle
+          .publish(
+            {
+              kind: 9,
+              content: destination
+                ? text
+                : `${name} (transcribed by ${agent.name}): ${text}`,
+              tags: [
+                ["h", destination?.channelId ?? seat.conversation.channelId],
+                [MESSAGE_SOURCE_TAG, "huddle-transcript"],
+                ...threadReplyTags(destination?.root, destination?.parentId),
+              ],
+            },
+            () => {
+              seat.signal.throwIfAborted();
+              permission.throwIfAborted();
+            },
+          )
+          .catch((error: unknown) => {
+            if (!permission.aborted) throw error;
+          });
+        if (published && !permission.aborted) onPublished?.(published.id);
       },
     });
   }

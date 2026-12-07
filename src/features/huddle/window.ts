@@ -14,6 +14,8 @@ export type HuddleView = {
   phase: "incoming" | "connecting" | "connected" | "leaving";
   error?: string | undefined;
   muted: boolean;
+  transcriptionEnabled?: boolean;
+  transcriptionAvailable?: boolean;
   level: number;
   dark: boolean;
   discussion?: HuddleDiscussion | undefined;
@@ -34,6 +36,7 @@ export type HuddleAction =
   | "join"
   | "decline"
   | "refreshAudio"
+  | "transcription"
   | "inputDevice"
   | "outputDevice"
   | HuddleRoutingOption
@@ -155,6 +158,8 @@ export function createHuddleWindow(
       title: Array.from(call.destination.channelName).slice(0, 1000).join(""),
       phase: call.phase as HuddleView["phase"],
       muted: call.muted,
+      transcriptionEnabled: call.transcriptionEnabled === true,
+      transcriptionAvailable: call.transcriptionAvailable === true,
       error: error ? Array.from(error).slice(0, 2000).join("") : undefined,
       audioSettings:
         call.audioSettings && projectAudioSettings(call.audioSettings),
@@ -355,6 +360,11 @@ export function createHuddleWindow(
           else if (action === "leave" || (accepting && action === "decline"))
             void huddles.leave();
           else if (action === "refreshAudio") huddles.refreshAudioSettings();
+          else if (
+            action === "transcription" &&
+            (text === "on" || text === "off")
+          )
+            huddles.setTranscription(text === "on");
           else if (
             (action === "inputDevice" || action === "outputDevice") &&
             typeof text === "string"

@@ -3,6 +3,7 @@ import type {
   HuddleRoutingOption,
   HuddleSnapshot,
 } from "../../features/huddle/service";
+import { Button } from "../../shared/design-system/ui/Button";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import { GearIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -22,21 +23,23 @@ export function HuddleAudioSettings({
   select,
   routing,
   setRouting,
+  transcriptionEnabled,
+  transcriptionAvailable,
+  setTranscription,
 }: {
   state: AudioSettingsState | undefined;
   compact?: boolean;
   quiet?: boolean;
   routing?: HuddleSnapshot["routing"];
   setRouting(option: HuddleRoutingOption, enabled: boolean): void;
+  transcriptionEnabled?: boolean | undefined;
+  transcriptionAvailable?: boolean | undefined;
+  setTranscription?(enabled: boolean): void;
   refresh(): void;
   select(kind: "input" | "output", id: string): void;
 }) {
   return (
-    <PopoverRoot
-      onOpenChange={(open) => {
-        if (open) refresh();
-      }}
-    >
+    <PopoverRoot>
       <PopoverTrigger
         render={
           <IconButton
@@ -57,6 +60,14 @@ export function HuddleAudioSettings({
       <PopoverPopup align="start" size="compact">
         <div className="flex flex-col gap-3">
           <PopoverTitle>Audio settings</PopoverTitle>
+          {setTranscription && (
+            <Switch
+              label="Transcription"
+              checked={transcriptionEnabled === true}
+              disabled={!transcriptionAvailable}
+              onCheckedChange={setTranscription}
+            />
+          )}
           {routing && (
             <Switch
               label="Show partial transcripts"
@@ -117,9 +128,14 @@ export function HuddleAudioSettings({
                 </p>
               )}
               {state.error && (
-                <p role="alert" className="text-caption text-secondary">
-                  {state.error}
-                </p>
+                <>
+                  <p role="alert" className="text-caption text-secondary">
+                    {state.error}
+                  </p>
+                  <Button size="sm" onClick={refresh}>
+                    Refresh audio devices
+                  </Button>
+                </>
               )}
             </>
           ) : (

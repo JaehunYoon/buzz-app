@@ -287,6 +287,9 @@ function HuddleCapsuleContent({
           state={call.audioSettings}
           routing={call.routing}
           setRouting={huddles.setRouting}
+          transcriptionEnabled={call.transcriptionEnabled}
+          transcriptionAvailable={call.transcriptionAvailable}
+          setTranscription={huddles.setTranscription}
           refresh={huddles.refreshAudioSettings}
           select={huddles.selectAudioDevice}
         />

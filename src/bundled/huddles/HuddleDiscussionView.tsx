@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { HuddleDiscussion } from "../../features/huddle/discussion";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { ImageReviewStage } from "../../features/messages/ImageReviewStage";
@@ -32,7 +32,6 @@ export function HuddleDiscussionView({
   const selectedImage = imageRow?.attachments.find(
     (attachment) => attachment.url === image?.url,
   );
-  const tail = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const composerHost = useRef<HTMLDivElement>(null);
   const focusConversation = () => {
@@ -42,18 +41,41 @@ export function HuddleDiscussionView({
     (editor ?? log.current)?.focus({ preventScroll: true });
   };
   const following = useRef(true);
-  const newest = discussion.rows.at(-1)?.id;
-  useEffect(() => {
-    if (newest && following.current)
-      tail.current?.scrollIntoView({ block: "end" });
-  }, [newest]);
+  const newest = discussion.rows.at(-1);
+  const tailKey = newest && `${newest.id}:${newest.text}`;
+  useLayoutEffect(() => {
+    const scroller = log.current;
+    if (scroller && tailKey && following.current)
+      scroller.scrollTop = scroller.scrollHeight;
+  }, [tailKey]);
+  const destination = discussion.conversation;
+  const threadLink = destination?.root
+    ? `buzz://message?${new URLSearchParams({
+        channel: destination.channelId,
+        id: destination.parentId ?? destination.root,
+        thread: destination.root,
+      })}`
+    : undefined;
   return (
     <div className={styles.discussion}>
       {discussion.postingLocation && (
         <p className={styles.notice}>
-          Posting to {discussion.postingLocation}.
-          {discussion.conversation &&
-            " Anyone with access to this conversation can read messages sent here."}
+          Posting to{" "}
+          {threadLink ? (
+            <a
+              href={threadLink}
+              onClick={(event) => {
+                if (openLink?.(threadLink)) event.preventDefault();
+              }}
+            >
+              {discussion.postingLocation}
+            </a>
+          ) : (
+            discussion.postingLocation
+          )}
+          .
+          {destination &&
+            ` Anyone with access to ${discussion.postingChannel ?? "this conversation"} can read messages sent here.`}
         </p>
       )}
       <div
@@ -174,7 +196,6 @@ export function HuddleDiscussionView({
             )}
           </div>
         ))}
-        <div ref={tail} />
       </div>
       {discussion.error && (
         <div role="alert" className={styles.notice}>
