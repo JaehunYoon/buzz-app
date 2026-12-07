@@ -17,6 +17,19 @@ use std::path::Path;
 const KEPT: usize = 10;
 /// A file larger than this is not ours; it is ignored and replaced.
 const LIMIT: u64 = 16 * 1024;
+/// How long a run of checks that can't finish stays one entry, in seconds,
+/// from its saved entry. A day covers retries, several copies and several
+/// launches in one offline stretch, but a check that fails on a later day
+/// (offline on Monday, then again on Friday) is listed again, with its own
+/// time. A stretch of failed checks lasting days adds about one entry a day.
+pub(super) const RUN: i64 = 24 * 60 * 60;
+
+/// Whether a check that can't finish at `later` is in the same run as one
+/// at `earlier` (`RUN`). One dated after it, as after a clock set back, is
+/// not: a wrong clock can't hide later checks.
+pub(super) fn same_run(earlier: i64, later: i64) -> bool {
+    (0..RUN).contains(&(later - earlier))
+}
 
 /// Why a sign-in ended (or, for `NotConfirmed`, could not be checked).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +147,8 @@ pub(super) fn push(
 /// Reads, adds to and replaces the list at `path` while holding its lock.
 /// A check that couldn't finish right after another saved one, by any copy
 /// or before a restart and whatever held either up, is not added: a run of
-/// them is one entry, from its first, until another ending is saved.
+/// them is one entry, from its first, until another ending is saved or a
+/// day has passed since that entry (`RUN`).
 /// The new list is written beside it and renamed over it, so a reader sees
 /// the old list or the new one, never part of either.
 fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
@@ -149,7 +163,7 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
         .open(path.with_extension("endings-lock"))?;
     lock.lock()?;
     let mut entries = read(path)?;
-    if ending.reason == Reason::NotConfirmed && still_unconfirmed(&entries) {
+    if ending.reason == Reason::NotConfirmed && still_unconfirmed(&entries, &ending) {
         return Ok(known(&entries));
     }
     entries.push(serde_json::to_value(ending).map_err(std::io::Error::other)?);
@@ -163,12 +177,30 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
     Ok(known(&entries))
 }
 
-/// Whether the newest saved entry is a check that couldn't finish.
-fn still_unconfirmed(entries: &[serde_json::Value]) -> bool {
+/// Whether the newest saved entry is a check that couldn't finish, saved
+/// less than a day before `next` (`RUN`).
+fn still_unconfirmed(entries: &[serde_json::Value], next: &Ending) -> bool {
     entries
         .last()
         .and_then(|entry| serde_json::from_value::<Ending>(entry.clone()).ok())
-        .is_some_and(|ending| ending.reason == Reason::NotConfirmed)
+        .filter(|newest| newest.reason == Reason::NotConfirmed)
+        .and_then(|newest| Some(same_run(seconds(&newest)?, seconds(next)?)))
+        .unwrap_or(false)
+}
+
+/// When the run of checks that can't finish at the end of `endings` was
+/// saved: its newest entry's time, when that entry is one.
+pub(super) fn run_start(endings: &[Ending]) -> Option<i64> {
+    endings
+        .last()
+        .filter(|newest| newest.reason == Reason::NotConfirmed)
+        .and_then(seconds)
+}
+
+fn seconds(ending: &Ending) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(&ending.at)
+        .ok()
+        .map(|at| at.timestamp())
 }
 
 /// The `saved` list as this copy shows it: with the entries of `shown`
@@ -266,7 +298,8 @@ mod tests {
     }
 
     /// Checks that can't finish, from any copy, before and after a restart
-    /// and for whatever reason, are one entry until another ending is saved.
+    /// and for whatever reason, are one entry until another ending is saved
+    /// or a day has passed since that entry.
     #[test]
     fn a_run_of_checks_that_cannot_finish_is_one_entry() {
         let dir = tempfile::tempdir().unwrap();
@@ -302,6 +335,14 @@ mod tests {
             reasons,
             [Reason::NotConfirmed, Reason::Expired, Reason::NotConfirmed]
         );
+        // A day after that entry, a check that can't finish is a new one.
+        unconfirmed(&mut restarted, 7 + RUN - 1, "network-timeout");
+        assert_eq!(load(Some(&path)).len(), 3);
+        unconfirmed(&mut restarted, 7 + RUN, "network-timeout");
+        assert_eq!(load(Some(&path)).len(), 4);
+        // So is one dated before it, after the clock was set back.
+        unconfirmed(&mut restarted, 8, "clock-unavailable");
+        assert_eq!(load(Some(&path)).len(), 5);
     }
 
     #[test]

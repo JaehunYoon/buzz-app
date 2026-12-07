@@ -2405,3 +2405,87 @@ async fn an_ending_is_recorded_when_its_caller_is_dropped_mid_removal() {
     assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
     assert_eq!(shown_reasons(&owner), [endings::Reason::SignedOut]);
 }
+
+/// After a restart, a check that can't finish adds to an unconfirmed entry
+/// saved within the day, and is listed again when that entry is older
+/// (offline on Monday, then again on Friday), with its own time.
+#[tokio::test]
+async fn a_check_that_cannot_finish_a_day_after_the_last_one_is_listed_again() {
+    for (age, listed) in [(5 * 24 * 60 * 60, 2), (60 * 60, 1)] {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("account.signed-out");
+        let path = marker.with_extension("endings");
+        let earlier = protocol::now().unwrap() - age;
+        endings::push(
+            &mut Vec::new(),
+            Some(&path),
+            earlier,
+            endings::Reason::NotConfirmed,
+            Some("network-unavailable"),
+        );
+        // This launch finds the saved sign-in and still can't check it.
+        let store = Arc::new(Memory::default());
+        *store.raw.lock().unwrap() = Some(record().raw.clone());
+        let unavailable = vec![(503, serde_json::json!({"error": "unavailable"})); 3];
+        let (base, server) = adapter_with_status(unavailable).await;
+        let restarted = marked(store, base, &marker);
+        assert!(restarted.restore().await.status == Status::Unavailable);
+        server.await.unwrap();
+        let saved = endings::load(Some(&path));
+        assert_eq!(saved.len(), listed, "{age} s after the saved entry");
+        assert!(saved
+            .iter()
+            .all(|ending| ending.reason == endings::Reason::NotConfirmed));
+        assert_eq!(restarted.snapshot().endings, saved);
+    }
+}
+
+/// A copy left open while its checks keep failing for the same reason lists
+/// them again a day after it last did, as a restarted copy would.
+#[tokio::test]
+async fn an_open_copy_lists_a_check_that_still_cannot_finish_a_day_later() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let path = marker.with_extension("endings");
+    let day_ago = protocol::now().unwrap() - endings::RUN;
+    let failure = Some("network-unavailable");
+    endings::push(
+        &mut Vec::new(),
+        Some(&path),
+        day_ago,
+        endings::Reason::NotConfirmed,
+        failure,
+    );
+    let owner = marked(Arc::new(Memory::default()), UNREACHABLE.into(), &marker);
+    let mut state = owner.state();
+    state.unconfirmed = Some((failure, day_ago));
+    for _ in 0..2 {
+        owner.note_ending(&mut state, endings::Reason::NotConfirmed, failure);
+    }
+    drop(state);
+    assert_eq!(saved_reasons(&marker), [endings::Reason::NotConfirmed; 2]);
+    // A copy whose check joins a run saved earlier (by another copy, or
+    // before a restart) counts the day from that entry, not its own check.
+    let other = tempfile::tempdir().unwrap();
+    let marker = other.path().join("account.signed-out");
+    let earlier = protocol::now().unwrap() - endings::RUN + 60 * 60;
+    endings::push(
+        &mut Vec::new(),
+        Some(&marker.with_extension("endings")),
+        earlier,
+        endings::Reason::NotConfirmed,
+        failure,
+    );
+    let joined = marked(Arc::new(Memory::default()), UNREACHABLE.into(), &marker);
+    let mut state = joined.state();
+    joined.note_ending(&mut state, endings::Reason::NotConfirmed, failure);
+    assert_eq!(state.unconfirmed, Some((failure, earlier)));
+    // Another ending ends the run.
+    joined.note_ending(&mut state, endings::Reason::Expired, None);
+    assert_eq!(state.unconfirmed, None);
+    drop(state);
+    assert_eq!(
+        saved_reasons(&marker),
+        [endings::Reason::NotConfirmed, endings::Reason::Expired]
+    );
+}
