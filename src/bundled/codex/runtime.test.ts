@@ -16195,12 +16195,19 @@ it.each([
     const d = f.delivery("spoken work");
     const { config } = scoped(d, steer ? "community" : "channel");
     const signal = new AbortController();
+    const working = new Set<string>();
     try {
       const connected = await join(f, d, {
         config,
         conversation: { channelId: "channel" },
         signal: signal.signal,
         resumeOnClose: () => true,
+        beginWork: (id) => {
+          working.add(id);
+          return () => {
+            working.delete(id);
+          };
+        },
       });
       f.emit({
         method: "turn/started",
@@ -16213,6 +16220,7 @@ it.each([
             .some((view) => view.status === "Working"),
         ).toBe(true),
       );
+      expect([...working]).toEqual(["speech-1"]);
       if (steer) {
         const followUp = f.delivery("Keep the accepted steering");
         if (followUp.trigger.type !== "mention")
@@ -16249,6 +16257,7 @@ it.each([
       await connected.close();
 
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      if (!settled) expect([...working]).toEqual(["speech-1"]);
       expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
       expect(JSON.stringify(f.starts()[0]?.params)).toContain(
         "interrupted when the Huddle ended",
@@ -16261,6 +16270,7 @@ it.each([
           : { threadId: "thread-1", turnId: "speech-1" },
       );
       await f.complete(0);
+      await vi.waitFor(() => expect(working.size).toBe(0));
     } finally {
       signal.abort();
       f.runtime.dispose();
