@@ -243,11 +243,11 @@ impl Drop for DeviceKey {
     /// Best effort for a key no stored record adopted. On an async runtime the
     /// deletion goes to the blocking pool, so a drop never stalls a worker.
     fn drop(&mut self) {
-        if self.retained.load(Ordering::Acquire) {
-            return;
-        }
         #[cfg(target_os = "macos")]
         {
+            if self.retained.load(Ordering::Acquire) {
+                return;
+            }
             let (handle, mode) = (std::mem::take(&mut self.handle), self.mode);
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) => {
