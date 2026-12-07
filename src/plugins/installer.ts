@@ -1,6 +1,7 @@
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type { PluginManager } from "./manager";
 import { resolveOwner } from "./owner";
+import { isIssuedOwner } from "./provenance";
 import { providePluginReviewHold } from "./review-access";
 import {
   createPluginUpdateCapabilityBridge,
@@ -90,8 +91,10 @@ export type PluginInstaller = Readonly<{
     id: string,
     listener: (status: PluginInstallationStatus) => void,
   ): () => void;
-  /** Optional on older hosts; the current host always exposes an unavailable-capable bridge. */
-  updates?: PluginUpdateCapability;
+  /** Optional on older hosts. The current host gives every installed plugin
+   * an unavailable-capable bridge, and none to a scope whose owner the
+   * runtime didn't issue. */
+  updates?: PluginUpdateCapability | undefined;
 }>;
 
 declare module "@deepseek-ai/cordis" {
@@ -769,13 +772,16 @@ export function createPluginInstallerService(
   class PluginInstallerService extends Service implements PluginInstaller {
     readonly sources = Object.freeze(["git", "url"] as const);
 
+    // Update queues and their history are keyed by the requesting plugin.
+    // Any scope can put an owner with another plugin's id in `pluginOwner`,
+    // so only an owner the runtime issued gets a capability.
     get updates() {
       const caller = this.ctx;
+      const owner = caller.pluginOwner;
+      if (!owner || !isIssuedOwner(owner)) return undefined;
       let capability = callerUpdates.get(caller);
       if (capability) return capability;
-      const updates = caller.pluginOwner
-        ? host.core.updatesFor(caller.pluginOwner.id)
-        : host.core.updates;
+      const updates = host.core.updatesFor(owner.id);
       capability = {
         get ownerId() {
           return updates.ownerId;
@@ -809,8 +815,10 @@ export function createPluginInstallerService(
 
     // Keep these as methods so Cordis supplies the caller's context for origin and lifetime.
     requestInstall(source: PluginInstallSource): Promise<PluginInstallOutcome> {
+      // The request names its requester ("Opened from"), so the owner must
+      // be one the runtime issued, not an id any scope can claim.
       const owner = this.ctx.pluginOwner;
-      if (!owner)
+      if (!owner || !isIssuedOwner(owner))
         return Promise.reject(
           new Error("Plugin installs must be requested by an installed plugin"),
         );
