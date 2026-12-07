@@ -902,7 +902,6 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
   await expect(
     active.getByRole("button", { name: "Huddle options" }),
   ).toBeFocused();
-  await page.getByRole("button", { name: "Dismiss notification" }).click();
   const leave = active.getByRole("button", {
     name: "Leave huddle",
     exact: true,
@@ -927,6 +926,7 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
   // A DM call opens the room picker, leaving DM membership unchanged.
   await page.getByRole("button", { name: "Switch conversation" }).click();
   await page.getByRole("button", { name: "Start or join a huddle" }).click();
+  await page.getByRole("switch", { name: "Transcription" }).click();
   await page.getByRole("button", { name: "Start huddle" }).click();
   await page.getByRole("button", { name: "Close Huddle window" }).click();
   await active.getByRole("button", { name: "Huddle options" }).click();
