@@ -4,6 +4,7 @@ import {
   type AttentionPrototypeRoute,
 } from "./attention-runner-prototype";
 import { composeBase } from "../agent-harness/sections/compose";
+import { ownerInstructions } from "../agent-harness/plugin-instructions";
 import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { interestPaused } from "./attention";
 import {
@@ -3758,6 +3759,10 @@ export class AgentRunners {
             `Buzz destination: channel ${context.channel}${context.root ? `, thread ${context.root}` : " at the top level"}.`,
           "Use Buzz read and inline send for this wake.",
           text,
+          context.channel &&
+            ownerInstructions(
+              handle.conversationInstructions?.(context.channel, context.root),
+            ),
         ]
           .filter(Boolean)
           .join("\n\n");

@@ -640,6 +640,18 @@ describe("the disabled Attention runner prototype", () => {
       name: "Echo",
       config: { reply: "Agent instructions." },
     });
+    const channelInstructions = "Keep channel updates brief.";
+    const threadInstructions = "Include the release version in this thread.";
+    await f.plugin.agents.setConversationInstructions(
+      bot,
+      { channelId: channel },
+      channelInstructions,
+    );
+    await f.plugin.agents.setConversationInstructions(
+      bot,
+      { channelId: channel, root: firstMention.id },
+      threadInstructions,
+    );
     await f.service.save(bot, {
       attentionEnabled: true,
       attention: {
@@ -685,6 +697,12 @@ describe("the disabled Attention runner prototype", () => {
     });
     await vi.waitFor(() => expect(completions).toHaveLength(2));
     expect(completions[0]).toContain("Timer checkpoint");
+    expect(completions[0]).toContain('<owner-instructions source="example">');
+    expect(completions[0]).toContain(channelInstructions);
+    expect(completions[0]).not.toContain(threadInstructions);
+    expect(completions[1]).toContain('<owner-instructions source="example">');
+    expect(completions[1]).toContain(threadInstructions);
+    expect(completions[1]).not.toContain(channelInstructions);
     expect(completions[1]).toContain("Agent instructions.");
     expect(completions[1]).toContain("deploy");
     expect(sessionIds.size).toBe(2);
