@@ -3604,7 +3604,14 @@ export class AgentRunners {
               }
             : {}),
         },
-        matched: { object, epoch: job.matched?.epoch ?? runner.epoch },
+        matched: {
+          object,
+          epoch: job.matched?.epoch ?? runner.epoch,
+          revision:
+            job.matched?.object === object
+              ? job.matched.revision
+              : this.host.revision?.(agent.key, object.slug),
+        },
       };
     }
     if (trigger.type !== "watch" && trigger.type !== "catch-up") return job;
@@ -5478,7 +5485,7 @@ export class AgentRunners {
         )
           await this.completeSource(agent.key, object, job.matched?.revision);
         if (!handoff && trigger.type === "timer")
-          await this.removeSpentTimer(agent.key, object);
+          await this.removeSpentTimer(agent.key, object, job.matched?.revision);
       })
       .catch((error) =>
         console.warn("Completed subscription was not removed", error),
@@ -5571,21 +5578,27 @@ export class AgentRunners {
   private async removeSpentTimer(
     agent: AgentKey,
     object: AttentionObject,
+    revision: string | undefined,
     occurrence?: TimerOccurrence,
   ) {
     const timer = object.value;
     if (timer.type !== "timer") return;
-    await this.host.change(agent, (record) => {
-      const now = Math.floor(Date.now() / 1000);
-      const progress = timerState(timer, record.timers?.[object.slug], now);
-      return record.attention[object.slug] === object &&
-        (!occurrence ||
-          progress.used <= occurrence.n ||
-          timerExpired(timer, now)) &&
-        timerSpent(timer, progress, now)
-        ? setAttention(record, object.slug, null)
-        : record;
-    });
+    await this.host.change(
+      agent,
+      (record) => {
+        const now = Math.floor(Date.now() / 1000);
+        const progress = timerState(timer, record.timers?.[object.slug], now);
+        return record.attention[object.slug] === object &&
+          (!occurrence ||
+            progress.used <= occurrence.n ||
+            timerExpired(timer, now)) &&
+          timerSpent(timer, progress, now)
+          ? setAttention(record, object.slug, null)
+          : record;
+      },
+      false,
+      { slug: object.slug, head: revision },
+    );
   }
 
   /** A saved wake's handoff for one run: its claim, its receipt, and how it
@@ -5608,6 +5621,10 @@ export class AgentRunners {
     const revision =
       record && "timer" in record ? record.timer.revision : undefined;
     const trigger = job.trigger;
+    const attentionRevision =
+      trigger.type === "timer" && trigger.frozen
+        ? this.host.revision?.(agent.key, trigger.slug)
+        : job.matched?.revision;
     const snapshot =
       trigger.type === "timer" && !trigger.frozen
         ? {
@@ -5732,9 +5749,12 @@ export class AgentRunners {
                 object = fence.object;
               }
               if (object)
-                await this.removeSpentTimer(agent.key, object, timer).catch(
-                  warn("completed timer was not removed"),
-                );
+                await this.removeSpentTimer(
+                  agent.key,
+                  object,
+                  attentionRevision,
+                  timer,
+                ).catch(warn("completed timer was not removed"));
             } finally {
               void wakes
                 .compactCompleted(

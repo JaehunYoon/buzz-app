@@ -321,7 +321,12 @@ describe("the mirror", () => {
   it("applies a remote timer edit with the local edit rules", () => {
     let base = setAttention(blank, "interest/x", interest, 100);
     base = setAttention(base, "watch/t", timer, 100);
-    const state = { armedAt: 100, nextDue: 3700, used: 2 };
+    const state = {
+      ...base.timers?.["watch/t"],
+      armedAt: 100,
+      nextDue: 3700,
+      used: 2,
+    };
     base = { ...base, timers: { "watch/t": state } };
     // Same armed_at: the run state continues and the new interval applies later.
     const edited = mirrored(

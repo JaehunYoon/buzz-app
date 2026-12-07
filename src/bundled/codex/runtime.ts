@@ -4866,7 +4866,7 @@ export class CodexRuntime {
         savedWakeAdmission(
           rpc,
           files,
-          await buzzHome(this.spawn),
+          await buzzHome(this.home),
           session,
           key,
           payload,
