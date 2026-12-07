@@ -274,7 +274,16 @@ async function setup({
   jev = undefined as FakeJev | undefined,
   binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
   sessionControls = undefined as
-    | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
+    | (Pick<
+        NonNullable<AgentType<Config>["sessionControls"]>,
+        "state" | "run"
+      > &
+        Partial<
+          Pick<
+            NonNullable<AgentType<Config>["sessionControls"]>,
+            "scope" | "activePlaces"
+          >
+        >)
     | undefined,
   resumes = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
@@ -24872,6 +24881,43 @@ it("waits for native sessions to retire before saving a protection binding and i
   await saved;
   expect(native.setProtection).toHaveBeenCalledWith(bot, 0, "example", {});
   await expect(old.query([])).rejects.toThrow();
+});
+
+it("counts an owned agent's thread sessions for their channel, and no community-wide session", async () => {
+  const places = [
+    { channelId: channel, root: "r1" },
+    { channelId: channel, root: "r2" },
+    { channelId: "other-channel" },
+    { channelId: "", community: true as const },
+  ];
+  const controls = {
+    state: () => "idle" as const,
+    run: async () => {},
+    activePlaces: () => places,
+  };
+  const thread = await setup({ sessionControls: controls });
+  await thread.service.create({ type: "example/echo", name: "Echo" });
+  expect(thread.service.activeSessions()).toEqual(
+    new Map([
+      [channel, [bot]],
+      ["other-channel", [bot]],
+    ]),
+  );
+  // A root-less query cannot see a thread's session: the reason for this one.
+  expect(thread.service.sessionState(bot, { channelId: channel })).toBe("idle");
+  const community = await setup({
+    sessionControls: { ...controls, scope: () => "community" as const },
+  });
+  await community.service.create({ type: "example/echo", name: "Echo" });
+  expect(community.service.activeSessions().size).toBe(0);
+});
+
+it("counts no sessions of a type that does not report its active places", async () => {
+  const f = await setup({
+    sessionControls: { state: () => "active" as const, run: async () => {} },
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  expect(f.service.activeSessions().size).toBe(0);
 });
 
 it("does not offer session mutations for a protected unsupported runtime", async () => {

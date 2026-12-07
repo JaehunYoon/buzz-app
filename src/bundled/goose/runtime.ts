@@ -805,6 +805,20 @@ export class GooseRuntime {
       ? "active"
       : "idle";
   }
+  /** The agent's conversation keys that are active now, as `sessionState`
+   * reports them, at any root. */
+  activeSessionKeys(agent: Agent): readonly string[] {
+    const prefix = `${agent.key}/`;
+    const entry = this.agents.get(agent.key);
+    return [
+      ...new Set([
+        ...this.controls.activeKeys(prefix),
+        ...(entry
+          ? [...entry.policies.keys(), ...entry.sessions.activeKeys()]
+          : []),
+      ]),
+    ].filter((key) => !this.controls.compacting(`${prefix}${key}`));
+  }
   async session(
     agent: Agent,
     place: SessionPlace,

@@ -18,6 +18,12 @@ export class SessionControls {
   compacting(key: string) {
     return this.changes.get(key)?.action === "compact";
   }
+  /** The keys under `prefix` that are `active`, with the prefix removed. */
+  activeKeys(prefix: string) {
+    return [...new Set([...this.changes.keys(), ...this.handoffs.keys()])]
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length));
+  }
   deliver(
     key: string,
     handoff: (deferred: boolean, signal: AbortSignal) => Promise<void>,

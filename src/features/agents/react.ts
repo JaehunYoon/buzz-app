@@ -90,31 +90,109 @@ export function useSessionState(
   );
 }
 
-/** The selected community's agents whose harness session for this
- * channel's top level is active, sorted. A session outlives the turn a
- * request started: background tasks, such as subagents and shells, and the
- * turns they start keep it active with no request of their own. A
- * community-wide session is no one channel's. */
+type ActiveSessions = ReadonlyMap<string, readonly string[]>;
+const noSessions: ActiveSessions = new Map();
+const noActiveSessions = () => noSessions;
+
+/** One shared view of `Agents.activeSessions` per Agents: it subscribes to
+ * the agents and each type's sessions once however many rows read it, and
+ * recomputes once per change. Its snapshot keeps its identity until the
+ * sessions differ. */
+function activeSessionStore(agents: Agents) {
+  const listeners = new Set<() => void>();
+  const watching = new Map<unknown, () => void>();
+  let stopAgents: (() => void) | undefined;
+  let current: ActiveSessions = noSessions;
+  let key = "";
+  let stale = true;
+  const changed = () => {
+    stale = true;
+    for (const listener of listeners) listener();
+  };
+  const watch = () => {
+    const types = agents.types();
+    for (const [type, stop] of watching)
+      if (!types.includes(type as (typeof types)[number])) {
+        stop();
+        watching.delete(type);
+      }
+    for (const type of types)
+      if (type.sessionControls && !watching.has(type))
+        watching.set(type, type.sessionControls.subscribe(changed));
+  };
+  const snapshot = () => {
+    if (!stale && listeners.size) return current;
+    stale = false;
+    const next = [...agents.activeSessions()]
+      .map(([channel, pubkeys]) => [channel, [...pubkeys].sort()] as const)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    const nextKey = JSON.stringify(next);
+    if (nextKey !== key) {
+      key = nextKey;
+      current = new Map(next);
+    }
+    return current;
+  };
+  const subscribe = (listener: () => void) => {
+    if (!listeners.size) {
+      stopAgents = agents.subscribe(() => {
+        watch();
+        changed();
+      });
+      watch();
+      stale = true;
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size) return;
+      stopAgents?.();
+      stopAgents = undefined;
+      for (const stop of watching.values()) stop();
+      watching.clear();
+    };
+  };
+  return { subscribe, snapshot };
+}
+const activeSessionStores = new WeakMap<
+  Agents,
+  ReturnType<typeof activeSessionStore>
+>();
+function activeSessionsOf(agents: Agents | undefined) {
+  if (!agents) return undefined;
+  let store = activeSessionStores.get(agents);
+  if (!store) {
+    store = activeSessionStore(agents);
+    activeSessionStores.set(agents, store);
+  }
+  return store;
+}
+
+/** The selected community's channels where one of the viewer's agents has an
+ * active harness session, each with those agents' pubkeys, sorted. A session
+ * outlives the turn a request started: background tasks, such as subagents
+ * and shells, and the turns they start keep it active with no request of its
+ * own. A thread's session counts for its channel, and a community-wide
+ * session for none. */
+export function useActiveSessions(agents: Agents | undefined): ActiveSessions {
+  const store = activeSessionsOf(agents);
+  return useSyncExternalStore(
+    store?.subscribe ?? noSubscribe,
+    store?.snapshot ?? noActiveSessions,
+    noActiveSessions,
+  );
+}
+
+/** The pubkeys of the agents with an active session in the channel, sorted,
+ * read from the same shared view as `useActiveSessions`. */
 export function useActiveSessionAgents(
   agents: Agents | undefined,
   channelId: string,
 ): readonly string[] {
-  const subscribe = useSessionSubscription(agents);
+  const store = activeSessionsOf(agents);
   const active = useSyncExternalStore(
-    subscribe,
-    () =>
-      (agents?.snapshot().agents ?? [])
-        .filter(
-          (agent) =>
-            agents
-              ?.types()
-              .find((type) => type.key === agent.type)
-              ?.sessionControls?.scope(agent) !== "community" &&
-            agents?.sessionState(agent.key, { channelId }) === "active",
-        )
-        .map((agent) => agent.pubkey)
-        .sort()
-        .join(","),
+    store?.subscribe ?? noSubscribe,
+    () => store?.snapshot().get(channelId)?.join(",") ?? "",
     () => "",
   );
   return useMemo(() => (active ? active.split(",") : []), [active]);

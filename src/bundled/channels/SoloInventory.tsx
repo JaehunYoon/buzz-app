@@ -7,8 +7,10 @@ import type { ComposeWorkspaces } from "../../features/channel-navigation/Worksp
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import type { WorkspaceSidebarComposition } from "./sidebar-environment";
 import { soloNavigationFor } from "../../features/channel-navigation/solo-navigation";
+import { AgentsContext, useActiveSessions } from "../../features/agents/react";
 import {
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -172,6 +174,8 @@ export function SoloInventory({
     () => new Set<string>(JSON.parse(workingIds)),
     [workingIds],
   );
+  // A chat whose request settled can still be working through its session.
+  const sessionChannels = useActiveSessions(useContext(AgentsContext));
   const rowEntries = useSyncExternalStore(
     sidebarRows?.subscribe ?? noSubscription,
     sidebarRows?.snapshot ?? noSidebarRows,
@@ -484,6 +488,7 @@ export function SoloInventory({
           pinned:
             selected === item.id ||
             workingChannels.has(item.id) ||
+            sessionChannels.has(item.id) ||
             unreadChats.has(item.id),
         }))}
         onNew={newChat}

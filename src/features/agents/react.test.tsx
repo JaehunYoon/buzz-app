@@ -8,7 +8,13 @@ import {
   setModelRouters,
   withRoutes,
 } from "./model-routes";
-import { useAgent, useMentionModels, AgentsContext } from "./react";
+import {
+  useActiveSessionAgents,
+  useActiveSessions,
+  useAgent,
+  useMentionModels,
+  AgentsContext,
+} from "./react";
 import type { Agent, Agents, Models } from "./service";
 
 // Unmount first: a mounted hook would render again, after its test, when the
@@ -194,4 +200,69 @@ it("lists a mentioned agent's models again when a plugin changes its routes", as
   act(() => setModelRouters([]));
   await waitFor(() => expect(ids()).toEqual(["GPT test"]));
   expect(result.current[0]?.loading).toBeUndefined();
+});
+
+it("shares one view of the active sessions across every reader, and follows each type's sessions", () => {
+  const upstream = new Set<() => void>();
+  const typeListeners = new Set<() => void>();
+  let sessions: ReadonlyMap<string, readonly string[]> = new Map();
+  let types: unknown[] = [];
+  const agents = {
+    subscribe: (listener: () => void) => {
+      upstream.add(listener);
+      return () => upstream.delete(listener);
+    },
+    types: () => types,
+    activeSessions: () => sessions,
+  } as unknown as Agents;
+  const type = {
+    key: "harness",
+    sessionControls: {
+      subscribe: (listener: () => void) => {
+        typeListeners.add(listener);
+        return () => typeListeners.delete(listener);
+      },
+    },
+  };
+  const all = renderHook(() => useActiveSessions(agents));
+  const row = renderHook(() => useActiveSessionAgents(agents, "c1"));
+  const quiet = renderHook(() => useActiveSessionAgents(agents, "c2"));
+  // However many readers, the agents and each type are subscribed once.
+  expect(upstream.size).toBe(1);
+  expect(all.result.current.size).toBe(0);
+  // A type registered after the first read is followed once agents change.
+  act(() => {
+    types = [type];
+    for (const listener of upstream) listener();
+  });
+  expect(typeListeners.size).toBe(1);
+  const before = all.result.current;
+  act(() => {
+    sessions = new Map([
+      ["c1", ["b", "a"]],
+      ["c3", ["a"]],
+    ]);
+    for (const listener of typeListeners) listener();
+  });
+  expect([...all.result.current.keys()]).toEqual(["c1", "c3"]);
+  expect(row.result.current).toEqual(["a", "b"]);
+  expect(quiet.result.current).toEqual([]);
+  // The same sessions again leave the readers as they were.
+  const rows = row.result.current;
+  const now = all.result.current;
+  act(() => {
+    sessions = new Map([
+      ["c3", ["a"]],
+      ["c1", ["a", "b"]],
+    ]);
+    for (const listener of typeListeners) listener();
+  });
+  expect(all.result.current).toBe(now);
+  expect(row.result.current).toBe(rows);
+  expect(now).not.toBe(before);
+  all.unmount();
+  row.unmount();
+  quiet.unmount();
+  expect(upstream.size).toBe(0);
+  expect(typeListeners.size).toBe(0);
 });

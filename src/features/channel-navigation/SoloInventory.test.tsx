@@ -506,37 +506,39 @@ it("keeps unread state while owned thread typing and observer working signals st
   cleanup();
   expect(f.listeners.size).toBe(0);
 });
+/** Agents whose active sessions, by channel, the test changes. */
+function sessionAgents(
+  initial: ReadonlyMap<string, readonly string[]> = new Map(),
+) {
+  const listeners = new Set<() => void>();
+  let sessions = initial;
+  const agents = {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    types: () => [],
+    activeSessions: () => sessions,
+  } as unknown as Agents;
+  return {
+    agents,
+    listeners,
+    change(next: ReadonlyMap<string, readonly string[]>) {
+      act(() => {
+        sessions = next;
+        for (const listener of listeners) listener();
+      });
+    },
+  };
+}
+
 it("shows an owned agent working while its session runs on after its request settles", () => {
   // Background subagents and shells, and the turns they start, have no request.
-  const listeners = new Set<() => void>();
-  let active = false;
-  let scope: "channel" | "community" = "channel";
-  const owned = { key: "owned", pubkey: agent, name: "Owned Agent", type: "t" };
-  const subscribe = (listener: () => void) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  };
-  const types = [
-    { key: "t", sessionControls: { scope: () => scope, subscribe } },
-  ];
-  const agents = {
-    subscribe: () => () => {},
-    snapshot: () => ({ agents: [owned] }),
-    types: () => types,
-    sessionState: (key: string, place: { channelId: string }) =>
-      active && key === owned.key && place.channelId === id ? "active" : "idle",
-  } as unknown as Agents;
-  const change = (next: () => void) =>
-    act(() => {
-      next();
-      for (const listener of listeners) listener();
-    });
-  fixture(false, false, agents);
+  const sessions = sessionAgents();
+  fixture(false, false, sessions.agents);
   const row = screen.getByRole("button", { name: /^Planning/ });
   expect(within(row).queryByRole("img", { name: /working/ })).toBeNull();
-  change(() => {
-    active = true;
-  });
+  sessions.change(new Map([[id, [agent]]]));
   expect(
     within(row).getByRole("img", { name: "Owned Agent working in Planning" }),
   ).toBeInTheDocument();
@@ -545,16 +547,61 @@ it("shows an owned agent working while its session runs on after its request set
       name: /working/,
     }),
   ).toBeNull();
-  // One session for the whole community is no one chat's.
-  change(() => {
-    scope = "community";
-  });
+  sessions.change(new Map());
   expect(within(row).queryByRole("img", { name: /working/ })).toBeNull();
-  change(() => {
-    scope = "channel";
-    active = false;
+});
+
+it("keeps showing working, not waiting, while a new request queues behind an active session", () => {
+  const sessions = sessionAgents(new Map([[id, [agent]]]));
+  const f = fixture(false, false, sessions.agents);
+  const row = screen.getByRole("button", { name: /^Planning/ });
+  expect(
+    within(row).getByRole("img", { name: "Owned Agent working in Planning" }),
+  ).toBeInTheDocument();
+  f.activity({
+    ...f.activitySnapshot,
+    status: "listening",
+    local: [
+      {
+        scope,
+        agent,
+        channelId: id,
+        messageId: "queued",
+        threadRootId: "queued",
+        state: "waiting",
+        startedAt: Date.now(),
+      },
+    ],
   });
-  expect(within(row).queryByRole("img", { name: /working/ })).toBeNull();
+  expect(
+    within(row).getByRole("img", { name: "Owned Agent working in Planning" }),
+  ).toBeInTheDocument();
+  sessions.change(new Map());
+  expect(
+    within(row).getByRole("img", { name: "Owned Agent waiting in Planning" }),
+  ).toBeInTheDocument();
+});
+
+it("keeps a chat that is working only through its session listed past a workspace's cap", () => {
+  const sessions = sessionAgents();
+  fixture(false, false, sessions.agents, undefined, 10);
+  const listed = () =>
+    screen
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("data-solo-channel-id"))
+      .filter(Boolean);
+  expect(listed()).not.toContain("newer-9");
+  sessions.change(new Map([["newer-9", [agent]]]));
+  expect(listed()).toContain("newer-9");
+  expect(
+    within(
+      screen
+        .getAllByRole("button")
+        .find(
+          (button) => button.getAttribute("data-solo-channel-id") === "newer-9",
+        ) as HTMLElement,
+    ).getByRole("img", { name: "Owned Agent working in Newer 9" }),
+  ).toBeInTheDocument();
 });
 
 it("offers unread thread navigation and mark-read through the shared activity popover", async () => {

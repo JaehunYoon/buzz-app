@@ -1,3 +1,4 @@
+import { sessionKeyPlaces } from "../../features/agent-harness/session-scope";
 import { piHookOutput } from "../hook-output";
 import { usageOn } from "../../features/agents/standalone-sessions";
 // Pi agents: an agent type whose agents run on Pi durable on this computer,
@@ -185,6 +186,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     sessionControls: {
       scope: (agent) => config(agent.config).scope,
       state: (agent, place) => runtime.sessionState(agent, place),
+      activePlaces: (agent) =>
+        sessionKeyPlaces(runtime.activeSessionKeys(agent)),
       run: (agent, place, action) => runtime.session(agent, place, action),
       subscribe: (listener) => runtime.subscribe(listener),
     },

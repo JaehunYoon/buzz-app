@@ -893,6 +893,33 @@ export class CodexRuntime {
       ? "active"
       : "idle";
   }
+  /** The agent's conversation keys that are active now, as `sessionState`
+   * reports them, at any root. */
+  activeSessionKeys(agent: Agent): readonly string[] {
+    const prefix = `${agent.key}/`;
+    const scope = this.reads(agent.key)?.scope;
+    const opened = scope ? this.executionKey(agent.key, scope, "") : undefined;
+    const conversations = (keys: Iterable<string>) =>
+      opened
+        ? [...keys]
+            .filter((key) => key.startsWith(opened))
+            .map((key) => key.slice(opened.length))
+        : [];
+    return [
+      ...new Set([
+        ...this.controls.activeKeys(prefix),
+        ...conversations(
+          [...this.opening]
+            .filter(([, opening]) => opening.agent === agent.key)
+            .map(([key]) => key),
+        ),
+        ...[...this.remote.values()]
+          .filter((remote) => remote.agent === agent.key)
+          .flatMap((remote) => remote.runtime.activeSessionKeys(agent)),
+        ...(this.entries.get(agent.key)?.lanes.keys() ?? []),
+      ]),
+    ].filter((key) => !this.controls.compacting(`${prefix}${key}`));
+  }
   session(
     agent: Agent,
     place: SessionPlace,

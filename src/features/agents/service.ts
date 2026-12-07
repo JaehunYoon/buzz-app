@@ -1325,6 +1325,11 @@ export type AgentType<Config = unknown> = {
   sessionControls?: {
     scope(agent: Agent<Config>): "thread" | "channel" | "community";
     state(agent: Agent<Config>, place: SessionPlace): SessionState;
+    /** The places of the agent's sessions that are active now, at any root:
+     * under `thread` scope a channel's threads each have one, which `state`
+     * of a place without a root cannot see. A community-wide session has no
+     * place. Without it, the type's sessions are not counted across channels. */
+    activePlaces?(agent: Agent<Config>): readonly SessionPlace[];
     run(
       agent: Agent<Config>,
       place: SessionPlace,
@@ -2210,6 +2215,12 @@ export type Agents = {
   hostedInstructions(agent: AgentKey): HostedInstructions | undefined;
   /** Session controls are available only in the copy holding this agent. */
   sessionState(agent: AgentKey, place: SessionPlace): SessionState;
+  /** The selected community's channels where one of the viewer's agents has
+   * an active session, each with those agents' pubkeys. A thread's session
+   * counts for its channel, and a community-wide session for none. A session
+   * outlives the request that started it, as background work keeps it going.
+   * Only types whose `sessionControls` offer `activePlaces` are counted. */
+  activeSessions(): ReadonlyMap<string, readonly string[]>;
   session(
     agent: AgentKey,
     place: SessionPlace,
@@ -6803,13 +6814,16 @@ export class AgentsService extends Service implements Agents {
     type: RegisteredAgentType,
     source: SessionPlace,
   ): SessionPlace {
-    const summary = this.channelOf(agent, { tags: [["h", source.channelId]] });
     const scope = type.sessionControls?.scope(agent);
     const isolated = this.sessionAdmissions.routed(
       agent.key,
       agent.type,
       source,
     );
+    // Only a root can be dropped, so a top-level place needs no channel.
+    const summary = source.root
+      ? this.channelOf(agent, { tags: [["h", source.channelId]] })
+      : undefined;
     const whole =
       summary?.channelType === "solo" ||
       summary?.channelType === "dm" ||
@@ -6825,22 +6839,46 @@ export class AgentsService extends Service implements Agents {
         : {}),
     };
   }
-  sessionState(key: AgentKey, place: SessionPlace): SessionState {
+  /** The running agent and its type, when this copy can control its sessions. */
+  private controllable(key: AgentKey) {
     const agent = this.agent(key);
     const type = agent && this.types().find((kind) => kind.key === agent.type);
     if (
       !agent ||
-      (agent.protection && type?.protection !== true) ||
+      !type ||
+      (agent.protection && type.protection !== true) ||
       !this.runners.runs(key) ||
       this.runners.transitioning(key)
     )
-      return "unavailable";
+      return undefined;
+    return { agent, type };
+  }
+  sessionState(key: AgentKey, place: SessionPlace): SessionState {
+    const found = this.controllable(key);
     return (
-      type?.sessionControls?.state(
-        agent,
-        this.sessionPlace(agent, type, place),
+      found?.type.sessionControls?.state(
+        found.agent,
+        this.sessionPlace(found.agent, found.type, place),
       ) ?? "unavailable"
     );
+  }
+  activeSessions(): ReadonlyMap<string, readonly string[]> {
+    const channels = new Map<string, string[]>();
+    for (const { key, pubkey } of this.state.agents) {
+      const found = this.controllable(key);
+      const controls = found?.type.sessionControls;
+      const scope = found && controls?.scope(found.agent);
+      if (!found || !controls?.activePlaces) continue;
+      // A community-wide session belongs to no one channel.
+      if (scope !== "channel" && scope !== "thread") continue;
+      for (const place of controls.activePlaces(found.agent)) {
+        if (place.community) continue;
+        const agents = channels.get(place.channelId) ?? [];
+        if (!agents.includes(pubkey)) agents.push(pubkey);
+        channels.set(place.channelId, agents);
+      }
+    }
+    return channels;
   }
   async session(
     key: AgentKey,

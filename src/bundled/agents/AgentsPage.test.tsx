@@ -361,6 +361,7 @@ function setup(
     canConnectExternal: () => false,
     connectExternal: vi.fn(),
     sessionState: () => "unavailable" as const,
+    activeSessions: () => new Map(),
     session: vi.fn(async () => {}),
     register: vi.fn(),
     addTool: vi.fn(),

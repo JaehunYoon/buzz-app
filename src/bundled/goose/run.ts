@@ -1,4 +1,5 @@
 // The part of the goose agent type that runs agents, without its views.
+import { sessionKeyPlaces } from "../../features/agent-harness/session-scope";
 import type { AgentType } from "../../features/agents/service";
 import { type Config, config, type GooseRuntime } from "./runtime";
 import { syncedSettingsSchema, withSyncedSettings } from "./settings";
@@ -24,6 +25,7 @@ export const gooseRun = (
   sessionControls: {
     scope: (agent) => config(agent.config).scope,
     state: (agent, place) => runtime.sessionState(agent, place),
+    activePlaces: (agent) => sessionKeyPlaces(runtime.activeSessionKeys(agent)),
     run: (agent, place, action) => runtime.session(agent, place, action),
     subscribe: (listener) => runtime.subscribe(listener),
   },

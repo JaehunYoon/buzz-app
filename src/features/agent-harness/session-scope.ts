@@ -1,3 +1,4 @@
+import type { SessionPlace } from "../agents/service";
 import type { SessionControls } from "./session-control";
 import type { AgentKey } from "../agents/membership";
 import type { AgentStore } from "../agents/store";
@@ -30,6 +31,19 @@ export const scopeOfSession = (key: string, channelId: string): SessionScope =>
     : key === channelId
       ? "channel"
       : "thread";
+
+/** The channel and root a conversation key names, or undefined for a key that
+ * is no channel's: the community session and a one-off turn's. */
+export function sessionKeyPlace(key: string): SessionPlace | undefined {
+  if (key === COMMUNITY_SESSION || key.startsWith("once:")) return undefined;
+  const [channelId = key, root] = key.split("/");
+  return { channelId, ...(root ? { root } : {}) };
+}
+
+/** The places of the conversation keys, each once. */
+export function sessionKeyPlaces(keys: Iterable<string>): SessionPlace[] {
+  return [...new Set(keys)].flatMap((key) => sessionKeyPlace(key) ?? []);
+}
 
 const sourceKey = (agent: AgentKey) =>
   `buzz.agents.community-session-source.v1:${agent}`;

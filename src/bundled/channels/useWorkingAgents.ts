@@ -72,13 +72,10 @@ export function useWorkingAgents(
     ]),
   ];
   const typers = typingKeys ? typingKeys.split(",") : noAgents;
+  const needsLibrary = typers.length || localStates.size || sessions.length;
   const library = useSyncExternalStore(
-    typers.length || localStates.size
-      ? session.agentChoices.subscribe
-      : noSubscribe,
-    typers.length || localStates.size
-      ? session.agentChoices.snapshot
-      : () => undefined,
+    needsLibrary ? session.agentChoices.subscribe : noSubscribe,
+    needsLibrary ? session.agentChoices.snapshot : () => undefined,
   );
   const typingAgents = typers.filter(
     (key) =>
@@ -105,6 +102,9 @@ export function useWorkingAgents(
       names.set(agent.pubkey, { ...names.get(agent.pubkey), name: agent.name });
   const waiting =
     agents.length > 0 &&
-    agents.every((agent) => localStates.get(agent) === "waiting");
+    agents.every(
+      (agent) =>
+        !sessions.includes(agent) && localStates.get(agent) === "waiting",
+    );
   return { agents, agentProfiles: names, waiting };
 }

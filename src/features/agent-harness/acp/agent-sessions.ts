@@ -330,6 +330,19 @@ export class AgentSessions {
       !!this.live.get(key)?.session.working
     );
   }
+  /** The conversations `active` reports, each once. */
+  activeKeys() {
+    return [
+      ...new Set([
+        ...this.opening.keys(),
+        ...this.held.keys(),
+        ...this.outliving.keys(),
+        ...[...this.live]
+          .filter(([, live]) => live.session.working)
+          .map(([key]) => key),
+      ]),
+    ];
+  }
   /** Includes admission in progress and retained voice sessions, not only turns. */
   get quiescent() {
     return (

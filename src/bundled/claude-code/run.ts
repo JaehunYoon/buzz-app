@@ -1,5 +1,6 @@
 // The part of the Claude agent type that runs agents, without its views: the
 // desktop app registers it with its tabs, and a standalone host runs it alone.
+import { sessionKeyPlaces } from "../../features/agent-harness/session-scope";
 import { syncedSettingsSchema, withSyncedSettings } from "./settings";
 import type { AgentType, AgentHandle } from "../../features/agents/service";
 import {
@@ -37,6 +38,7 @@ export const claudeRun = (
   sessionControls: {
     scope: (agent) => config(agent.config).scope,
     state: (agent, place) => runtime.sessionState(agent, place),
+    activePlaces: (agent) => sessionKeyPlaces(runtime.activeSessionKeys(agent)),
     run: (agent, place, action, reset) =>
       runtime.session(agent, place, action, reset),
     subscribe: (listener) => runtime.subscribe(listener),

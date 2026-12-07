@@ -197,6 +197,15 @@ export class AgentSessions {
   active(key: string) {
     return this.opening.has(key) || !!this.live.get(key)?.process.active;
   }
+  /** The conversations `active` reports, each once. */
+  activeKeys() {
+    return [
+      ...this.opening.keys(),
+      ...[...this.live]
+        .filter(([, live]) => live.process.active)
+        .map(([key]) => key),
+    ];
+  }
   /** Foreground work and native background continuations have drained. */
   async idle(key: string) {
     await this.opening.get(key);

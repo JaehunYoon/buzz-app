@@ -1,3 +1,4 @@
+import { sessionKeyPlaces } from "../../features/agent-harness/session-scope";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { createHash } from "node:crypto";
 import { matchFilters } from "nostr-tools/filter";
@@ -3965,6 +3966,12 @@ it("controls an idle Claude session without sending a message, and rejects reset
     if (!process) throw new Error("Expected Claude process");
     await vi.waitFor(() => expect(process.prompts).toHaveLength(1));
     expect(f.runtime.sessionState(agent, place)).toBe("active");
+    // A thread's session runs under its root, which a query for the channel's
+    // top level cannot see; the active places report it where it runs.
+    expect(f.runtime.sessionState(agent, { channelId: channel })).toBe("idle");
+    expect(sessionKeyPlaces(f.runtime.activeSessionKeys(agent))).toEqual([
+      place,
+    ]);
     await expect(f.runtime.session(agent, place, "new")).rejects.toThrow(
       "active turn",
     );
@@ -3972,6 +3979,7 @@ it("controls an idle Claude session without sending a message, and rejects reset
     await vi.waitFor(() =>
       expect(f.runtime.sessionState(agent, place)).toBe("idle"),
     );
+    expect(f.runtime.activeSessionKeys(agent)).toEqual([]);
     const compacted = f.runtime.session(agent, place, "compact");
     await vi.waitFor(() =>
       expect(process.prompts).toEqual([expect.any(String), "/compact"]),
