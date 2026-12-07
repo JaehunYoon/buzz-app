@@ -77,8 +77,8 @@ import {
 } from "../../features/agents/gateway/vectors";
 
 vi.mock("./launcher", () => ({
-  // Buzz's file commands are the launcher's own tests'; these start steps
-  // by name, as the launcher does.
+  // Buzz's file commands are the launcher's own tests'; these start its
+  // processes by name.
   codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
     host.spawn && {
       spawn: host.spawn.bind(host),
@@ -332,6 +332,22 @@ function fixture(
   let appServerSpawns = 0;
   const fileReads: { cwd?: string; path: string }[] = [];
   const adopted: string[] = [];
+  /** Buzz's Codex home, as its launcher answers. */
+  const launcher = {
+    home: vi.fn(async () => {
+      if (home.failing) throw new Error("No home");
+      return "/home/test/Buzz/codex-home";
+    }),
+    adopt: vi.fn(async (threadId: string) => {
+      adopted.push(threadId);
+    }),
+    resolveWorkspace: vi.fn(async () => "/home/test/.buzz"),
+    readFile: vi.fn(async (path: string, cwd?: string) => {
+      fileReads.push({ ...(cwd ? { cwd } : {}), path });
+      const text = path === "attachment.gif" ? GIF : "FILE CONTENT";
+      return Uint8Array.from(text, (char) => char.charCodeAt(0));
+    }),
+  };
   /** Whether Buzz's Codex home can be found. */
   const home = { failing: false };
   const spawn = vi.fn(async (_id: string, value?: HostProcessOptions) => {
@@ -355,20 +371,7 @@ function fixture(
         exited: catalogExit.promise,
       };
     }
-    if (_id === "home") {
-      if (home.failing) value?.onStderr?.("No home\n");
-      else value?.onStdout?.("/home/test/Buzz/codex-home\n");
-      return { ...process, exited: Promise.resolve(home.failing ? 1 : 0) };
-    }
-    if (_id === "adopt") {
-      adopted.push(value?.args?.[0] ?? "");
-      return { ...process, exited: Promise.resolve(0) };
-    }
-    if (_id === "workspace") {
-      value?.onStdout?.("/home/test/.buzz\n");
-      return { ...process, exited: Promise.resolve(0) };
-    }
-    if (_id === "read" || _id === "read-protected") {
+    if (_id === "read-protected") {
       fileReads.push({
         ...(value?.cwd ? { cwd: value.cwd } : {}),
         path: value?.args?.[0] ?? "",
@@ -532,6 +535,7 @@ function fixture(
     resolveDirectory,
     undefined,
     routes,
+    launcher,
   );
   runtimes.push(runtime);
   const events: EventData[] = [];
@@ -799,6 +803,7 @@ function fixture(
     spawn,
     home,
     adopted,
+    launcher,
     process,
     sent,
     modelIds,
@@ -2276,7 +2281,7 @@ it("contains Codex file-tool reads with its captured policy and reviews the capt
         protection: handle.protection.processProtection,
       }),
     );
-    expect(f.spawn.mock.calls.some(([id]) => id === "read")).toBe(false);
+    expect(f.launcher.readFile).not.toHaveBeenCalled();
     expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
       content: "FILE CONTENT",
     });
@@ -2337,7 +2342,7 @@ it("discovers protected models from the same engine that runs the selected model
     "protected-deep",
   ]);
   expect(f.runtime.preview(f.agent)).toBe(pending);
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["app-server", "home"]);
+  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["app-server"]);
   expect(f.worker.spawn).toHaveBeenCalledTimes(1);
   if (!f.handle) throw new Error("Missing protected handle");
   const picked = preview.models[1];
@@ -2377,7 +2382,7 @@ it("refuses missing or revoked protection before returning a cached model previe
     throw new Error("protection revoked");
   });
   expect(() => f.runtime.preview(f.agent)).toThrow("protection revoked");
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["home"]);
+  expect(f.spawn).not.toHaveBeenCalled();
 });
 
 it("shows the owner the protection reason only for the protected turn its refusal ended", async () => {
@@ -2797,7 +2802,7 @@ it("invalidates model previews on retirement even when the protection key is unc
     "replacement-deep",
   ]);
   expect(f.worker.spawn).toHaveBeenCalledOnce();
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["home"]);
+  expect(f.spawn).not.toHaveBeenCalled();
 });
 
 it("refreshes a cached preview when a replacement provider has another protection key", async () => {
@@ -2812,7 +2817,7 @@ it("refreshes a cached preview when a replacement provider has another protectio
     "replacement-deep",
   );
   expect(f.worker.spawn).toHaveBeenCalledOnce();
-  expect(f.spawn.mock.calls.map(([id]) => id)).toEqual(["home"]);
+  expect(f.spawn).not.toHaveBeenCalled();
 });
 
 it("starts a replacement provider's worker once the previous one has exited", async () => {
@@ -5097,17 +5102,14 @@ it("publishes workspace errors without starting work", async () => {
   expect(f.spawn).not.toHaveBeenCalled();
 });
 
-it("resolves a workspace under home through the process host", async () => {
+it("resolves a workspace under home through the launcher", async () => {
   const f = fixture();
   await f.runtime.run({
     ...f.delivery("hello"),
     config: { workspace: "~/code" },
   });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  expect(f.spawn).toHaveBeenCalledWith(
-    "workspace",
-    expect.objectContaining({ cwd: "~/code" }),
-  );
+  expect(f.launcher.resolveWorkspace).toHaveBeenCalledWith("~/code");
   f.runtime.dispose();
 });
 
@@ -5121,10 +5123,7 @@ it.each([{}, { workspace: "" }, { workspace: "  " }])(
       "app-server",
       expect.objectContaining({ cwd: "~/.buzz" }),
     );
-    expect(f.spawn).toHaveBeenCalledWith(
-      "workspace",
-      expect.objectContaining({ cwd: "~/.buzz" }),
-    );
+    expect(f.launcher.resolveWorkspace).toHaveBeenCalledWith("~/.buzz");
     for (const method of ["config/read", "thread/start"])
       expect(
         f.sent.find((wire) => wire.method === method)?.params,
@@ -5144,13 +5143,7 @@ it.each([{}, { workspace: "" }, { workspace: "  " }])(
 
 it("reports a default workspace resolution failure without starting a turn", async () => {
   const f = fixture();
-  const spawn = f.spawn.getMockImplementation();
-  if (!spawn) throw new Error("Missing spawn fixture");
-  f.spawn.mockImplementation(async (id, options) =>
-    id === "workspace"
-      ? { ...f.process, exited: Promise.resolve(1) }
-      : spawn(id, options),
-  );
+  f.launcher.resolveWorkspace.mockRejectedValue(new Error("No such folder"));
   await f.runtime.run({ ...f.delivery("hello"), config: {} });
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
   expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
@@ -5951,28 +5944,138 @@ it.each(["local", "target"])(
         method: "item/started",
         params: { threadId, item: { type: "commandExecution", command } },
       });
-    const notified = vi.fn();
-    const listed = vi.fn();
+    const notified = vi.fn(() => f.runtime.sessions(pubkey).at(-1));
+    const listed = vi.fn(() => f.runtime.sessions(pubkey).at(-1)?.status);
     f.runtime.subscribe(notified);
     f.runtime.subscribeSessions(listed);
     step("ls");
+    // A repeated observation of the newest session notifies no one.
+    step("ls");
     expect(notified).toHaveBeenCalledOnce();
-    expect(f.runtime.sessions(pubkey).at(-1)).toMatchObject({
-      status: "Working",
-      detail: "ls",
-    });
+    expect(notified).toHaveLastReturnedWith(
+      expect.objectContaining({
+        status: "Working",
+        detail: "ls",
+      }),
+    );
     step("pwd");
     expect(notified).toHaveBeenCalledTimes(2);
-    expect(f.runtime.sessions(pubkey).at(-1)?.detail).toBe("pwd");
+    expect(notified).toHaveLastReturnedWith(
+      expect.objectContaining({
+        status: "Working",
+        detail: "pwd",
+      }),
+    );
     // A listing shows statuses and saved conversations, not details.
     expect(listed).not.toHaveBeenCalled();
     await process.complete(0, "done");
     await vi.waitFor(() =>
       expect(f.runtime.sessions(pubkey).at(-1)?.status).not.toBe("Working"),
     );
-    expect(listed).toHaveBeenCalled();
+    expect(listed).toHaveLastReturnedWith("Idle");
   },
 );
+
+it("publishes matching command notices from different sessions in activity order", async () => {
+  const f = fixture();
+  const acknowledged = vi.fn();
+  await f.runtime.run({ ...f.delivery("first"), acknowledged });
+  await f.runtime.run({
+    ...f.delivery("second", "e".repeat(64)),
+    acknowledged,
+  });
+  await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => {
+    expect(f.runtime.sessions(pubkey).map(({ status }) => status)).toEqual([
+      "Working",
+      "Working",
+    ]);
+  });
+  const [first, second] = f
+    .starts()
+    .map(({ params }) => (params as { threadId: string }).threadId);
+  const step = (threadId: string | undefined) => {
+    if (!threadId) throw new Error("Expected started turn");
+    f.emit({
+      method: "item/started",
+      params: { threadId, item: { type: "commandExecution", command: "ls" } },
+    });
+  };
+  const observed = vi.fn(() =>
+    f.runtime.sessions(pubkey).map(({ key, detail }) => ({ key, detail })),
+  );
+  f.runtime.subscribe(observed);
+  const firstKey = JSON.stringify(["channel", root]);
+  const secondKey = JSON.stringify(["channel", "e".repeat(64)]);
+  step(first);
+  step(second);
+  expect(observed).toHaveLastReturnedWith([
+    { key: firstKey, detail: "ls" },
+    { key: secondKey, detail: "ls" },
+  ]);
+  step(first);
+  expect(observed).toHaveBeenCalledTimes(3);
+  expect(observed).toHaveLastReturnedWith([
+    { key: secondKey, detail: "ls" },
+    { key: firstKey, detail: "ls" },
+  ]);
+  await f.complete(0, "");
+  await f.complete(1, "");
+});
+
+it("refreshes a saved conversation when its remote command notice repeats", async () => {
+  vi.setSystemTime(1000);
+  const saving = deferred<void>();
+  const release = deferred<void>();
+  const store = fileStore(new Map(), async (_key, value) => {
+    if (value?.includes('"threadId"') && !value.includes('"pending":true')) {
+      saving.resolve();
+      await release.promise;
+    }
+  });
+  const guest = fixture();
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => guestTarget(guest),
+    store,
+  );
+  const step = (threadId: string) =>
+    guest.emit({
+      method: "item/started",
+      params: { threadId, item: { type: "commandExecution", command: "ls" } },
+    });
+  const write = guest.process.write;
+  guest.process.write = async (data) => {
+    const wire: Wire = JSON.parse(data);
+    if (wire.method === "turn/start") {
+      step((wire.params as { threadId: string }).threadId);
+      vi.setSystemTime(2000);
+    }
+    return write(data);
+  };
+  const listed = vi.fn(() => f.runtime.conversations(pubkey)[0]?.at);
+  f.runtime.subscribeSessions(listed);
+  const started = f.runtime.run(f.delivery("start"));
+  try {
+    await saving.promise;
+    expect(listed).toHaveLastReturnedWith(1000);
+    const wire = guest.starts()[0];
+    if (!wire) throw new Error("Expected started turn");
+    step((wire.params as { threadId: string }).threadId);
+    expect(listed).toHaveLastReturnedWith(2000);
+  } finally {
+    release.resolve();
+    await started;
+    await guest.complete(0, "");
+    await f.runtime.retire(pubkey);
+    vi.useRealTimers();
+  }
+});
 
 it.each([
   { outcome: "accepted", dm: false },
@@ -6355,51 +6458,36 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "stops an in-flight file reader at turn end, including late spawn: %s",
-  async (late) => {
-    const f = fixture();
-    await f.runtime.run(f.delivery("work"));
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    const exited = deferred<number | null>();
-    const started = deferred<void>();
-    const gate = deferred<Awaited<ReturnType<typeof f.spawn>>>();
-    const kill = vi.fn(async () => {
-      exited.resolve(null);
-    });
-    const child = { ...f.process, kill, exited: exited.promise };
-    f.spawn.mockImplementationOnce(async () => {
-      started.resolve();
-      return late ? gate.promise : child;
-    });
-    const reading = f.tool(
-      "send",
-      {
-        audience: "everyone",
-        path: "answer.txt",
-        final: true,
-      },
-      undefined,
-      {},
-      gate.promise,
+it("ends a file read still in flight at turn end without sending it", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const started = deferred<void>();
+  const gate = deferred<Uint8Array<ArrayBuffer>>();
+  f.launcher.readFile.mockImplementationOnce(async () => {
+    started.resolve();
+    return gate.promise;
+  });
+  const reading = f.tool("send", {
+    audience: "everyone",
+    path: "answer.txt",
+    final: true,
+  });
+  await started.promise;
+  f.interrupt();
+  try {
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Interrupted"),
     );
-    await started.promise;
-    f.interrupt();
-    try {
-      await vi.waitFor(() =>
-        expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Interrupted"),
-      );
-    } finally {
-      gate.resolve(child);
-    }
-    expect((await reading)?.result).toMatchObject({ success: false });
-    expect(kill).toHaveBeenCalledTimes(1);
-    expect(f.publish).toHaveBeenCalledTimes(1);
-    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
-      content: expect.stringContaining("turn was interrupted"),
-    });
-  },
-);
+  } finally {
+    gate.resolve(new TextEncoder().encode("late"));
+  }
+  expect((await reading)?.result).toMatchObject({ success: false });
+  expect(f.publish).toHaveBeenCalledTimes(1);
+  expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+    content: expect.stringContaining("turn was interrupted"),
+  });
+});
 
 it("lists readable saved conversations newest first from storage, and moves a started one to the front", async () => {
   const f = fixture();

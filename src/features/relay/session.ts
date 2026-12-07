@@ -1,6 +1,7 @@
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
+import { hasMember } from "./membership";
 import { npubEncode } from "nostr-tools/nip19";
 import { createMemberAdditions } from "../channel-members/operations";
 import {
@@ -1825,7 +1826,7 @@ export function createRelaySession(
         !addressesPartnerOnly)
     )
       throw new Error("Refresh channel membership before mentioning anyone");
-    if (pubkeys.some((key) => !channel.members?.includes(key)))
+    if (pubkeys.some((key) => !hasMember(channel.members, key)))
       throw new Error(
         "A selected recipient is no longer a channel member; remove them or refresh membership",
       );

@@ -68,6 +68,10 @@ if that desktop app is up and running.
 
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
+- **Sidebar cards**: when a card has more conversations than it can show,
+  choose **See all** to browse them in the sidebar. Opening a conversation keeps
+  that card's list open. Use **Back** or press **Escape** in the list to return
+  to the main sidebar.
 - **Threads and tabs**: threads, profiles and link panels open by default as a
   sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
@@ -391,7 +395,8 @@ you or your agents own.
 
 **Settings → Plugins → Manage plugins** shows which plugins are on, turns them
 on and off, adds them from a Git repository or a local folder, and updates
-them. Don't assume an
+them. When a repository or folder contains multiple plugins, you can select
+several (or choose **Select all**) to review and install them together. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
 
@@ -411,7 +416,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks saved folders and eligible Git sources at startup and hourly while the app is visible. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic Git checks require update support and a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
@@ -576,9 +581,9 @@ a community and the Buzz window is in front. It asks this way only once on a
 Mac. Alerts that arrive while the prompt is up appear if you allow within a
 minute. If that prompt is declined, or left unanswered for a minute, those
 alerts are dropped, macOS reports notifications as off and Buzz cannot ask
-again: turn them on in macOS **System Settings → Notifications → Buzz**. In
-Buzz, **Settings → Notifications → Allow notifications** works only while
-macOS has never been asked. Windows and Linux have no permission prompt, and a
+again: in **Settings → Notifications**, choose **Open System Settings** and
+turn on Buzz's notifications there. Buzz rechecks when you return to it.
+**Allow notifications** works only while macOS has never been asked. Windows and Linux have no permission prompt, and a
 browser asks only from Settings.
 
 ### Huddle voice isn't working

@@ -247,7 +247,7 @@ function cardFocusFallback(
   sectionKey: string,
 ) {
   const card = list?.querySelector<HTMLElement>(
-    `[data-sidebar-section="${CSS.escape(sectionKey)}"]`,
+    `[data-sidebar-section="${CSS.escape(sectionKey)}"]:not([inert] *)`,
   );
   if (!card) return;
   return (
@@ -255,7 +255,7 @@ function cardFocusFallback(
       .filter((row) => row.getClientRects().length)
       .at(-1) ??
     card.querySelector<HTMLElement>(
-      ":is(details > summary, button[aria-expanded]:not([aria-haspopup]))",
+      ":is([data-sidebar-subnav-back], details > summary, button[aria-expanded]:not([aria-haspopup]))",
     ) ??
     undefined
   );
@@ -1747,7 +1747,12 @@ export function ChannelInventory({
               ) ?? []),
             ].find((summary) => !section?.contains(summary));
             const target =
-              rows[index + 1] ?? rows[index - 1] ?? survivingSummary;
+              rows[index + 1] ??
+              rows[index - 1] ??
+              section?.querySelector<HTMLElement>(
+                "[data-sidebar-subnav-back]",
+              ) ??
+              survivingSummary;
             removedRowFocus.current = target
               ? { channelId: channel.id, target }
               : undefined;
@@ -1908,6 +1913,9 @@ export function ChannelInventory({
   );
   const sidebarFocusFallback = useCallback(
     () =>
+      sidebar.list.current?.querySelector<HTMLElement>(
+        "[data-sidebar-subnav-back]:not([inert] *)",
+      ) ??
       activeChannelRows(sidebar.list.current).find(
         (row) => row.getClientRects().length,
       ) ??
@@ -2407,7 +2415,7 @@ export function ChannelInventory({
                                     requestAnimationFrame(() =>
                                       sidebar.list.current
                                         ?.querySelector<HTMLElement>(
-                                          `[data-sidebar-section="${CSS.escape(section.key)}"] summary`,
+                                          `[data-sidebar-section="${CSS.escape(section.key)}"] [data-sidebar-subnav-back], [data-sidebar-section="${CSS.escape(section.key)}"]:not([inert] *) summary`,
                                         )
                                         ?.focus({ preventScroll: true }),
                                     );

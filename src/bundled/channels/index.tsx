@@ -105,6 +105,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "start-solo-chat",
     title: "Start Solo chat",
     placement: "menu",
+    group: "share",
     icon: () => <ChatCircleIcon size={16} aria-hidden="true" />,
     matches: canStartLinkedChatFrom,
     component: ({ message, session }) => (

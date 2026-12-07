@@ -32,7 +32,7 @@ and token in both themes.
 | Sidebar or settings navigation | `SidebarNavigation` with `NavigationSection` and `NavigationItem` |
 | Settings | `SettingsGroup` with `PreferenceRow`, `SwitchPreferenceRow` or `Select variant="preference"`; `layout="form"` when it needs an explicit Save |
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
-| Actions from a trigger | `Menu`; `tone="danger"` for destructive items |
+| Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |

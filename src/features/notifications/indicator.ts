@@ -10,6 +10,8 @@ export type IndicatorPermission =
 export interface IndicatorPlatform {
   permission(request: boolean): Promise<IndicatorPermission>;
   set(label: string | null): Promise<void>;
+  /** Opens the System Settings pane that holds the Dock badge switch. */
+  openSettings?(): Promise<void>;
 }
 export function indicatorPlatform(): IndicatorPlatform | undefined {
   const os = globalThis.navigator?.platform ?? "";
@@ -21,6 +23,7 @@ export function indicatorPlatform(): IndicatorPlatform | undefined {
         unread: label !== null,
         label: label === "•" ? null : label,
       }),
+    openSettings: () => invoke("open_notification_settings"),
   };
 }
 
@@ -128,6 +131,10 @@ export function createUnreadIndicator(
      * the earlier state, so this one starts behind it. */
     reread: () => (checking ? checking.then(() => check(false)) : check(false)),
     request: () => check(true),
+    /** Returning to Buzz focuses its window, and that focus re-reads the setting. */
+    openSettings() {
+      void platform?.openSettings?.().catch(failed);
+    },
     setUnread(value: boolean) {
       if (!closed) {
         unread = value;

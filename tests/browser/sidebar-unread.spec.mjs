@@ -493,6 +493,31 @@ test("at default card heights the edge cue leads to the card's badge for rows pa
   await expect(badge).toHaveCount(0);
 });
 
+test("unread cues follow the open card and reveal rows inside it", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page, app);
+  await list(page)
+    .getByRole("button", { name: /See all in Direct messages/ })
+    .click();
+  const card = list(page).getByRole("region", { name: "Direct messages" });
+  const unread = card.locator('button[data-channel-id="dm-030"]');
+  await expect(cue(page, "below")).toBeVisible();
+  await expect(unread).not.toBeInViewport();
+
+  await cue(page, "below").click();
+  await expect(unread).toBeFocused();
+  await expect(unread).toBeInViewport();
+
+  await unread.hover();
+  await page.mouse.wheel(0, 10000);
+  await expect(cue(page, "above")).toBeVisible();
+  await cue(page, "above").click();
+  await expect(card.locator('button[data-channel-id="dm-090"]')).toBeFocused();
+});
+
 test("conversation stepping enters rows past a card's edge, pinning each in turn", async ({
   page,
   app,

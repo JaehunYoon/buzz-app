@@ -12,7 +12,7 @@ import { CodexLogoIcon } from "../../shared/design-system/icons";
 import { type Config, config, defaults, validWorkspace } from "./config";
 import { codexRun, TYPE_ID } from "./run";
 import { CodexRuntime } from "./runtime";
-import { CodexSetup, explainTurn, managedReleases, reviewHome } from "./setup";
+import { CodexSetup, explainTurn, managedReleases } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
 import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
@@ -47,6 +47,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     spawn,
     (input) => ctx.host.request(input),
     releases,
+    launcher && ((onOutput, signal) => launcher.login(onOutput, signal)),
   );
   const start =
     spawn ??
@@ -113,6 +114,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         () => ctx.agents.conversationReads?.(agent.key),
       ),
     CODEX_ROUTES,
+    launcher,
   );
   // Failed turns' notices link to where Codex signs in.
   runtime.explain = (notice) =>
@@ -135,9 +137,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
       }
     },
     complete: (model, prompt, signal, protectedSpawn) =>
-      reviewModel(protectedSpawn, model, prompt, signal, () =>
-        reviewHome(start),
-      ),
+      reviewModel(protectedSpawn, model, prompt, signal, () => {
+        if (!launcher)
+          throw new Error("Codex agents run only in the desktop app");
+        return launcher.reviewHome();
+      }),
   });
   /** A Codex agent is running, so Buzz's copy is needed; unknown until the
    * agents have loaded. */

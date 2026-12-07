@@ -1,4 +1,5 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
+import { hasMember } from "../relay/membership";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -10229,7 +10230,7 @@ export class AgentsService extends Service implements Agents {
   ): boolean | undefined {
     const summary = this.channelOf(agent, event);
     if (summary?.cached) return undefined;
-    return !!summary?.members?.includes(agent.pubkey);
+    return hasMember(summary?.members, agent.pubkey);
   }
   /** Whether the agent may read the event's channel: it is in it, or the
    * channel is public, as its relay-signed metadata says, and neither hidden

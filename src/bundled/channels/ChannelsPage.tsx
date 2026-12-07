@@ -2710,6 +2710,23 @@ function ChannelWorkspace({
     BOARD_MAIN_MIN_REM,
   );
   const docked = !!showingPanel && !fullscreenMedia;
+  // Session rebinding rebuilds its addressed tabs in layout effects. Keep the
+  // split snapped through that commit chain, not just its first (empty) render.
+  const [splitVisit, setSplitVisit] = useState<{
+    currentId: string | undefined;
+    queries: RelaySession;
+  }>();
+  const instantSplit =
+    splitVisit?.currentId !== currentId || splitVisit?.queries !== queries;
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      // Resolve the restored split before allowing subsequent user motion.
+      split.ref.current?.getBoundingClientRect();
+      setSplitVisit({ currentId, queries });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [currentId, queries, split.ref]);
+
   // A floating dock covers the conversation, even the strip beside a card:
   // keep focus, typing, reading and assistive technology out of it.
   const conversation = useRef<HTMLElement>(null);
@@ -3224,7 +3241,7 @@ function ChannelWorkspace({
       data-companion={companion ? "" : undefined}
       // Entering a channel shows its own dock without animating the split, so
       // its new timeline measures its final width and reuses saved geometry.
-      data-instant-split={continuingVisit ? undefined : ""}
+      data-instant-split={instantSplit ? "" : undefined}
       ref={split.ref}
       style={split.style}
       className={`${styles.board} ${panelStyles.splitMotion}`}

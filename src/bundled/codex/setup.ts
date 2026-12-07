@@ -1,14 +1,14 @@
 // Codex on this computer: Buzz's own copy, whether it is signed in, and
-// keeping that copy on the latest release. Each step runs as a declared
-// process; the copy lives apart from any `codex` the user installed, and
-// shares their `~/.codex` sign-in and settings.
+// keeping that copy on the latest release. The copy lives apart from any
+// `codex` the user installed, and shares their `~/.codex` sign-in and
+// settings.
 import { withProviderWords } from "../../features/agents/failure-words";
 import type {
   HostManaged,
-  HostProcess,
   HostRequest,
   HostResponse,
 } from "../../features/host/service";
+import type { CodexLauncher } from "./launcher";
 import { AppServer, listModels, needsSignIn, type Spawn } from "./rpc";
 
 export type CodexStatus =
@@ -74,35 +74,18 @@ async function collect(spawn: Spawn, id: string, args: readonly string[]) {
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-/** The `count` lines a step prints, which must succeed. */
-async function printed(spawn: Spawn, id: string, count: number) {
-  const { code, stdout, stderr } = await collect(spawn, id, []);
-  const lines = stdout.trim().split("\n");
-  if (code !== 0 || lines.length < count || lines.some((line) => !line))
-    throw new Error(stderr.trim() || `Buzz's Codex ${id} is unavailable`);
-  return lines;
-}
-
-const homes = new WeakMap<Spawn, Promise<string>>();
+const homes = new WeakMap<object, Promise<string>>();
 /** Buzz's Codex home, where protected agents run as Codex's own launch does. Only
  * a success is kept: a failure is looked up again. */
-export function buzzHome(spawn: Spawn) {
-  const known = homes.get(spawn);
+export function buzzHome(launcher: Pick<CodexLauncher, "home">) {
+  const known = homes.get(launcher);
   if (known) return known;
-  const found = printed(spawn, "home", 1).then(([home = ""]) => home);
-  homes.set(spawn, found);
+  const found = launcher.home();
+  homes.set(launcher, found);
   found.catch(() => {
-    if (homes.get(spawn) === found) homes.delete(spawn);
+    if (homes.get(launcher) === found) homes.delete(launcher);
   });
   return found;
-}
-
-/** Makes Buzz's review home again, which holds only the sign-in and links to
- * the state folder, and returns both with the ChatGPT workspace a Buzz sign-in
- * recorded, while the sign-in still names it. Each review starts with it. */
-export async function reviewHome(spawn: Spawn) {
-  const [home = "", state = "", workspace] = await printed(spawn, "review", 2);
-  return { home, state, workspace };
 }
 
 export async function checkCodex(spawn: Spawn): Promise<CodexStatus> {
@@ -228,8 +211,9 @@ export class CodexSetup {
     notice: undefined,
   };
   private readonly listeners = new Set<() => void>();
-  private process: HostProcess | undefined;
-  /** Cancel was asked for before the running step's process was returned. */
+  /** Stops the sign-in under way. */
+  private stop: AbortController | undefined;
+  /** Cancel was asked for before the running step started. */
   private cancelled = false;
   /** Releases that failed their test, not downloaded again until restart. */
   private readonly refused = new Set<string>();
@@ -242,6 +226,7 @@ export class CodexSetup {
     private readonly spawn: Spawn | undefined,
     private readonly request?: Request,
     private readonly releases?: Releases,
+    private readonly signIn?: CodexLauncher["login"],
   ) {}
 
   snapshot = () => this.state;
@@ -359,33 +344,23 @@ export class CodexSetup {
     this.set({ running: step, ...(asked ? { output: "" } : {}) });
     try {
       if (step === "install") await this.install(spawn);
-      else await this.step(spawn, "login", [], "Sign-in");
+      else await this.login();
     } catch (error) {
       this.log(`\n${message(error)}`);
     } finally {
-      this.process = undefined;
+      this.stop = undefined;
       this.set({ running: undefined });
     }
     await this.check();
   }
 
-  /** Runs one process with its output shown; throws unless it succeeds. */
-  private async step(
-    spawn: Spawn,
-    id: string,
-    args: readonly string[],
-    label: string,
-  ) {
-    if (this.cancelled) throw new Error(`${label} ended (stopped).`);
-    this.process = await spawn(id, {
-      args,
-      onStdout: (text) => this.log(text),
-      onStderr: (text) => this.log(text),
-    });
-    if (this.cancelled) void this.process.kill();
-    const code = await this.process.exited;
-    this.process = undefined;
-    if (code !== 0) throw new Error(`${label} ended (${code ?? "stopped"}).`);
+  /** Signs in with its output shown; throws unless it succeeds. */
+  private async login() {
+    if (!this.signIn) throw new Error("Codex sign-in needs the desktop app");
+    if (this.cancelled) throw new Error("Sign-in ended (stopped).");
+    this.stop = new AbortController();
+    const code = await this.signIn((text) => this.log(text), this.stop.signal);
+    if (code !== 0) throw new Error(`Sign-in ended (${code ?? "stopped"}).`);
   }
 
   /** Waits for a host step, which can't be stopped once started; a cancel
@@ -459,7 +434,7 @@ export class CodexSetup {
 
   cancel() {
     this.cancelled = true;
-    return this.process?.kill();
+    this.stop?.abort();
   }
   dispose() {
     void this.cancel();

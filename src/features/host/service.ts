@@ -308,29 +308,6 @@ export interface Host {
     start: number,
     end: number,
   ) => Promise<Readonly<{ bytes: Uint8Array; size: number }>>;
-  /** Writes `bytes` to `path`, replacing it whole through a temp file beside
-   * it, at most 4 MiB. Refuses a link at `path` or any folder above it, as
-   * every write does. `host.fileWrites`, bundled plugins only. */
-  writeFile?: (path: string, bytes: Uint8Array) => Promise<void>;
-  /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
-   * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
-   * adds it only when nothing is at `to`, resolving `false` if something was,
-   * `replaceLink` replaces a link at `to` without following it, and
-   * `followFrom` reads a link at `from` as the file it names.
-   * `host.fileWrites`, bundled plugins only. */
-  copyFile?: (
-    from: string,
-    to: string,
-    options?: HostCopyOptions,
-  ) => Promise<boolean>;
-  /** Removes a file; a missing one is fine. `host.fileWrites`, bundled plugins only. */
-  removeFile?: (path: string) => Promise<void>;
-  /** Deletes a whole private folder, or anything in one; a link goes, never
-   * what it names. `host.fileWrites`, bundled plugins only. */
-  deletePrivate?: (path: string) => Promise<void>;
-  /** Links `path` to `target` unless something is there: a symlink, or on
-   * Windows a junction, for folders only. `host.fileWrites`, bundled plugins only. */
-  link?: (target: string, path: string) => Promise<void>;
   /** The names directly in the folder `dir`, which must not be a link.
    * `host.files`. */
   listEntries?: (dir: string) => Promise<readonly string[]>;
@@ -435,6 +412,35 @@ export interface Host {
   writeClipboardText?: (text: string) => Promise<void>;
 }
 
+/** File writes only bundled plugins get, through {@link bundledFileWrites};
+ * no write follows a link. Kept off `Host`, so installed plugins never see
+ * them. */
+export type HostFileWrites = Readonly<{
+  /** Writes `bytes` to `path`, replacing it whole through a temp file beside
+   * it, at most 4 MiB. Refuses a link at `path` or any folder above it, as
+   * every write does. `host.fileWrites`, bundled plugins only. */
+  writeFile: (path: string, bytes: Uint8Array) => Promise<void>;
+  /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
+   * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
+   * adds it only when nothing is at `to`, resolving `false` if something was,
+   * `replaceLink` replaces a link at `to` without following it, and
+   * `followFrom` reads a link at `from` as the file it names.
+   * `host.fileWrites`, bundled plugins only. */
+  copyFile: (
+    from: string,
+    to: string,
+    options?: HostCopyOptions,
+  ) => Promise<boolean>;
+  /** Removes a file; a missing one is fine. `host.fileWrites`, bundled plugins only. */
+  removeFile: (path: string) => Promise<void>;
+  /** Deletes a whole private folder, or anything in one; a link goes, never
+   * what it names. `host.fileWrites`, bundled plugins only. */
+  deletePrivate: (path: string) => Promise<void>;
+  /** Links `path` to `target` unless something is there: a symlink, or on
+   * Windows a junction, for folders only. `host.fileWrites`, bundled plugins only. */
+  link: (target: string, path: string) => Promise<void>;
+}>;
+
 declare module "@deepseek-ai/cordis" {
   interface Context {
     host: Host;
@@ -514,7 +520,7 @@ const callContexts = new WeakMap<
   }
 >();
 
-export class HostService extends Service implements Host {
+export class HostService extends Service implements Host, HostFileWrites {
   constructor(context: Context) {
     super(context, "host");
   }
@@ -1468,5 +1474,18 @@ function mcpError(id: unknown, error: unknown) {
       code: -32603,
       message: error instanceof Error ? error.message : String(error),
     },
+  };
+}
+
+/** `host`'s file writes, for a bundled plugin: the host refuses them to any
+ * other. */
+export function bundledFileWrites(host: Host): HostFileWrites | undefined {
+  if (!(host instanceof HostService)) return undefined;
+  return {
+    writeFile: host.writeFile.bind(host),
+    copyFile: host.copyFile.bind(host),
+    removeFile: host.removeFile.bind(host),
+    deletePrivate: host.deletePrivate.bind(host),
+    link: host.link.bind(host),
   };
 }
