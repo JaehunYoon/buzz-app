@@ -50,8 +50,10 @@ function Card({
   marks = {},
   open,
   held,
+  onSeeMore,
 }: {
   rows: number;
+  onSeeMore?: () => void;
   /** The row of the open conversation. */
   open?: number;
   /** The row just moved into the card. */
@@ -68,6 +70,7 @@ function Card({
         size={size}
         onResize={resize}
         onToggle={toggle}
+        onSeeMore={onSeeMore}
       >
         {Array.from({ length: rows }, (_, index) => `Row ${index}`).map(
           (row) => (
@@ -312,28 +315,38 @@ it("counts unread that waits on you past the edge, and opens to the lowest", () 
   for (const _ of [1, 2, 3]) fireEvent.keyDown(grip, { key: "ArrowUp" });
   expect(list.style.maxHeight).toBe(`${3 * ROW}px`);
   // The DM and the mention count; ordinary channel backlog does not.
-  const badge = screen.getByRole("button", {
-    name: "Show 2 unread conversations below in Work",
-  });
-  expect(badge).toHaveTextContent("2 unread");
-  fireEvent.click(badge);
+  fireEvent.click(
+    screen.getByRole("button", { name: "2 more unread in Work" }),
+  );
   // The mention is the last row, so the card opens full.
   expect(list.style.maxHeight).toBe("");
   expect(screen.queryByRole("button", { name: /unread/ })).toBeNull();
 });
 
-it("opens only as far as the lowest unread that waits on you", () => {
-  render(<Card rows={6} marks={{ 3: "mention", 5: "channel" }} />);
+it("opens only as far as the lowest unread that waits on you, then gives See all back", () => {
+  render(
+    <Card
+      rows={6}
+      marks={{ 3: "mention", 5: "channel" }}
+      onSeeMore={() => {}}
+    />,
+  );
   const list = layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2, 3]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  // The unread takes See all's place while it's hidden.
+  expect(screen.queryByRole("button", { name: /^See all/ })).toBeNull();
   fireEvent.click(
     screen.getByRole("button", {
-      name: "Show 1 unread conversation below in Work",
+      name: "1 more unread in Work",
     }),
   );
   expect(list.style.maxHeight).toBe(`${4 * ROW}px`);
   expect(screen.queryByRole("button", { name: /unread/ })).toBeNull();
+  // Rows are still past the edge, so See all returns for them.
+  expect(
+    screen.getByRole("button", { name: "See all in Work, 6 conversations" }),
+  ).toBeInTheDocument();
 });
 
 it("follows a marker that changes in place, and leaves muted ones out", async () => {
@@ -347,7 +360,7 @@ it("follows a marker that changes in place, and leaves muted ones out", async ()
   await act(async () => {});
   expect(
     screen.getByRole("button", {
-      name: "Show 1 unread conversation below in Work",
+      name: "1 more unread in Work",
     }),
   ).toBeInTheDocument();
   // Then its channel is muted, without the row re-rendering: the row stops
@@ -363,6 +376,23 @@ it("follows a marker that changes in place, and leaves muted ones out", async ()
   expect(screen.queryByRole("button", { name: /unread/ })).toBeNull();
 });
 
+it("leaves out a conversation on its way out", async () => {
+  render(<Card rows={5} marks={{ 4: "dm" }} />);
+  layOut();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  expect(
+    screen.getByRole("button", { name: "1 more unread in Work" }),
+  ).toBeInTheDocument();
+  await act(async () => {
+    document
+      .querySelector('[data-channel-id="Row 4"]')
+      ?.closest("[data-card-row]")
+      ?.setAttribute("data-card-leaving", "");
+  });
+  expect(screen.queryByRole("button", { name: /unread/ })).toBeNull();
+});
+
 it("never counts a muted conversation past the edge", () => {
   render(<Card rows={5} marks={{ 3: "muted", 4: "dm" }} />);
   layOut();
@@ -370,34 +400,48 @@ it("never counts a muted conversation past the edge", () => {
   for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
   expect(
     screen.getByRole("button", {
-      name: "Show 1 unread conversation below in Work",
+      name: "1 more unread in Work",
     }),
   ).toBeInTheDocument();
 });
 
-it("hands focus to the grip when a focused badge goes because its unread was read elsewhere", async () => {
+it("hands focus to the grip when a focused unread row goes because its unread was read elsewhere", async () => {
   const { rerender } = render(<Card rows={5} marks={{ 3: "mention" }} />);
   layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
-  const badge = screen.getByRole("button", {
-    name: "Show 1 unread conversation below in Work",
+  const unreadRow = screen.getByRole("button", {
+    name: "1 more unread in Work",
   });
-  badge.focus();
+  unreadRow.focus();
   rerender(<Card rows={5} />);
   await act(async () => {});
-  expect(badge).not.toBeInTheDocument();
+  expect(unreadRow).not.toBeInTheDocument();
   expect(grip).toHaveFocus();
 });
 
-it("leaves focus the user moved when a badge goes", async () => {
+it("never hands a focused unread row's focus to See all when it takes the row back", async () => {
+  const { rerender } = render(
+    <Card rows={5} marks={{ 3: "mention" }} onSeeMore={() => {}} />,
+  );
+  layOut();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  screen.getByRole("button", { name: "1 more unread in Work" }).focus();
+  rerender(<Card rows={5} onSeeMore={() => {}} />);
+  await act(async () => {});
+  expect(
+    screen.getByRole("button", { name: /^See all in Work/ }),
+  ).not.toHaveFocus();
+  expect(grip).toHaveFocus();
+});
+
+it("leaves focus the user moved when an unread row goes", async () => {
   const { rerender } = render(<Card rows={5} marks={{ 3: "mention" }} />);
   layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
-  screen
-    .getByRole("button", { name: "Show 1 unread conversation below in Work" })
-    .focus();
+  screen.getByRole("button", { name: "1 more unread in Work" }).focus();
   const elsewhere = screen.getByRole("button", { name: "Row 0" });
   elsewhere.focus();
   rerender(<Card rows={5} />);
@@ -405,29 +449,29 @@ it("leaves focus the user moved when a badge goes", async () => {
   expect(elsewhere).toHaveFocus();
 });
 
-it("hands focus to the grip when the badge is used from the keyboard", () => {
+it("hands focus to the grip when the unread row is used from the keyboard", () => {
   render(<Card rows={5} marks={{ 3: "mention" }} />);
   layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
-  const badge = screen.getByRole("button", {
-    name: "Show 1 unread conversation below in Work",
+  const unreadRow = screen.getByRole("button", {
+    name: "1 more unread in Work",
   });
-  badge.focus();
+  unreadRow.focus();
   // Keyboard activation clicks with no pointer detail.
-  fireEvent.click(badge, { detail: 0 });
-  expect(badge).not.toBeInTheDocument();
+  fireEvent.click(unreadRow, { detail: 0 });
+  expect(unreadRow).not.toBeInTheDocument();
   expect(grip).toHaveFocus();
 });
 
-it("remembers full when the badge opens to the last row", () => {
+it("remembers full when the unread row opens to the last row", () => {
   render(<Card rows={5} marks={{ 4: "dm" }} />);
   const list = layOut();
   const grip = screen.getByRole("separator", { name: "Resize Work" });
   for (const _ of [1, 2]) fireEvent.keyDown(grip, { key: "ArrowUp" });
   fireEvent.click(
     screen.getByRole("button", {
-      name: "Show 1 unread conversation below in Work",
+      name: "1 more unread in Work",
     }),
   );
   expect(list.style.maxHeight).toBe("");

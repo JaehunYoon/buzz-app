@@ -403,8 +403,9 @@ enum Stream {
 /// environment, less any Buzz identity: an agent's key never leaves the app.
 /// `secrets` names native-held secrets, each only for the processes it belongs
 /// to; a secret that is not saved is left unset. `agent-env`, the device's list
-/// then the local agent `env_agent`'s, is set before `env` so the harness's
-/// variables win; the others are set after it.
+/// then the local agent `env_agent`'s and the values of its MCP slots
+/// `mcp_slots`, is set before `env` so the harness's variables win; the
+/// others are set after it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
@@ -425,6 +426,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     secrets: Option<Vec<String>>,
     env_agent: Option<String>,
     version: Option<String>,
+    mcp_slots: Option<Vec<String>>,
 ) -> Result<u64, String> {
     // Any plugin process with either ID conservatively blocks managed deletion
     // app-wide, regardless of program/path. Attachment adapters use these IDs.
@@ -544,6 +546,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
             &app.state(),
             &secrets,
             env_agent.as_deref(),
+            mcp_slots.as_deref().unwrap_or_default(),
             &declared,
             &revision,
             protected,
@@ -1196,6 +1199,8 @@ pub(crate) async fn spawn_environment<R: tauri::Runtime>(
             &app.state(),
             &secrets,
             env_agent,
+            // Its MCP values are named only for the harness that starts the servers.
+            &[],
             declared,
             revision,
             false,

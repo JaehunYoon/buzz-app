@@ -11,7 +11,10 @@ import {
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import closeRequest from "../../../src-tauri/src/close-request.js?raw";
-import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
+import {
+  noAvatarSources,
+  stubAvatarBrowserApis,
+} from "../../features/agents/avatar-testing";
 stubAvatarBrowserApis();
 import {
   act,
@@ -481,6 +484,7 @@ function setup(
     removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
+    ensure: vi.fn(),
     leave: vi.fn(),
     requestCreation: vi.fn(),
     creationRequests: () => [],
@@ -496,6 +500,8 @@ function setup(
     teamUpdateRequests: () => [],
     dismissTeamUpdate: vi.fn(),
     approveTeamUpdate: vi.fn(async () => {}),
+    registerAvatarSource: vi.fn(),
+    avatarSources: noAvatarSources.avatarSources,
     addedTabs: () =>
       linkTab
         ? [

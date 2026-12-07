@@ -32,7 +32,7 @@ import {
 import { withMentionedIds } from "../../features/messages/PreviewText";
 import { activityConversation, useActivityMutes } from "./useActivityMutes";
 import {
-  useChannelList,
+  useChannelRoster,
   useProfileGeneration,
   useRelayConnection,
 } from "../../features/relay/react";
@@ -282,6 +282,7 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
       scope={props.session.scope}
       label="Activity"
       icon={<BellIcon size="1rem" />}
+      navigation={props.navigation}
       // Opening reveals a conversation; reading is earned as it is seen.
       visits={false}
     >
@@ -304,7 +305,7 @@ function InboxList({
   isOpen(target: PageTabTarget): boolean;
 }) {
   const previewId = useId();
-  const list = useChannelList(session.channels);
+  const list = useChannelRoster(session.channels);
   const muted = useActivityMutes(session);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,

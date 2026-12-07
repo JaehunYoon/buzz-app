@@ -43,23 +43,21 @@ function LinkPreviewCard({
   dismiss,
 }: {
   url: string;
-  messageId: string;
+  messageId: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer>;
   renderer: Contribution<LinkPreviewRenderer>;
   open(): boolean;
   dismiss: (() => Promise<void>) | undefined;
 }) {
-  const opener = useTargetOpener(registry, renderer);
+  const opener = useTargetOpener<LinkPreviewRenderer>(registry, renderer);
+  const props = { url, open, opener, dismiss };
+  if (renderer.drafts) {
+    const Preview = renderer.component;
+    return <Preview {...props} messageId={messageId} />;
+  }
+  if (messageId === undefined) return null;
   const Preview = renderer.component;
-  return (
-    <Preview
-      url={url}
-      messageId={messageId}
-      open={open}
-      opener={opener}
-      dismiss={dismiss}
-    />
-  );
+  return <Preview {...props} messageId={messageId} />;
 }
 
 function hostOf(url: string) {
@@ -132,13 +130,17 @@ export function LinkPreviews({
   registry,
   onOpenLink,
   settings,
+  className,
 }: {
   links: readonly PreviewLink[];
-  messageId: string;
+  /** Absent for a draft's links, which draw only renderers that set `drafts`. */
+  messageId?: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer> | undefined;
   onOpenLink(url: string): boolean;
   /** Plugin Settings cards; without them, renderers that need setup draw no card. */
   settings?: LinkPreviewSettings | undefined;
+  /** Added to the group, for a host that bounds where the cards sit. */
+  className?: string | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -155,8 +157,12 @@ export function LinkPreviews({
   }, []);
   const dismissLink = useContext(LinkDismissContext);
   const matched = links.flatMap(({ url, at }) => {
+    // The draft shows the card the sent message will, or none: a renderer
+    // that skips drafts must not hand its link to a catch-all behind it.
     const renderer = resolveMatch(renderers, url);
-    return renderer ? [{ url, at, renderer }] : [];
+    return renderer && (messageId !== undefined || renderer.drafts)
+      ? [{ url, at, renderer }]
+      : [];
   });
   const distinct = [...new Set(matched.map(({ renderer }) => renderer))];
   const identity = distinct.map(contributionKey).join(",");
@@ -235,7 +241,9 @@ export function LinkPreviews({
     // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
     <div
       ref={container}
-      className={styles.previews}
+      className={
+        className ? `${styles.previews} ${className}` : styles.previews
+      }
       role="group"
       aria-label="Link previews"
       tabIndex={-1}

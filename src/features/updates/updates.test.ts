@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   BACKGROUND_UPDATE_CHECK_INTERVAL_MS,
   createUpdates,
+  MOVE_TO_APPLICATIONS,
   UPDATE_DOWNLOAD_TIMEOUT_MS,
   type UpdateHandle,
   type UpdatePlatform,
@@ -97,6 +98,14 @@ it("shows a replacement for a ready update and installs only after a fresh click
   await updates.installAndRelaunch(shown);
   const newer = handle("1.2.4");
   (await check(1)).resolve(newer.update);
+  await vi.waitFor(() =>
+    expect(updates.snapshot()).toEqual({
+      state: "installing",
+      version: "1.2.4",
+      isOlder: false,
+      step: "downloading",
+    }),
+  );
   newer.download.resolve();
   newer.install.resolve();
   await installing;
@@ -302,6 +311,31 @@ it("reports download and install failures and retires a retry when the channel c
   expect(platform.check).toHaveBeenCalledTimes(4);
   expect(second.update.close).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ["MacIntel", MOVE_TO_APPLICATIONS],
+  ["Linux x86_64", "Read-only file system (os error 30)"],
+])(
+  "reports a read-only install location on %s",
+  async (platformName, message) => {
+    vi.stubGlobal("navigator", { platform: platformName });
+    try {
+      const updates = start();
+      const { update, download, install } = handle();
+      (await check(0)).resolve(update);
+      download.resolve();
+      await vi.waitFor(() => expect(state()).toBe("ready"));
+
+      platform.check.mockResolvedValueOnce(null);
+      const installing = updates.installAndRelaunch(updates.snapshot());
+      install.reject("Read-only file system (os error 30)");
+      await installing;
+      expect(updates.snapshot()).toEqual({ state: "error", message });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("stops background checks on dispose without closing an in-flight download", async () => {
   const updates = start();
