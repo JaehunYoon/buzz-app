@@ -11,7 +11,7 @@ import {
 afterEach(() => {
   document.body.innerHTML = "";
 });
-/** Ordinary backlog: bold only, never a destination. */
+/** Ordinary backlog: the row is bold. */
 const unread = '<span data-channel-unread=""></span>';
 /** A DM, mention or followed-thread reply: the row needs you. */
 const needs = '<span data-channel-needs-you=""></span>';
@@ -55,17 +55,18 @@ it("starts from the top for next and the bottom for previous when the open conve
   expect(step("previous")).toBe("c");
 });
 
-it("skips to the nearest conversation that needs you, passing ordinary unread", () => {
+it("skips to the nearest conversation that shows unread, ordinary backlog included", () => {
   sidebar([
     `a:${needs}`,
     `b:${unread}`,
-    "*c",
-    `d:${unread}`,
-    `e:${needs}`,
-    `f:${needs}`,
+    "c",
+    "*d",
+    "e",
+    `f:${unread}`,
+    `g:${needs}`,
   ]);
-  expect(step("next", true)).toBe("e");
-  expect(step("previous", true)).toBe("a");
+  expect(step("next", true)).toBe("f");
+  expect(step("previous", true)).toBe("b");
   sidebar(["a", "*b", "c"]);
   expect(step("next", true)).toBeUndefined();
   expect(step("previous", true)).toBeUndefined();
@@ -74,7 +75,7 @@ it("skips to the nearest conversation that needs you, passing ordinary unread", 
 it("wraps unread stepping past either end", () => {
   sidebar([`a:${needs}`, `b:${unread}`, `c:${needs}`, "*d", "e"]);
   expect(step("next", true)).toBe("a");
-  sidebar(["a", "*b", "c", `d:${needs}`, `e:${needs}`, `f:${unread}`]);
+  sidebar(["a", "*b", "c", `d:${needs}`, `e:${unread}`, "f"]);
   expect(step("previous", true)).toBe("e");
   // The open conversation alone is not a destination, even when unread.
   sidebar(["a", `*b:${needs}`, "c"]);
