@@ -85,7 +85,7 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
@@ -94,9 +94,9 @@ Each line is the main call. Read the types for every field.
 | `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
 | `pluginInstaller` (optional) | Inspect one installed plugin package digest | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)` |
-| `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no Channels conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
+| `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
-| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. Fall back to plain elements when missing. |
+| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). Fall back to plain elements when missing. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 One eligible plugin owner can replace the macOS Dock unread dot with a positive,
@@ -383,6 +383,37 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
   while the panel is mounted. Keep the actions array stable across renders.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
 
+### Menu items
+
+Check `ui.menuItemKinds === true` before passing an item with a `kind` or a
+`description` to `ui.Menu`. Older hosts show every item with a `label` as a
+plain action and drop the rest. An item without a `kind` is an action.
+
+| `kind` | Fields | Notes |
+| --- | --- | --- |
+| `"checkbox"` | `label`, `checked`, `onCheckedChange`, `description?`, `disabled?` | An independent toggle with a check mark |
+| `"radio"` | `label?` or `aria-label`, `value`, `onValueChange`, `options` (`value`, `label`, `description?`, `disabled?`) | One choice; `label` is a heading over the options |
+| `"group"` | `label`, `items` | A heading over related items |
+| `"submenu"` | `label`, `items`, `disabled?` | Opens beside the row by pointer, Enter or the right arrow; the left arrow closes it |
+| `"separator"` | none | A line between groups |
+| `"note"` | `text` | Short supporting text, not an item |
+
+Choosing a checkbox or radio option leaves the menu open so the check mark
+moves; choosing an action closes it. Keep labels unique among their siblings
+and submenus to one level.
+
+```js
+items: [
+  { kind: "submenu", label: "View", items: [
+    { kind: "radio", label: "Order", value: order, onValueChange: setOrder,
+      options: [{ value: "plan", label: "Plan order" }, { value: "attention", label: "Attention first" }] },
+    { kind: "separator" },
+    { kind: "checkbox", label: "Show second line", checked, onCheckedChange: setChecked },
+    { kind: "note", text: "Applies to every task." },
+  ] },
+]
+```
+
 ## Sidebar cards
 
 A card appears in a community's sidebar. Buzz draws its frame: title, icon,
@@ -424,6 +455,13 @@ for inputs and label bounds. Empty output keeps “New chat”; failed or invali
 output also shows a notice. Labels grant no destination or parent authority.
 The full path is readable in Chat settings, including when the title is clipped.
 Channel panels can use `panels.useTabTitle`.
+
+## Embedded New chat
+
+Pass the page's navigation visit and any initial workspace or agent to
+`ctx.conversation.ui.NewChat`. Drafts are shared with Messages. On confirmation,
+`onCreated` reports the chat ID and workspace chosen at Send. Wait for the chat
+and any requested filing before opening it. If `NewChat` is absent, use Messages' `solo-draft` route.
 
 ## Common mistakes
 

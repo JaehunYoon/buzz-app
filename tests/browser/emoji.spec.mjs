@@ -63,11 +63,11 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
     await expect(sentSingleEmoji).toHaveCSS("margin-top", "0px");
     await expect(sentSingleEmoji.locator('img[alt=":party:"]')).toHaveCSS(
       "width",
-      "42px",
+      "48px",
     );
     await expect(sentSingleEmoji.locator('img[alt=":party:"]')).toHaveCSS(
       "height",
-      "42px",
+      "48px",
     );
     expect(
       await sentSingleEmoji.evaluate((message) => {

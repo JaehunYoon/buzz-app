@@ -1,4 +1,5 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
+import { hasMember } from "../relay/membership";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -75,7 +76,11 @@ import {
   SIDES,
 } from "./community-config";
 import { headFields, type Saved } from "./config-writes";
-import { importedTeamId as syncedTeamId } from "./config-channels";
+import {
+  agentSubject,
+  createConfigChannels,
+  importedTeamId as syncedTeamId,
+} from "./config-channels";
 import {
   SyncedTeams,
   teamArtifact,
@@ -122,7 +127,12 @@ import {
   settingsProposalProblem,
 } from "./settings-proposal";
 import { nativeRelayInfo } from "../relay/native";
-import { AgentRunners, type Connection, TIMEOUT_LIMIT_MS } from "./runner";
+import {
+  AgentRunners,
+  type Connection,
+  type Revision,
+  TIMEOUT_LIMIT_MS,
+} from "./runner";
 import {
   workspaceLookups,
   type WorkspaceInventory,
@@ -317,6 +327,19 @@ import { soloChat } from "./solo-chat";
 import { localSkills } from "./local-skills";
 import { COMMUNITY_SESSION } from "../agent-harness/session-scope";
 import {
+  addWritten,
+  agentSender,
+  attentionChanges,
+  mirrored,
+  ownerSender,
+  pendingSet,
+  publishChanges,
+  relayAttention,
+  type AttentionSet,
+  type RelayAttention,
+  type Written,
+} from "./attention-relay";
+import {
   readCheckpoints,
   splitLegacyCheckpoints,
   writeCheckpoints,
@@ -400,6 +423,14 @@ export type Agent<Config = unknown> = Readonly<{
   /** Whether its watches and timers wake it: true while a plugin shows
    * Attention. Off keeps every object. */
   attentionEnabled: boolean;
+  /** Attention is shown, but its attention is on the relay and this session
+   * has not read its complete set yet: its watches and timers wait, and each
+   * watch keeps its checkpoint, so it catches up from there once the set is
+   * read. Attention off would move each checkpoint to now instead. */
+  attentionPending?: true;
+  /** Why the attention shown may not be its current attention: on the relay,
+   * while this device is still reading it or can't. */
+  attentionProblem?: string;
   /** Its type's settings, the same in each of its communities. */
   config: Config;
   /** The synced head each synced side's editor opens; Save revises it. */
@@ -1401,6 +1432,9 @@ export type AgentType<Config = unknown> = {
     agent: Agent<Config>,
     options: Readonly<{ since: number; signal: AbortSignal }>,
   ): Promise<readonly SessionUsage[]>;
+  /** How many days back, today included, `usage` can still read: the
+   * harness deletes older sessions. Absent, it keeps them all. */
+  usageDays?: number;
   /** The settings that sync across devices and how they merge into this
    * device's config. Without it, the type's settings never sync. */
   syncedSettings?: Readonly<{
@@ -2279,6 +2313,10 @@ export type Agents = {
    * one, with the same key, name, type and settings; its attention and
    * conversations here are its own. */
   join(agent: AgentKey): Promise<Ported>;
+  /** Signs the agent in to the selected community, by publishing its profile
+   * there as it, unless that is done. Until it signs in there, the relay does
+   * not know whose agent it is. */
+  ensure(pubkey: string): Promise<void>;
   /** Takes the agent out of its community, as Delete does, and keeps it in
    * its others. Refused for its last one, which only Delete leaves. */
   leave(agent: AgentKey): Promise<void>;
@@ -2443,6 +2481,9 @@ const serializable = (value: unknown) => {
 };
 /** Bounds one cleanup attempt, whose relay steps otherwise wait on the outbox. */
 const CLEANUP_TIMEOUT_MS = 60_000;
+/** How long this device's own relay attention writes show before a set
+ * from the relay must show them. */
+const WRITTEN_MS = 60_000;
 const TIMER_TICK_MS = 5_000;
 /** How often a failed connection to an unselected community is tried again. */
 const RETRY_MS = 30_000;
@@ -2512,14 +2553,19 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
         };
     }
   }
-  // As the spec's writer: an Interest stays while anything still uses it.
+  // As the spec's writer: an Interest stays while anything still uses it,
+  // a skipped watch too, which would otherwise run without it.
+  const uses = [
+    ...Object.values(next.attention),
+    ...Object.values(next.skipped ?? {}),
+  ].map(({ value }) => value as { type?: unknown; interest_id?: unknown });
   for (const [slug, value] of Object.entries(change.attention ?? {})) {
     const id = parseSlug(slug)?.id;
     if (value !== null || !slug.startsWith("interest/") || !id) continue;
     if (
-      Object.values(next.attention).some(
-        (object) =>
-          object.value.type !== "interest" && object.value.interest_id === id,
+      uses.some(
+        (value) =>
+          value && value.type !== "interest" && value.interest_id === id,
       )
     )
       throw new Error(
@@ -2969,6 +3015,19 @@ export class AgentsService extends Service implements Agents {
   private readonly configStore: AgentConfigStore;
   /** Each bound community's config channels, while config sync is on. */
   private readonly communityConfigs = new Map<string, CommunityConfig>();
+  /** The relay attention of each agent whose attention is stored there, for
+   * the binding it reads through. */
+  private readonly relayAttention = new Map<
+    AgentKey,
+    { relay: RelayAttention; binding: Binding }
+  >();
+  /** Agents whose relay attention has shown a complete set in this session. */
+  private readonly attentionLive = new Set<AgentKey>();
+  /** What this device's relay writes of each agent's attention replaced,
+   * by slug, until a set shows each or a minute after it was written: a
+   * removed record's removal looks the same in a set as a set made before it
+   * was created. */
+  private readonly attentionWritten = new Map<AgentKey, Written>();
   /** Origins whose presence is being sent. */
   private announcing = new Set<string>();
 
@@ -3317,17 +3376,25 @@ export class AgentsService extends Service implements Agents {
         if (!member) throw new Error("No such agent on this device");
         return this.recordOf(member);
       },
-      change: async (key, apply) => {
-        const record = await this.change(key, () => {
-          const member = this.liveMember(key);
-          if (!member) throw new Error("No such agent on this device");
-          // In turn, so this is the newest saved record.
-          return apply(this.recordOf(member));
-        });
+      change: async (key, apply, checked, revision) => {
+        const record = await this.change(
+          key,
+          () => {
+            const member = this.liveMember(key);
+            if (!member) throw new Error("No such agent on this device");
+            // In turn, so this is the newest saved record.
+            return apply(this.recordOf(member));
+          },
+          undefined,
+          "agent",
+          checked,
+          revision,
+        );
         if (!record) throw new Error("No such agent on this device");
         return record;
       },
       changing: (key) => this.changing.has(key),
+      revision: (key, slug) => this.attentionRevision(key, slug),
       timers: (key) => this.timersOf(key),
       progress: (key, ran) => this.progress(key, ran),
       start: async (agent) => {
@@ -5197,8 +5264,10 @@ export class AgentsService extends Service implements Agents {
       {
         completed: (key, object) =>
           sourceCompleted(this.records[key]?.sourceRuns, object),
-        finish: (key, object) => this.runners.completeSource(key, object),
-        emit: (key, object, text, current) => {
+        finish: (key, object, revision) =>
+          this.runners.completeSource(key, object, revision),
+        revision: (key, slug) => this.attentionRevision(key, slug),
+        emit: (key, object, text, current, revision) => {
           const agent = this.state.running.find((agent) => agent.key === key);
           if (
             !agent?.attentionEnabled ||
@@ -5222,6 +5291,7 @@ export class AgentsService extends Service implements Agents {
             },
             object,
             current,
+            revision,
           );
         },
       },
@@ -6802,8 +6872,12 @@ export class AgentsService extends Service implements Agents {
       own.watchEnabled ||
       own.attentionEnabled !== undefined
     )
-      await this.change(key, (saved) =>
-        changed(saved ?? this.recordOf(identity), own),
+      await this.change(
+        key,
+        (saved) => changed(saved ?? this.recordOf(identity), own),
+        undefined,
+        own.attention || own.watchEnabled ? "owner" : undefined,
+        true,
       );
     const picture =
       change.picture === undefined ? undefined : change.picture || null;
@@ -8000,6 +8074,7 @@ export class AgentsService extends Service implements Agents {
           pubkey,
           signal,
         );
+        await this.leaveAttention(binding, pubkey, signal);
         if (deleting && member.key === pubkey) {
           // Home can reconnect while another community's departure awaits,
           // before its new coordinator is up.
@@ -8030,6 +8105,40 @@ export class AgentsService extends Service implements Agents {
     // So the community's agent choices no longer offer it.
     await binding.session.agentChoices.refresh(true, { fresh: true });
     return "done";
+  }
+
+  /** Takes the agent out of its attention channel in this community, if
+   * its owner here made one. The channel and its records stay its owner's;
+   * the agent added again runs nothing from them until it is let back in. */
+  private async leaveAttention(
+    binding: Binding,
+    pubkey: string,
+    signal: AbortSignal,
+  ) {
+    const channels = attentionChannels(binding);
+    if (!channels || !binding.session.channels.findLabeled) return;
+    // A relay without NIP-CL holds no system channel, so none to leave.
+    if (binding.session.channels.channelIdentity?.() === false) return;
+    const found = await channels.find(
+      "agent-attention",
+      agentSubject(pubkey),
+      signal,
+    );
+    // An archived channel takes no member change, so leaving never waits
+    // on one its owner archived.
+    if (!found?.members?.includes(pubkey) || found.archived) return;
+    const left = await channels.removeMember(found.id, pubkey);
+    if (left.status === "confirmed") return;
+    // A removal whose answer was lost may still have applied: the roster
+    // decides.
+    const after =
+      left.status === "uncertain"
+        ? await channels.find("agent-attention", agentSubject(pubkey), signal)
+        : found;
+    if (after?.members?.includes(pubkey))
+      throw new Error(
+        `It is still in its attention channel: ${left.error ?? "the change failed"}`,
+      );
   }
 
   memberships(pubkey: string) {
@@ -8146,6 +8255,16 @@ export class AgentsService extends Service implements Agents {
       this.reclaiming.delete(target);
     }
   }
+  async ensure(pubkey: string): Promise<void> {
+    const native = this.native;
+    if (!native) throw new Error("Agents run only in the desktop app");
+    const { origin } = this.selectedBinding();
+    const member = this.liveRows(pubkey).find(
+      (row) => originOf(row.relay) === origin,
+    );
+    if (!member) throw new Error("That agent is not in this community");
+    await native.publishProfile(member);
+  }
   leave(key: AgentKey): Promise<void> {
     const running = this.leaving.get(key);
     if (running) return running;
@@ -8187,6 +8306,7 @@ export class AgentsService extends Service implements Agents {
           skipped: _,
           timers: __,
           attentionEnabled: ___,
+          attentionStorage: ____,
           ...rest
         } = saved;
         return { ...rest, attention: {} };
@@ -9055,19 +9175,124 @@ export class AgentsService extends Service implements Agents {
    * nothing. The owner and the agent see a change once it is saved, and the
    * promise settles then. When the save fails, the promise rejects and they
    * keep the saved record, so a form keeps its unsaved changes. `saved`
-   * runs as the change is shown, before anyone is told. */
+   * runs as the change is shown, before anyone is told. `writer` signs an
+   * attention change of an agent whose attention is on the relay: the change
+   * applies to a fresh read of it, and is saved there before here. A
+   * `checked` change, an explicit write, reads fresh even when it changes no
+   * object, so its checks never pass against an old mirror; run state alone
+   * saves here, even offline. */
   private change(
     key: AgentKey,
     apply: (
       record: AgentRecord | undefined,
     ) => AgentRecord | null | Promise<AgentRecord | null>,
     saved?: (record: AgentRecord | null) => void,
+    writer?: "agent" | "owner",
+    checked?: boolean,
+    revision?: Revision,
   ): Promise<AgentRecord | null> {
+    // An unreadable record is removed only at the revision shown when the
+    // change was asked for, never at one that replaced it since, even while
+    // an earlier change holds the queue (Writing attention).
+    const shown = this.relayAttention.get(key)?.relay.current()?.heads;
     this.changing.set(key, (this.changing.get(key) ?? 0) + 1);
     return this.queued(key, async () => {
       try {
-        const base = this.records[key];
-        const next = await apply(base);
+        let base = this.records[key];
+        const onRelay = !!writer && base?.attentionStorage === "relay";
+        const skipped = base?.skipped ?? {};
+        /** Reads the set fresh (Writing attention, steps 1 and 2): what it
+         * found shows, even when the change then fails. */
+        const read = async (from: AgentRecord) => {
+          const relay = this.relayWriter(key, writer as "agent" | "owner");
+          const set = await relay.attention.read();
+          const fresh = mirrored(from, set);
+          if (fresh !== from) {
+            await this.commit(key, from, fresh);
+            this.update();
+          }
+          return { relay, set, fresh };
+        };
+        // An explicit write is checked against the fresh set, never the
+        // mirror, so it runs once, on that set.
+        let early: Awaited<ReturnType<typeof read>> | undefined;
+        if (onRelay && checked && base) {
+          early = await read(base);
+          base = early.fresh;
+        }
+        let next = await apply(base);
+        // Only a change to its objects goes to the relay; run state stays
+        // here, so it saves even when the relay can't be reached.
+        if (
+          onRelay &&
+          base &&
+          next &&
+          (checked || attentionChanges(base, next).length)
+        ) {
+          let fresh = early;
+          if (!fresh) {
+            fresh = await read(base);
+            if (fresh.fresh !== base) {
+              base = fresh.fresh;
+              next = await apply(base);
+            }
+          }
+          const { relay, set } = fresh;
+          // Only one still there when read: a record deleted elsewhere
+          // since is not this change's removal.
+          const removed = Object.keys(skipped).filter(
+            (slug) =>
+              (base?.skipped?.[slug] || base?.attention[slug]) &&
+              !next?.skipped?.[slug] &&
+              !next?.attention[slug],
+          );
+          if (removed.some((slug) => set.heads[slug]?.id !== shown?.[slug]?.id))
+            throw new Error(
+              "This record changed in its community. Review it and try again.",
+            );
+          // A runtime removal applies only to the revision its run started
+          // from. Another head is a new registration, even with the same
+          // value: it keeps none of the old one's run state.
+          const head = revision && set.heads[revision.slug]?.id;
+          if (revision && head !== revision.head) {
+            const object = base.attention[revision.slug];
+            next =
+              object && head && revision.head
+                ? setAttention(base, revision.slug, object.value)
+                : base;
+          }
+          const changes = next ? attentionChanges(base, next) : [];
+          const replaced = await publishChanges(relay.io, set, changes);
+          // Kept with earlier writes: the live view can be behind this read.
+          if (replaced.size) {
+            const at = Date.now();
+            this.attentionWritten.set(
+              key,
+              addWritten(this.attentionWritten.get(key), replaced, at),
+            );
+            // With the channel idle no new set comes, so the current one is
+            // applied again when the minute ends: a write another member
+            // undid meanwhile stops showing and running here.
+            const entry = relay.attention;
+            setTimeout(() => {
+              if (this.relayAttention.get(key)?.relay !== entry) return;
+              const written = this.attentionWritten.get(key);
+              // Its minute is over, even when the timer fires a little early;
+              // a later write of a slug keeps its own minute.
+              const left = new Map(written);
+              for (const [slug, { at: when }] of left)
+                if (when === at) left.delete(slug);
+              if (!written || left.size === written.size) return;
+              if (left.size) this.attentionWritten.set(key, left);
+              else this.attentionWritten.delete(key);
+              const current = entry.current();
+              if (current)
+                void this.applyRelaySet(key, current).catch((error) =>
+                  console.warn(`Agent ${key} attention not applied`, error),
+                );
+            }, WRITTEN_MS);
+          }
+        }
         await this.commit(key, base, next);
         saved?.(next);
         this.update();
@@ -9196,6 +9421,157 @@ export class AgentsService extends Service implements Agents {
     );
     return [...agents, ...[...unnamed].map((pubkey) => ({ pubkey }))];
   }
+  /** Whether its watches and timers wake it: while a plugin shows Attention,
+   * and, for attention on the relay, once this session has its complete set. */
+  private attentionRuns(key: AgentKey, record: AgentRecord) {
+    return (
+      this.attentionShown() &&
+      (record.attentionStorage !== "relay" || this.attentionLive.has(key))
+    );
+  }
+  /** Whether its watches and timers wait for this session to read its
+   * attention on the relay; they run once it is read. */
+  private attentionPending(key: AgentKey, record: AgentRecord) {
+    return (
+      this.attentionShown() &&
+      record.attentionStorage === "relay" &&
+      !this.attentionLive.has(key) &&
+      // Without a channel it can use, nothing waits: nothing runs.
+      !this.relayAttention.get(key)?.relay.lost()
+    );
+  }
+  /** Why its attention on the relay is not current here, if it is not
+   * (Reading attention, step 5): it is not read yet, can't be read, or may be stale. */
+  private attentionProblem(key: AgentKey, record: AgentRecord) {
+    if (record.attentionStorage !== "relay") return undefined;
+    const relay = this.relayAttention.get(key)?.relay;
+    if (!relay)
+      return "This agent's attention is on its community; connect to read it";
+    return (
+      relay.problem() ??
+      (this.attentionLive.has(key)
+        ? undefined
+        : "Reading this agent's attention from its community")
+    );
+  }
+  /** Keeps one relay attention for each live agent whose attention is on the
+   * relay, through its community's binding. */
+  private reconcileAttention(identities: readonly Member[]) {
+    const wanted = new Map<AgentKey, { identity: Member; binding: Binding }>();
+    for (const identity of identities) {
+      const binding = this.bindingOf(identity);
+      if (
+        !identity.deleting &&
+        binding &&
+        this.alive(identity) &&
+        this.recordOf(identity).attentionStorage === "relay"
+      )
+        wanted.set(identity.key, { identity, binding });
+    }
+    for (const [key, entry] of this.relayAttention)
+      if (wanted.get(key)?.binding !== entry.binding) {
+        entry.relay.dispose();
+        this.relayAttention.delete(key);
+        this.attentionLive.delete(key);
+        this.attentionWritten.delete(key);
+      }
+    const native = this.native;
+    for (const [key, { identity, binding }] of wanted) {
+      const { session } = binding;
+      const channels = attentionChannels(binding);
+      if (this.relayAttention.has(key) || !native || !channels) continue;
+      const relay = relayAttention({
+        agent: identity.pubkey,
+        find: (signal) =>
+          channels.find(
+            "agent-attention",
+            agentSubject(identity.pubkey),
+            signal,
+          ),
+        artifactSync: session.artifactSync,
+        sync: (filter) => session.artifacts.sync(filter),
+        follow: (channel, changed, revoked) =>
+          session.artifacts.follow([channel], changed, () => revoked()),
+        changed: (set) =>
+          void this.applyRelaySet(key, set).then(
+            () => {
+              if (this.relayAttention.get(key)?.relay !== relay) return;
+              // A set dropped while it was applied runs nothing: a resync or
+              // lost access since then cleared it (Reading attention, step 5).
+              if (relay.current() !== set) return;
+              if (this.attentionLive.has(key)) return;
+              this.attentionLive.add(key);
+              this.update();
+            },
+            (error) =>
+              console.warn(`Agent ${key} attention not applied`, error),
+          ),
+        reported: () => {
+          // A dropped set runs nothing until a new one is applied.
+          if (this.relayAttention.get(key)?.relay === relay && !relay.current())
+            this.attentionLive.delete(key);
+          this.update();
+        },
+        signal: binding.controller.signal,
+      });
+      this.relayAttention.set(key, { relay, binding });
+    }
+  }
+  /** Mirrors `set` into the agent's record, still showing this device's
+   * writes it does not show yet, until a minute after they were written. */
+  private applyRelaySet(key: AgentKey, set: AttentionSet) {
+    return this.change(key, (saved) => {
+      // A record that moved off the relay, or is gone, stays as it is.
+      if (saved?.attentionStorage !== "relay") return saved as AgentRecord;
+      // Nor does a set dropped or replaced while this change waited its turn.
+      if (this.relayAttention.get(key)?.relay.current() !== set) return saved;
+      const now = Date.now();
+      const written = new Map(
+        [...(this.attentionWritten.get(key) ?? [])].filter(
+          ([, { at }]) => now - at < WRITTEN_MS,
+        ),
+      );
+      const shown = pendingSet(set, saved, written);
+      for (const slug of shown.settled) written.delete(slug);
+      if (written.size) this.attentionWritten.set(key, written);
+      else this.attentionWritten.delete(key);
+      return mirrored(saved, shown.set);
+    });
+  }
+  /** The relay head of `slug` in the agent's attention, when it is on the
+   * relay: this device's own write until the live set shows it. */
+  private attentionRevision(key: AgentKey, slug: string) {
+    if (this.records[key]?.attentionStorage !== "relay") return undefined;
+    const head = this.relayAttention.get(key)?.relay.current()?.heads[slug]?.id;
+    const own = this.attentionWritten.get(key)?.get(slug);
+    return own?.heads.includes(head) ? own.head : head;
+  }
+  /** The relay attention an attention change of `key` saves to, and how
+   * `writer` signs it there; throws when it can't be saved now. */
+  private relayWriter(key: AgentKey, writer: "agent" | "owner") {
+    const entry = this.relayAttention.get(key);
+    const identity = this.liveMember(key);
+    const native = this.native;
+    if (!entry || !identity || !native)
+      throw new Error(
+        "This agent's attention is on its community; connect to change it",
+      );
+    const { session, controller } = entry.binding;
+    const read = session.snapshotRead;
+    const artifacts = session.configArtifactWriter;
+    if (!read || (writer === "owner" && !artifacts))
+      throw new Error("This community can't save attention");
+    return {
+      attention: entry.relay,
+      io: {
+        read,
+        send:
+          writer === "owner" && artifacts
+            ? ownerSender(artifacts, controller.signal)
+            : agentSender((event) => native.publish(identity, event)),
+      },
+    };
+  }
   /** The membership of this key, unless it was deleted. */
   private liveMember(key: AgentKey) {
     return this.identities.find(
@@ -9295,6 +9671,7 @@ export class AgentsService extends Service implements Agents {
   private view(identity: Member, record: AgentRecord): Agent {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
+    const attentionProblem = this.attentionProblem(identity.key, record);
     return Object.freeze({
       key: identity.key,
       pubkey: identity.pubkey,
@@ -9312,7 +9689,11 @@ export class AgentsService extends Service implements Agents {
       timers: record.timers ?? EMPTY,
       ...(record.sourceRuns ? { sourceRuns: record.sourceRuns } : {}),
       attentionHistory: record.attentionHistory,
-      attentionEnabled: this.attentionShown(),
+      attentionEnabled: this.attentionRuns(identity.key, record),
+      ...(this.attentionPending(identity.key, record) && {
+        attentionPending: true,
+      }),
+      ...(attentionProblem && { attentionProblem }),
       config: editor?.config ?? record.config,
       ...(editor && { configBase: editor.base }),
       ...(editor?.problem && { configProblem: editor.problem }),
@@ -9947,6 +10328,8 @@ export class AgentsService extends Service implements Agents {
   private update() {
     let notified = false;
     const identities = this.identities.filter((identity) => !identity.deleted);
+    // First, so the views show each relay attention's state.
+    this.reconcileAttention(identities);
     const alive: Agent[] = [];
     for (const identity of identities) {
       if (!this.alive(identity)) continue;
@@ -9976,7 +10359,11 @@ export class AgentsService extends Service implements Agents {
           prior.timers === (record.timers ?? EMPTY) &&
           prior.sourceRuns === record.sourceRuns &&
           prior.attentionHistory === record.attentionHistory &&
-          prior.attentionEnabled === this.attentionShown() &&
+          prior.attentionEnabled === this.attentionRuns(identity.key, record) &&
+          !!prior.attentionPending ===
+            this.attentionPending(identity.key, record) &&
+          prior.attentionProblem ===
+            this.attentionProblem(identity.key, record) &&
           sameConfig(prior, editor?.config ?? record.config, editor?.base) &&
           prior.configProblem === editor?.problem &&
           prior.archiveUnchecked === this.archiveUnchecked(identity.key) &&
@@ -10229,7 +10616,7 @@ export class AgentsService extends Service implements Agents {
   ): boolean | undefined {
     const summary = this.channelOf(agent, event);
     if (summary?.cached) return undefined;
-    return !!summary?.members?.includes(agent.pubkey);
+    return hasMember(summary?.members, agent.pubkey);
   }
   /** Whether the agent may read the event's channel: it is in it, or the
    * channel is public, as its relay-signed metadata says, and neither hidden
@@ -10404,4 +10791,17 @@ function sameTeam(copy: Team, local: Team) {
     copy.members.length === local.members.length &&
     local.members.every((pubkey) => copy.members.includes(pubkey))
   );
+}
+
+/** The NIP-AP channels this session's viewer made: an agent's attention
+ * channel is found from its owner, the one who made it (Find). */
+function attentionChannels(binding: Binding) {
+  const { session } = binding;
+  if (!session.relayAuthor) return undefined;
+  return createConfigChannels(session, binding.viewer, {
+    read:
+      session.snapshotRead ??
+      (() => Promise.reject(new Error("Relay reads are unavailable"))),
+    relayAuthor: session.relayAuthor,
+  });
 }

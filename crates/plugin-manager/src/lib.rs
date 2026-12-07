@@ -1488,6 +1488,29 @@ impl Manager {
         }
         atomic_write(&self.root.join("registry.json"), &bytes)
     }
+    /// The artifact's `minBuzzVersion`, kept beside it because `registry.json`
+    /// cannot hold it (see `Installed`), so the catalog can report it cheaply.
+    fn min_buzz_version_path(&self, id: &str, revision: &str) -> PathBuf {
+        self.root
+            .join("artifacts")
+            .join(id)
+            .join(format!("{revision}.min-buzz-version"))
+    }
+    fn save_min_buzz_version(&self, manifest: &Manifest, revision: &str) -> Result<()> {
+        // An artifact's revision is its hash, so an existing file is already right.
+        match &manifest.min_buzz_version {
+            Some(version) => atomic_write(
+                &self.min_buzz_version_path(&manifest.id, revision),
+                version.as_bytes(),
+            ),
+            None => Ok(()),
+        }
+    }
+    fn saved_min_buzz_version(&self, id: &str, revision: &str) -> Option<String> {
+        fs::read_to_string(self.min_buzz_version_path(id, revision))
+            .ok()
+            .filter(|version| BuzzVersion::release(version).is_some())
+    }
     fn artifact_path(&self, id: &str, revision: &str) -> PathBuf {
         self.root
             .join("artifacts")
@@ -1574,8 +1597,12 @@ impl Manager {
             } else {
                 None
             };
+            let manifest = Manifest {
+                min_buzz_version: self.saved_min_buzz_version(&id, &p.current),
+                ..p.manifest
+            };
             plugins.push(PluginInfo {
-                manifest: p.manifest,
+                manifest,
                 source: "external",
                 enabled: p.enabled,
                 update_checks: p.update_checks,
@@ -1665,6 +1692,7 @@ impl Manager {
             }
         });
         atomic_write(&self.artifact_path(&manifest.id, &revision), bytes)?;
+        self.save_min_buzz_version(&manifest, &revision)?;
         registry.installed.insert(
             manifest.id.clone(),
             Installed {
@@ -1861,6 +1889,7 @@ impl Manager {
                 plugin.current_signature.clone()
             };
             atomic_write(&self.artifact_path(&manifest.id, &revision), &release.bytes)?;
+            self.save_min_buzz_version(&manifest, &revision)?;
             plugin.manifest = manifest;
             plugin.current = revision;
             plugin.current_signature = release.signature;
@@ -3716,6 +3745,8 @@ mod tests {
         // The registry never saves the field, so a Buzz from before it can still read it.
         let registry = fs::read_to_string(manager.storage_root().join("registry.json")).unwrap();
         assert!(!registry.contains("minBuzzVersion"), "{registry}");
+        // The catalog still reports it, from beside the artifact.
+        assert_eq!(current.manifest.min_buzz_version.as_deref(), Some("1.4.0"));
 
         // After an update to Buzz it installs, and a later downgrade still lists it:
         // an installed manifest is not rechecked against the running Buzz.
@@ -3723,8 +3754,20 @@ mod tests {
             .unwrap()
             .with_buzz_version("1.5.0-beta.2");
         newer.install(&source).unwrap();
-        assert_ne!(installed(&newer).unwrap().revision, first);
+        let updated = installed(&newer).unwrap();
+        assert_ne!(updated.revision, first);
+        assert_eq!(updated.manifest.min_buzz_version.as_deref(), Some("1.5.0"));
         assert!(installed(&manager).is_some());
+    }
+
+    fn plugin_info(manager: &Manager) -> super::PluginInfo {
+        manager
+            .catalog()
+            .unwrap()
+            .plugins
+            .into_iter()
+            .find(|plugin| plugin.manifest.id == "example.page")
+            .unwrap()
     }
 
     #[test]
@@ -3760,6 +3803,10 @@ mod tests {
         let newer = open("1.5.0");
         install(&newer, "1.5.0");
         let current = install(&newer, "1.0.0");
+        assert_eq!(
+            plugin_info(&newer).manifest.min_buzz_version.as_deref(),
+            Some("1.0.0")
+        );
         let older = open("1.4.0");
         let error = older.change("rollback", "example.page").err().unwrap();
         assert!(error.contains("needs Buzz 1.5.0 or later"), "{error}");
@@ -3773,7 +3820,18 @@ mod tests {
         assert_eq!(plugin.revision, current);
         assert!(plugin.previous.is_some());
         // The Buzz it needs can still roll back.
-        newer.change("rollback", "example.page").unwrap();
+        let rolled_back = newer
+            .change("rollback", "example.page")
+            .unwrap()
+            .plugins
+            .into_iter()
+            .find(|plugin| plugin.manifest.id == "example.page")
+            .unwrap();
+        // The catalog reports the restored revision's minimum.
+        assert_eq!(
+            rolled_back.manifest.min_buzz_version.as_deref(),
+            Some("1.5.0")
+        );
     }
 
     #[test]

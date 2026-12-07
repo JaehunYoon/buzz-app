@@ -38,6 +38,13 @@ vi.mock("../relay/outbox-storage", () => ({
   purgeOutboxStorage: (scope: string) => record("outbox", scope),
 }));
 
+vi.mock("../agents/session-usage", () => ({
+  purgeUsageCache: (scope: string) =>
+    typeof indexedDB === "undefined"
+      ? Promise.resolve()
+      : record("usage", scope),
+}));
+
 vi.mock("../messages/solo-model-picks-storage", () => ({
   purgeSoloModelPicks: (scope: string) =>
     typeof indexedDB === "undefined"
@@ -151,6 +158,7 @@ it("purges the relay's heads, read state and outbox for the exact partition, in 
     ["heads.clear"],
     ["heads.close"],
     ["saved images", origin],
+    ["usage", `${origin}:${viewer}`],
     ["read state", `${origin}:${viewer}`],
     ["outbox", `${origin}:${viewer}`],
     ["artifacts", viewer, origin],
@@ -190,6 +198,7 @@ it("reports each failed relay store by name, closes heads and still clears the o
     "heads.clear",
     "heads.close",
     "saved images",
+    "usage",
     "read state",
     "outbox",
     "artifacts",

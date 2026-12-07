@@ -15,8 +15,8 @@ import { apply as applyGoose } from "../goose/index";
 import { apply as applyPi } from "../pi/index";
 
 vi.mock("./launcher", () => ({
-  // Buzz's file commands are the launcher's own tests'; these start steps
-  // by name, as the launcher does.
+  // Buzz's file commands are the launcher's own tests'; these start its
+  // processes by name.
   codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
     host.spawn && {
       spawn: host.spawn.bind(host),
@@ -30,6 +30,21 @@ vi.mock("./usage", async (original) => ({
   ...(await original<typeof import("./usage")>()),
   readUsage: vi.fn(async () => []),
 }));
+/** The persistent usage cache, as main's IndexedDB keeps it across restarts. */
+const persisted = vi.hoisted(
+  () => new Map<string, { stamp: string; value: unknown }>(),
+);
+vi.mock("../../features/agents/session-usage", async (original) => ({
+  ...(await original<typeof import("../../features/agents/session-usage")>()),
+  usageCache: () => ({
+    purged: false,
+    load: async (_harness: string, prefix: string) =>
+      new Map([...persisted].filter(([key]) => key.startsWith(prefix))),
+    save: (_harness: string, key: string, stamp: string, value: unknown) => {
+      persisted.set(key, { stamp, value });
+    },
+  }),
+}));
 
 beforeEach(() => {
   desktop.tauri = true;
@@ -37,6 +52,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   localStorage.clear();
+  persisted.clear();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -45,6 +62,7 @@ function applied(
   binding?: AgentExecutionBinding,
   applyType = apply,
   storage = localStore(localStorage),
+  host: object = { spawn: vi.fn(), readFile: vi.fn() },
 ) {
   let type: AgentType | undefined;
   const subscribe = () => () => undefined;
@@ -52,7 +70,7 @@ function applied(
     agentProtection: { registerModels: vi.fn() },
     settingsCards: { register: vi.fn() },
     pluginOwner: { id: "buzz.codex", revision: "r1" },
-    host: { spawn: vi.fn(), readFile: vi.fn(), request: vi.fn() },
+    host: { request: vi.fn(), ...host },
     agents: {
       executionBinding: () => binding,
       inspectExecution: async () => binding,

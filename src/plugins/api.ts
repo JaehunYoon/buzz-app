@@ -86,13 +86,12 @@ export type PluginManifest = Readonly<{
     /** The plugin may read files with `host.readFile` and resolve
      * directories with `host.resolveDirectory`, with the user's own access. */
     files?: boolean;
-    /** A bundled plugin may write, copy, link and remove files with
-     * `host.writeFile`, `host.copyFile`, `host.link`, `host.removeFile` and
-     * `host.deletePrivate`. No write follows a link. Needs `files`; bundled
+    /** A bundled plugin may write, copy, link and remove files with the
+     * host's bundled-only file writes (`HostFileWrites`). No write follows a link. Needs `files`; bundled
      * plugins only. */
     fileWrites?: boolean;
     /** Buzz's private folders, by name, that a bundled plugin's
-     * `host.deletePrivate` may delete in. Needs `fileWrites`; bundled plugins only. */
+     * `deletePrivate` may delete in. Needs `fileWrites`; bundled plugins only. */
     privateFolders?: readonly string[];
     /** Pathless temporary saves in host-selected private storage; no read access. */
     managedFiles?: boolean;

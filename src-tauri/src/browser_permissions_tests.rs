@@ -236,6 +236,8 @@ fn native_command_permissions_isolate_webviews() {
         "notification_permission_state",
         #[cfg(target_os = "macos")]
         "request_notification_access",
+        #[cfg(target_os = "macos")]
+        "open_notification_settings",
         "dock_permission",
         "unread_indicator_set",
         "keep_awake_set",

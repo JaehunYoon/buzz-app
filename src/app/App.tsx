@@ -27,7 +27,7 @@ import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
-import { PluginUpdates } from "./PluginUpdates";
+import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
@@ -1039,6 +1039,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           launchers={
             <>
               <UpdateAction updates={services.updates} />
+              <PluginUpdateAction />
               <PanelLaunchers
                 panels={launcher.available}
                 selected={selectedPanel}

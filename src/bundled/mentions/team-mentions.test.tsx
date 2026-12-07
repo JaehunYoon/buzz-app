@@ -74,6 +74,8 @@ function fixture({
   const people = Array.from({ length: count }, (_, i) => ({
     pubkey: (i + 1).toString(16).padStart(64, "0"),
     name: `Person ${String(i).padStart(2, "0")}`,
+    // A team's recipients carry the chooser's agent evidence.
+    agent: true as const,
   }));
   const agent = people[0];
   if (!agent) throw new Error("Fixture needs at least one person");
@@ -320,7 +322,9 @@ it("late teams preserve the highlighted recipient and all 50 installed people", 
       "Person 49",
     );
     press("Enter");
-    expect(replace.mock.lastCall?.[0]).toEqual({ mention: h.people[49] });
+    // Picked as a person, Person 49 carries no agent evidence.
+    const { agent: _, ...person } = h.people[49] ?? {};
+    expect(replace.mock.lastCall?.[0]).toEqual({ mention: person });
     expect(screen.queryByText(/Narrow your search/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -423,8 +427,8 @@ it("a team pick in an agents-only audience replaces the audience with the team",
     await waitFor(() => expect(team).toBeEnabled());
     await user.click(team);
     const [first, second] = [
-      { pubkey: "1".padStart(64, "0"), name: "Person 00" },
-      { pubkey: "2".padStart(64, "0"), name: "Person 01" },
+      { pubkey: "1".padStart(64, "0"), name: "Person 00", agent: true },
+      { pubkey: "2".padStart(64, "0"), name: "Person 01", agent: true },
     ];
     expect(only).toHaveBeenCalledExactlyOnceWith([first, second]);
     await waitFor(() => expect(screen.queryByRole("searchbox")).toBeNull());
@@ -694,7 +698,7 @@ it("directory pages rebuild the name index only for people they add", async () =
   });
   const members = h.people.slice(1, 4);
   const outsider = { pubkey: "e".repeat(64), name: "Teal Outsider" };
-  let page = members;
+  let page: { pubkey: string; name: string }[] = members;
   // Every settled search returns a new array. Pages are truncated so each
   // keystroke reads rather than deriving from the complete `p` page.
   vi.mocked(h.session.directMessages.people).mockImplementation(async () => ({

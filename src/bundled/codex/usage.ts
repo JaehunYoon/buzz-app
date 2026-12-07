@@ -1,7 +1,8 @@
 // The token use of an agent's Codex threads, read from the rollout files Codex
 // keeps on this computer. Codex owns the files; nothing here writes them.
-// What each thread said is kept while the app runs, so a later read opens only
-// the rollouts of threads Codex updated since.
+// What each thread said is kept, while the app runs and in the usage cache
+// across restarts, so a later read opens only the rollouts of threads Codex
+// updated since.
 import { readEventBody } from "../../features/agent-harness/turn-records";
 import {
   EVENT_TAGS,
@@ -11,7 +12,11 @@ import type {
   SessionUsage,
   UsageObservation,
 } from "../../features/agents/service";
-import { limited, withRevision } from "../../features/agents/session-usage";
+import {
+  limited,
+  type UsageCache,
+  withRevision,
+} from "../../features/agents/session-usage";
 import type { Host } from "../../features/host/service";
 import { type AppServer, Refused, type Spawn } from "./rpc";
 import { withServer } from "./transcript";
@@ -33,6 +38,7 @@ const cache = new WeakMap<Spawn, Map<string, Map<string, Read>>>();
 const reader = limited(READERS);
 /** Recorded threads looked up at once, by every agent's read together. */
 const lookup = limited(8);
+const HARNESS = "codex";
 
 const object = (value: unknown): Json | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -237,6 +243,8 @@ async function spawned(rpc: AppServer, parent: string): Promise<Thread[]> {
 export type UsageHost = Readonly<{
   spawn: Spawn;
   readFile: NonNullable<Host["readFile"]>;
+  /** Where what each thread said is kept across restarts. */
+  usage?: UsageCache;
 }>;
 
 /** The agent's Codex threads in use since `since`, found by the agent's name
@@ -308,7 +316,17 @@ export async function readUsage(
   };
   const agents = cache.get(spawn) ?? new Map<string, Map<string, Read>>();
   cache.set(spawn, agents);
-  const earlier = agents.get(agent.key) ?? new Map<string, Read>();
+  const prefix = `${agent.key}/`;
+  const earlier =
+    agents.get(agent.key) ??
+    new Map(
+      [
+        ...((await host.usage?.load<Read["session"]>(HARNESS, prefix)) ?? []),
+      ].map(([key, { stamp, value }]) => [
+        key.slice(prefix.length),
+        { stamp, session: value },
+      ]),
+    );
   const reads = new Map<string, Read>();
   const startedAt = Date.now();
   const found: SessionUsage[] = [];
@@ -316,10 +334,15 @@ export async function readUsage(
     for (let next = queue.shift(); next; next = queue.shift()) {
       const threads = [next.thread, ...next.subagents];
       const once = standalone.has(next.thread.id);
-      const stamp = JSON.stringify([
-        once,
-        threads.map(({ id, path, updatedAt }) => [id, path, updatedAt]),
+      const shape = threads.map(({ id, path, updatedAt }) => [
+        id,
+        path,
+        updatedAt,
       ]);
+      // A one-off thread is read apart from a conversation, so a miss saved
+      // before its record listed it is read again, and its own read is
+      // never saved: its count ends with its record.
+      const stamp = JSON.stringify(once ? ["once", shape] : shape);
       let read = earlier.get(next.thread.id);
       if (read?.stamp !== stamp) {
         const file = await rollout(next.thread);
@@ -339,13 +362,22 @@ export async function readUsage(
         threads.every(
           ({ updatedAt }) => updatedAt * 1000 < startedAt - SETTLE_MS,
         )
-      )
+      ) {
+        if (!once && read !== earlier.get(next.thread.id))
+          host.usage?.save(
+            HARNESS,
+            prefix + next.thread.id,
+            stamp,
+            read.session,
+          );
         reads.set(next.thread.id, read);
+      }
       if (read.session && read.session.lastAt >= since)
         found.push(read.session);
     }
   };
   await Promise.all(Array.from({ length: READERS }, worker));
-  agents.set(agent.key, reads);
+  // Threads outside this read's range stay for a wider one.
+  agents.set(agent.key, new Map([...earlier, ...reads]));
   return found.sort((a, b) => b.lastAt - a.lastAt);
 }

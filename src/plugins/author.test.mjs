@@ -106,6 +106,16 @@ export function apply(ctx: Context) {
     if (ui.Menu)
       void createElement(ui.Menu, { "aria-label": "More", align: "end",
         items: [{ label: "Dismiss", tone: "destructive", onSelect: () => {} }] });
+    if (ui.Menu && ui.menuItemKinds === true)
+      void createElement(ui.Menu, { "aria-label": "View", items: [
+        { kind: "submenu", label: "Order", items: [{ kind: "radio", label: "Order", value: "plan",
+          onValueChange: (value: string) => void value, options: [{ value: "plan", label: "Plan order" }] }] },
+        { kind: "separator" },
+        { kind: "checkbox", label: "Show second line", checked: true, onCheckedChange: (checked: boolean) => void checked },
+        { kind: "note", text: "Applies to every task." },
+        // @ts-expect-error A checkbox reports its changes; it has no onSelect.
+        { kind: "checkbox", label: "Compact", checked: false, onSelect: () => {} },
+      ] });
   }
   const dockBadge: NotificationDockBadge = {
     id: "attention",

@@ -594,6 +594,63 @@
     width: auto;
     padding-inline: var(--space-half);
   }
+  /* A joined split is one filled surface: no hairline, one shared hover
+     fill, and a trailing icon action (such as a dismiss) set inside the
+     capsule's end. */
+  .buzz-split-button[data-joined] {
+    gap: 0;
+  }
+  .buzz-split-button[data-joined] > .buzz-button:first-of-type {
+    padding-inline-end: var(--space-2);
+  }
+  .buzz-split-button[data-joined]
+    > .buzz-button[data-icon-variant]:last-of-type {
+    width: auto;
+    padding-inline: var(--space-1) var(--space-3);
+  }
+  /* With a pointer, a "reveal" join reserves no room for its trailing
+     action: the main half keeps its full padding, and the action shows over
+     the capsule's end only on hover or focus. The label beneath it gives up
+     the room (see ActionLabel in PluginUpdates). Touch keeps the action in
+     place and always visible. */
+  @media (hover: hover) and (pointer: fine) {
+    .buzz-split-button[data-joined="reveal"] {
+      position: relative;
+    }
+    .buzz-split-button[data-joined="reveal"] > .buzz-button:first-of-type {
+      padding-inline-end: var(--space-4);
+      border-radius: var(--radius-capsule);
+    }
+    .buzz-split-button[data-joined="reveal"]
+      > .buzz-button[data-icon-variant]:last-of-type {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      height: auto;
+      opacity: 0;
+    }
+    .buzz-split-button[data-joined="reveal"]:is(:hover, :focus-within)
+      > .buzz-button[data-icon-variant]:last-of-type {
+      opacity: 1;
+    }
+  }
+  /* Low specificity so a pressed half stays a step stronger. */
+  @media (hover: hover) and (pointer: fine) {
+    :where(
+        .buzz-split-button[data-joined][data-variant="prominent"]:hover:not(
+          :has([data-disabled])
+        )
+      )
+      > .buzz-button[data-variant="prominent"] {
+      background: var(--affordance-prominent-hover);
+    }
+  }
+  /* While a half's menu is open, the whole capsule takes the pressed fill. */
+  .buzz-split-button[data-joined][data-variant="prominent"]:has(
+    [aria-expanded="true"]
+  ) > .buzz-button[data-variant="prominent"]:not([data-disabled]) {
+    background: var(--affordance-prominent-pressed);
+  }
   /* The focused half's ring stays above its neighbour. */
   .buzz-split-button > .buzz-button:focus-visible,
   :where(.buzz-dialog) .buzz-split-button > .buzz-button:focus {
@@ -3052,10 +3109,16 @@
     color: var(--text-metadata);
   }
   .buzz-menu-separator,
-  .buzz-select-separator {
+  .buzz-select-separator,
+  .buzz-menu-section:not(:empty) ~ .buzz-menu-section:not(:empty)::before {
     height: 1px;
     margin: var(--space-1) 0;
     background: var(--border-standard);
+  }
+  /* Between two sections that have items; an empty one takes no divider. */
+  .buzz-menu-section:not(:empty) ~ .buzz-menu-section:not(:empty)::before {
+    display: block;
+    content: "";
   }
   .buzz-menu-note {
     margin: 0;

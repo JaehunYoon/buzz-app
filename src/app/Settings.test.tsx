@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
-import { PluginUpdates } from "./PluginUpdates";
+import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -992,6 +992,7 @@ function reviewPluginFixture(
         navigation={{ open: vi.fn() }}
         installRequests={installRequests}
       >
+        <PluginUpdateAction />
         {show && (
           <Settings {...host} cards={cards} plugins={manager} {...extra} />
         )}
@@ -4612,7 +4613,7 @@ it("does not reacquire on a new Manage plugins visit while the section stays mou
   expect(checkGit).toHaveBeenCalledOnce();
 });
 
-it("shows the background notice's update immediately on opening Manage plugins without another read", async () => {
+it("shows a background check's update immediately on opening Manage plugins without another read", async () => {
   const fixture = reviewPluginFixture();
   fireEvent.click(screen.getByRole("button", { name: "Profile" }));
   await act(async () => {});
@@ -4620,7 +4621,8 @@ it("shows the background notice's update immediately on opening Manage plugins w
   const checkGit = vi.fn(async () => gitCheckResult("new"));
   Object.assign(fixture.manager, { imports: { checkGit } });
   await act(async () => fixture.publish());
-  await screen.findByText("Update Zebra external");
+  // The background check has published its update before Settings opens.
+  await screen.findByRole("button", { name: /^Update Zebra external\b/ });
   expect(checkGit).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
   expect(

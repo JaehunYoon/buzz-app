@@ -52,8 +52,15 @@ export type {
   PluginDialogProps,
   PluginFieldProps,
   PluginInputProps,
+  PluginMenuAction,
+  PluginMenuCheckbox,
+  PluginMenuGroup,
   PluginMenuItem,
+  PluginMenuNote,
   PluginMenuProps,
+  PluginMenuRadioGroup,
+  PluginMenuSeparator,
+  PluginMenuSubmenu,
   PluginSwitchProps,
   PluginUi,
 } from "../features/plugin-ui/contract";
@@ -109,6 +116,7 @@ export type {
   DocumentEditorSelection,
 } from "../features/messages/DocumentEditor";
 export type {
+  NewChatProps,
   ConversationWorkspaceProps,
   WorkspaceSlots,
   WorkspaceAsideWidth,

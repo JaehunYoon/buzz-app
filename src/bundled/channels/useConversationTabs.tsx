@@ -20,7 +20,9 @@ import {
   type MarkdownNode,
 } from "../../features/markdown/parse-cache";
 import {
+  panelBeside,
   panelOpening,
+  panelSide,
   type PanelOpening,
   type Panels,
 } from "../../features/panels/service";
@@ -55,6 +57,7 @@ import type { PageNavigation } from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelPanels } from "./useChannelPanels";
 import { placeOpening } from "./placement";
+import { threadInChannel } from "./inline-address";
 import { focusDock } from "./useCoveredByDock";
 import {
   entryPane,
@@ -154,6 +157,26 @@ export const historyPanel = (entry: PanelOpening) =>
     entry.panel.key === "buzz.github/object");
 
 /** Shared secondary workspace. Pages retain their main reader and route semantics. */
+/** `next` as it reopens `found`, the open tab of its target. A tab retained
+ * for its channel stays retained when a link reopens it, and a channel tool
+ * that reopens a link's tab takes it over. A link from another conversation
+ * selects the retained tab unchanged. */
+const reopening = (
+  found: PanelOpening | undefined,
+  next: PanelOpening,
+): PanelOpening => {
+  const kept = !next.channelContext ? found?.channelContext : undefined;
+  if (!found || !kept) return next;
+  return found.channelId === next.channelId
+    ? { ...next, channelContext: kept }
+    : found;
+};
+const sameContext = (a: PanelOpening, b: PanelOpening) =>
+  a.channelId === b.channelId &&
+  a.rootId === b.rootId &&
+  a.beside === b.beside &&
+  a.channelContext === b.channelContext;
+
 export function useConversationTabs({
   state: tabState,
   relay,
@@ -367,28 +390,14 @@ export function useConversationTabs({
               entry.panel === next.panel && entry.target === next.target,
           )
         : undefined;
-      // A tab retained for its channel stays retained when a link reopens it,
-      // and a channel tool that reopens a link's tab takes it over. A link
-      // from another conversation selects the retained tab unchanged.
-      const kept =
-        next && !next.channelContext ? found?.channelContext : undefined;
-      const wanted =
-        next && kept
-          ? found?.channelId === next.channelId
-            ? { ...next, channelContext: kept }
-            : found
-          : next;
+      const wanted = next && reopening(found, next);
       const existing =
         found && (append || found.channelContext || found.panel.keepOpen)
           ? found
           : undefined;
       // A link from another conversation retargets the open tab's context.
       const retarget =
-        existing &&
-        wanted &&
-        (existing.channelId !== wanted.channelId ||
-          existing.rootId !== wanted.rootId ||
-          existing.channelContext !== wanted.channelContext)
+        existing && wanted && !sameContext(existing, wanted)
           ? wanted
           : undefined;
       const selected = retarget || existing || wanted;
@@ -463,11 +472,16 @@ export function useConversationTabs({
       const existing = entryList.current.find(
         (item) => item.panel === next && item.target === target,
       );
-      const replacement = existing ?? { ...entry, panel: next, target };
+      // An open tab takes this panel's context, as a link's does in `open`.
+      const wanted = reopening(existing, { ...entry, panel: next, target });
+      const replacement =
+        existing && sameContext(existing, wanted) ? existing : wanted;
       if (historyPanel(replacement))
         panelHistory.current.onVisitPanel?.(replacement);
       entryList.current = entryList.current
-        .map((item) => (item === entry ? replacement : item))
+        .map((item) =>
+          item === entry || item === existing ? replacement : item,
+        )
         .filter((item, index, all) => all.indexOf(item) === index);
       setEntries(entryList.current);
       // An app-like replacement takes its place in the main pane.
@@ -480,7 +494,8 @@ export function useConversationTabs({
       if (!panelActive(entry)) return false;
       const next = panelOpening(panels, entry.channelId, target, entry.rootId);
       if (!next) return false;
-      open(next, true);
+      // A child's tab is beside the conversation its parent's is.
+      open(panelBeside(next, panelSide(entry)), true);
       return true;
     },
   });
@@ -912,26 +927,29 @@ export function useConversationTabs({
     const text = threadTabLabelText(root?.content ?? "");
     return text || (name ? `Thread · ${name}` : "Thread");
   }
-  // The current conversation's own threads are already in its channel.
+  // The current conversation's own threads are already in its channel. A
+  // thread's channel opens at its root with the thread closed: nothing is
+  // read over the channel, and the tab stays beside the conversation it is
+  // in, where Back returns to it.
   function openInChannel(tab: Tab, target: ChannelSummary | undefined) {
-    return target && navigation && viewer && tab.channelId !== currentId
-      ? () =>
-          void navigation.open({
-            version: 1,
-            kind: "conversation",
-            scope: {
-              viewer,
-              communityOrigin: scope.slice(0, -(viewer.length + 1)),
+    if (!target || !navigation || !viewer || tab.channelId === currentId)
+      return;
+    const visitScope = {
+      viewer,
+      communityOrigin: scope.slice(0, -(viewer.length + 1)),
+    };
+    return () =>
+      void navigation.open(
+        tab.kind === "thread"
+          ? threadInChannel(visitScope, tab.channelId, rootOfTab(tab))
+          : {
+              version: 1,
+              kind: "conversation",
+              scope: visitScope,
+              channelId: tab.channelId,
+              ...(tab.messageId && { messageId: tab.messageId }),
             },
-            channelId: tab.channelId,
-            ...(tab.messageId && { messageId: tab.messageId }),
-            // The channel shows the thread's root beside it, for its context.
-            ...(tab.kind === "thread" && {
-              threadRootId: rootOfTab(tab),
-              context: "channel",
-            }),
-          })
-      : undefined;
+      );
   }
   // A thread names its conversation as Inbox rows do, bounding a group DM's
   // names where its tab lists them all; the name opens it there. A one-to-one
@@ -948,6 +966,25 @@ export function useConversationTabs({
         open,
       }
     );
+  }
+  // The thread read inline over the conversation is a view of its channel as
+  // a thread's tab is: the same channel, and the same way to it.
+  function inlineThread(channelId: string, rootId: string, messageId?: string) {
+    const tab = {
+      id: `thread:${channelId}:${rootId}`,
+      kind: "thread" as const,
+      channelId,
+      messageId: messageId ?? rootId,
+      rootId,
+    };
+    const channel = listedChannel(tab);
+    const confirmed = tabChannel(tab);
+    return {
+      /** The channel as it is listed, confirmed or not. */
+      channel,
+      /** Where the thread lives, when that is not the conversation shown. */
+      parent: confirmed && parentOf(tab, confirmed),
+    };
   }
   function tabItem(tab: Tab) {
     const target = tabChannel(tab);
@@ -1068,7 +1105,13 @@ export function useConversationTabs({
             scope={scope}
             channelId={entry.channelId}
             channelName={
-              entry.channelContext?.channelName ?? current?.name ?? ""
+              entry.channelContext?.channelName ??
+              // A tab beside this conversation that acts in another.
+              (entry.beside
+                ? listedChannel({ kind: "thread", channelId: entry.channelId })
+                : current
+              )?.name ??
+              ""
             }
             extensions={extensions}
             isActive={() =>
@@ -1194,6 +1237,7 @@ export function useConversationTabs({
     openConversationLink,
     openConversationThread,
     openLinkedThread,
+    inlineThread,
     /** Whether a tab for this conversation could show it. */
     canOpenConversation: (channelId: string) =>
       !!tabChannel({ kind: "conversation", channelId }),
