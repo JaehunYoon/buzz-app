@@ -1532,9 +1532,7 @@ it("copies a selection across media without its disclosure label", () => {
     expect(copy()).toBe(`Root\n${gif}\nnotes.txt`);
     expect(copy("markdown")).not.toContain("Hide image");
     expect(copy("html")).not.toContain("Hide image");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Hide image", exact: true }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Hide image" }));
     expect(copy()).toBe("Root\nnotes.txt");
     expect(copy("markdown")).not.toContain("Image");
     expect(copy("html")).not.toContain("Image");
@@ -6664,8 +6662,7 @@ it("keeps a media disclosure focused and restores its state when the row returns
     day: false,
     retry: undefined,
   };
-  const toggle = (name: string) =>
-    screen.getByRole("button", { name, exact: true });
+  const toggle = (name: string) => screen.getByRole("button", { name });
   const image = () =>
     screen.queryByRole("link", { name: "Open image attachment" });
   try {
@@ -6711,8 +6708,7 @@ it("a timecode opens only its video group and saves that choice", () => {
     day: false,
     retry: undefined,
   };
-  const toggle = (name: string) =>
-    screen.getByRole("button", { name, exact: true });
+  const toggle = (name: string) => screen.getByRole("button", { name });
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   try {
     const view = renderDom(<MessageRow {...props} />);
@@ -6786,8 +6782,7 @@ it.each(["enclosing message", "row"] as const)(
       />
     );
     const first = seek(1);
-    const toggle = (name: string) =>
-      screen.getByRole("button", { name, exact: true });
+    const toggle = (name: string) => screen.getByRole("button", { name });
     const fold = () =>
       fireEvent.click(screen.getByRole("button", { name: "Agent: Root" }));
     const foldAndUnmount = async () => {
@@ -6896,7 +6891,6 @@ it.each(["unsupported URL", "renderer claim"] as const)(
       if (claimed) expect(screen.getByText("Plugin video card")).toBeVisible();
       const toggle = screen.getByRole("button", {
         name: "Hide video",
-        exact: true,
       });
       fireEvent.click(toggle);
       expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -6941,7 +6935,6 @@ it("seeks each shown video once and ignores old seeks when a group reopens", () 
   try {
     const [first, , third] = screen.getAllByRole("button", {
       name: "Hide video",
-      exact: true,
     });
     if (!first || !third) throw new Error("Expected three video disclosures");
     view.rerender(

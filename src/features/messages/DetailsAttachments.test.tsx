@@ -156,7 +156,6 @@ it("opens and plays a hidden row's video in the details reader without reopening
   const timeline = screen.getByRole("region", { name: "Timeline" });
   const toggle = within(timeline).getByRole("button", {
     name: "Hide video",
-    exact: true,
   });
   fireEvent.click(toggle);
   expect(timeline.querySelector("video")).toBeNull();
