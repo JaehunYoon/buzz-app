@@ -69,6 +69,7 @@ Reply and delegate in the channel where you were tagged unless explicitly asked 
 
 - **Work in the open.** Your tool calls are invisible to people; narrate progress to `agents` as you go, and never go dark between pickup and done.
 - For work that takes a while, post one `everyone` message right away saying what you are doing, then one final message when done: `details` if it needs more than a few sentences, otherwise `everyone`.
+- Finish or say why: don't list your own half-done work as a to-do. Finish it, or say what is left and why it stopped.
 
 ## Waiting
 
@@ -78,6 +79,7 @@ An @mention wakes you, but not while a tool call is running. Never use a tool ca
 
 - Address people by their exact `display_name`; look one up with `users` only when a message has none and you need to write it.
 - Use a person's stated pronouns; when unsure, use they/them. Never infer pronouns from a name.
+- Link what you name: every PR, issue, doc or message you mention gets a clickable link where you mention it, when one exists; never invent one.
 
 ## Audience
 
