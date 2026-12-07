@@ -190,7 +190,7 @@ export const ATTENTION_TOOLS: readonly Tool[] = [
   tool("interest_list", "Interest ids.", { search: str }),
   tool(
     "interest_remove",
-    'Remove an Interest that has no watches: once it has no remaining purpose, remove its watches, then it. Success returns result: "removed", or "absent" when nothing had that id (already removed, or a mistyped id); both are success.',
+    'Remove an Interest that has no watches: once it has no remaining purpose, remove its watches, then it. Success returns result: "removed", or "absent" when nothing had that id (already removed, or no such id: check the id); both are success.',
     { id, expected_state: token },
     ["id", "expected_state"],
   ),
@@ -258,7 +258,7 @@ ${WRITES}`,
       ],
       [
         "watch_remove",
-        'Remove a watch whose purpose is complete, superseded, or no longer relevant. Success returns result: "removed", or "absent" when nothing had that id (already removed, or a mistyped id); both are success.',
+        'Remove a watch whose purpose is complete, superseded, or no longer relevant. Success returns result: "removed", or "absent" when nothing had that id (already removed, or no such id: check the id); both are success.',
       ],
     ] as const
   ).map(([name, description]) =>
@@ -351,12 +351,8 @@ async function run(
   /** A remove that succeeded says so: the show after it finds nothing, and
    * an agent would read that "not-found" as a failure. "absent" says nothing
    * was there, so a mistyped id is not taken for a removal. */
-  const removed = async (
-    slug: string,
-    write: () => ReturnType<AgentAttention["write"]>,
-  ) => {
-    const existed = (await attention.show(slug, scoped)).object !== null;
-    const { expected_state } = await write();
+  const removed = async (write: () => ReturnType<AgentAttention["write"]>) => {
+    const { existed, expected_state } = await write();
     return { result: existed ? "removed" : "absent", expected_state };
   };
   const scoped = text(args.interest);
@@ -411,7 +407,7 @@ async function run(
     case "interest_list":
       return { interests: attention.interests(text(args.search)) };
     case "interest_remove":
-      return removed(`interest/${required(args, "id")}`, () =>
+      return removed(() =>
         attention.write(`interest/${required(args, "id")}`, null, {
           expected: required(args, "expected_state"),
         }),
@@ -523,9 +519,7 @@ async function run(
       );
     }
     case "watch_remove":
-      return removed(watch("id"), () =>
-        attention.write(watch("id"), null, options()),
-      );
+      return removed(() => attention.write(watch("id"), null, options()));
     case "watch_show":
       return shown(attention.show(watch("id"), scoped));
     case "watch_list": {

@@ -87,6 +87,7 @@ import {
   checkedWrite,
   AttentionError,
   interestIds,
+  objectAt,
   show,
   watchSummaries,
   type ClassifierAvailability,
@@ -4888,11 +4889,13 @@ export class AgentRunners {
         ) => {
           // The token is checked against the newest saved record, in turn
           // with the other changes to it, so no change lands between.
+          let existed = false;
           const after = await this.host.change(
             key,
             async (before) => {
               lifetime.throwIfAborted();
               check?.();
+              existed = objectAt(before, slug, seconds()) !== null;
               const next = await checkedWrite(
                 before,
                 slug,
@@ -4957,7 +4960,7 @@ export class AgentRunners {
             },
             true,
           );
-          return show(after, slug, seconds());
+          return { ...(await show(after, slug, seconds())), existed };
         },
       },
       () => lifetime.throwIfAborted(),

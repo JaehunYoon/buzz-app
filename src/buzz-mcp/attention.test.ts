@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkedWrite,
+  objectAt,
   interestIds,
   show,
   watchSummaries,
@@ -37,8 +38,9 @@ function agent(options: { classifier?: boolean; enabled?: boolean } = {}) {
     interests: (search) => interestIds(record, search),
     watches: (filter = {}) => watchSummaries(record, filter, now()),
     write: async (slug, value, write) => {
+      const existed = objectAt(record, slug, now()) !== null;
       record = await checkedWrite(record, slug, value, write, now());
-      return show(record, slug, now());
+      return { ...(await show(record, slug, now())), existed };
     },
   };
   let id = 0;
