@@ -50,12 +50,19 @@ type Props = Pick<ChannelLauncherProps, "available" | "openMembers"> & {
   huddles: Huddles;
   showWindow(): Promise<void>;
   menu?: HuddleMenuPrompts["open"];
-  prompt?: { room?: string; close(): void };
+  prompt?: {
+    room?: string;
+    returnFocus?: HTMLElement | undefined;
+    close(): void;
+  };
   agents?: Agents;
 };
 const focusPlayer = () => document.getElementById("huddle-capsule")?.focus();
 
-type MenuSelection = Pick<Props, "context" | "available"> & { room?: string };
+type MenuSelection = Pick<Props, "context" | "available"> & {
+  room?: string;
+  returnFocus?: HTMLElement | undefined;
+};
 
 export function createHuddleMenuPrompts() {
   let current: (MenuSelection & { id: number }) | undefined;
@@ -99,6 +106,7 @@ export function HuddleMenuPrompt({
       available={selection.available}
       prompt={{
         ...(selection.room && { room: selection.room }),
+        returnFocus: selection.returnFocus,
         close: () => prompts.close(selection.id),
       }}
     />
@@ -234,16 +242,25 @@ export function HuddleLauncher(props: Props) {
       agents?.running.find((agent) => agent.pubkey === key)?.name ?? "An agent",
   );
   const readJoinPolicy = useEffectEvent((room: string) =>
-    join.ask(context, room, available, { onClose: () => prompt?.close() }),
+    join.ask(context, room, available, {
+      onClose: () => prompt?.close(),
+      returnFocus: prompt?.returnFocus,
+    }),
   );
   const promptedRoom = prompt?.room;
+  const promptUnavailable =
+    active ||
+    parent?.archived ||
+    parent?.readOnly ||
+    connection.scope !== context.scope ||
+    connection.viewer !== context.viewer;
   useEffect(() => {
-    if (promptedRoom) readJoinPolicy(promptedRoom);
-  }, [promptedRoom]);
-  const dismissActivePrompt = useEffectEvent(() => prompt?.close());
+    if (promptedRoom && !promptUnavailable) readJoinPolicy(promptedRoom);
+  }, [promptedRoom, promptUnavailable]);
+  const dismissPrompt = useEffectEvent(() => prompt?.close());
   useEffect(() => {
-    if (active) dismissActivePrompt();
-  }, [active]);
+    if (promptUnavailable) dismissPrompt();
+  }, [promptUnavailable]);
   if (parent?.archived) return null;
   if (props.menu && active)
     return sameDestination &&
@@ -296,6 +313,11 @@ export function HuddleLauncher(props: Props) {
       title="Start a huddle?"
       description={`${microphoneNotice} ${canTranscribe ? "Chat and any transcripts go" : "Chat goes"} to ${postTo}.`}
       initialFocus={proceed}
+      finalFocus={
+        prompt?.returnFocus &&
+        (() =>
+          prompt.returnFocus?.isConnected ? prompt.returnFocus : undefined)
+      }
       onClose={close}
       actions={
         <>
@@ -333,13 +355,28 @@ export function HuddleLauncher(props: Props) {
     const select = props.menu;
     return (
       <MenuItem
-        onClick={() => {
-          if (available())
+        onClick={(event) => {
+          if (available()) {
+            const menu = event.currentTarget.closest('[role="menu"]');
+            const anchor = menu?.getAttribute("aria-labelledby");
+            const returnFocus =
+              (anchor && document.getElementById(anchor)) ||
+              (menu?.id &&
+                document.querySelector<HTMLElement>(
+                  `[aria-haspopup="menu"][aria-controls="${CSS.escape(menu.id)}"]`,
+                )) ||
+              (menu?.hasAttribute("data-context-menu") &&
+                document.querySelector<HTMLElement>(
+                  `[data-solo-destination-id="${CSS.escape(context.channelId)}"]`,
+                )) ||
+              undefined;
             select({
               context,
+              returnFocus,
               available,
               ...(joinable && { room: incoming.id }),
             });
+          }
         }}
       >
         <MenuIcon>
@@ -350,7 +387,7 @@ export function HuddleLauncher(props: Props) {
     );
   }
   if (prompt)
-    return active ? null : (
+    return promptUnavailable ? null : (
       <>
         {confirmation}
         {join.dialog}

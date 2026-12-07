@@ -7,7 +7,8 @@ import { viewerMember } from "../relay/membership";
 import type { ChannelSummary } from "../relay/contracts";
 import type { AudioSettingsState } from "./audio-settings";
 import { createHuddleRequests } from "./requests";
-import { discoverHuddles } from "./discovery";
+import { discoverHuddles, readHuddleDiscovery } from "./discovery";
+import { huddleLifecycleBody, huddleRoom } from "./lifecycle";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import {
   huddleCreatesCard,
@@ -78,6 +79,7 @@ type Attempt = {
   transcriptAbort: AbortController;
   setTranscription?: (enabled: boolean) => void;
   finishingTranscript?: true;
+  drainingRoster?: true;
   finalTranscriptError?: string;
   voiceTranscripts?: Set<Promise<void>>;
   audio?: HuddleAudio;
@@ -227,6 +229,7 @@ export function createHuddles(
       transcript = previous.hostedTranscript?.finish();
       if (!transcript && !voiceFinals.length) previous.transcriptAbort.abort();
     } else previous?.transcriptAbort.abort();
+    if (previous && ending) previous.drainingRoster = true;
     current = undefined;
     resetActivity();
     previous?.abort.abort();
@@ -303,6 +306,7 @@ export function createHuddles(
           await previous.opening.catch(() => {});
           await bridge.close(previous.id);
         }
+        delete previous.drainingRoster;
         if (ending?.room && ending.destination && previous.admissions)
           await endLastHumanHuddle(
             previous.connection.session,
@@ -335,6 +339,7 @@ export function createHuddles(
       } catch (failure) {
         update({ ...idle, phase: "error", error: message(failure) });
       } finally {
+        delete previous.drainingRoster;
         closing = undefined;
         requests?.refresh();
       }
@@ -560,13 +565,10 @@ export function createHuddles(
           !metadata.cached
             ? metadata.huddleTranscript
             : undefined;
-        if (!origin) {
-          if (wantsTranscript)
-            throw new Error(
-              "The Huddle’s transcript destination is unavailable.",
-            );
-          return;
-        }
+        if (!origin)
+          throw new Error(
+            "The Huddle’s transcript destination is unavailable.",
+          );
         const { root: _launchRoot, ...place } = destination;
         const { transcriptError: previousError, ...call } = snapshot;
         update({
@@ -598,8 +600,14 @@ export function createHuddles(
         const startTranscription = () => {
           const controller = attempt.transcriptAbort;
           const track = attempt.audio?.transcriptionTrack;
+          const transcriptionFailed = (error: unknown) => {
+            if (!controller.signal.aborted) {
+              attempt.setTranscription?.(false);
+              transcriptError(error);
+            }
+          };
           if (!speech || !track) {
-            transcriptError(
+            transcriptionFailed(
               "Microphone transcription is unavailable on this device.",
             );
             return;
@@ -616,7 +624,7 @@ export function createHuddles(
               accessible() === "allowed"
             );
           };
-          attempt.hostedTranscript = startHostedHuddleTranscript(
+          const hosted = startHostedHuddleTranscript(
             speech,
             track,
             connection.session,
@@ -626,7 +634,14 @@ export function createHuddles(
             canTranscribe,
             () => routing.liveTranscript,
             transcriptError,
+            transcriptionFailed,
           );
+          if (controller.signal.aborted) return;
+          if (hosted) attempt.hostedTranscript = hosted;
+          else
+            transcriptionFailed(
+              "The Huddle’s transcript destination is unavailable.",
+            );
         };
         attempt.setTranscription = (enabled) => {
           if (
@@ -652,7 +667,7 @@ export function createHuddles(
         if (approved) attempt.setTranscription(true);
       })()
         .catch((error: unknown) => {
-          if (!valid(attempt) || !wantsTranscript) return;
+          if (!valid(attempt) || !canTranscribe() || !parentAdmission) return;
           if (!transcriptLookupFailed) {
             const retry = setTimeout(() => {
               attempt.abort.signal.removeEventListener("abort", cancel);
@@ -665,9 +680,10 @@ export function createHuddles(
           }
           transcriptLookupFailed = true;
           retryTranscript = () => initializeTranscript(roomId);
-          transcriptError(
-            `Couldn’t verify microphone transcription: ${message(error)} Leave and rejoin if it does not recover.`,
-          );
+          if (wantsTranscript)
+            transcriptError(
+              `Couldn’t verify microphone transcription: ${message(error)} Leave and rejoin if it does not recover.`,
+            );
         })
         .finally(() => {
           transcriptLookupPending = false;
@@ -675,6 +691,11 @@ export function createHuddles(
         });
     };
     const receive = (event: HuddleUpdate) => {
+      if (
+        (valid(attempt) || attempt.drainingRoster) &&
+        (event.type === "participants" || event.type === "connected")
+      )
+        attempt.admissions = event.participants;
       if (!valid(attempt)) return;
       if (event.type === "ended") {
         // The relay intentionally reports archived/inaccessible rooms as
@@ -698,7 +719,6 @@ export function createHuddles(
       }
       // Native roster snapshots are unordered. Keep arrival order for the stack;
       // a participant who leaves and returns is a new arrival.
-      attempt.admissions = event.participants;
       const present = new Set([destination.viewer, ...event.participants]);
       const participants = snapshot.participants.filter((key) =>
         present.has(key),
@@ -895,10 +915,37 @@ export function createHuddles(
         connection.viewer !== destination.viewer
       )
         return;
-      await session.channels.resolve?.([room], {
-        consistency: "strong",
-        signal,
-      });
+      let policy: HuddleJoinTranscription | undefined;
+      try {
+        await session.channels.resolve?.([room], {
+          consistency: "strong",
+          signal,
+        });
+        policy = joinTranscription(
+          room,
+          session.channels.get?.(room),
+          destination.channelId,
+        );
+      } catch {
+        // A first-time joiner may not have access to the private room yet.
+      }
+      signal.throwIfAborted();
+      // First-time participants can read the creator's start in the parent
+      // before audio admission makes the private room's metadata readable.
+      const start = policy
+        ? undefined
+        : (await readHuddleDiscovery(session, destination.channelId, signal))
+            .filter(
+              (event) =>
+                event.kind === 48100 &&
+                huddleRoom(event) === room &&
+                event.tags.some(
+                  ([tag, id]) => tag === "h" && id === destination.channelId,
+                ),
+            )
+            .sort(
+              (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
+            )[0];
       signal.throwIfAborted();
       const latest = relay.snapshot();
       if (
@@ -918,11 +965,36 @@ export function createHuddles(
         !viewerMember(parent, destination.viewer)
       )
         return;
-      return joinTranscription(
-        room,
-        session.channels.get?.(room),
-        destination.channelId,
-      );
+      if (policy) return policy;
+      const body = start && huddleLifecycleBody(start);
+      if (
+        typeof body?.transcription_default_on !== "boolean" ||
+        typeof body.transcripts_in_origin !== "boolean"
+      )
+        return;
+      const { thread_root: root, card_id: card } = body;
+      const eventId = /^[0-9a-f]{64}$/;
+      if (
+        (root != null && (typeof root !== "string" || !eventId.test(root))) ||
+        (card != null && (typeof card !== "string" || !eventId.test(card)))
+      )
+        return;
+      const thread = root ?? card;
+      // This only displays the choice. Activation still requires an exact
+      // match against the verified room metadata after audio admission.
+      return {
+        defaultOn: body.transcription_default_on,
+        ...(body.transcripts_in_origin
+          ? {
+              mode: "origin" as const,
+              destination: {
+                channelId: destination.channelId,
+                ...(thread && { root: thread }),
+                ...(card && { parentId: card }),
+              },
+            }
+          : { mode: "room" as const, destination: { channelId: room } }),
+      };
     },
     autoInvite,
     join: (

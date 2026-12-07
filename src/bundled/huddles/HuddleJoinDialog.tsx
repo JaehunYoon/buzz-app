@@ -13,10 +13,12 @@ export function HuddleJoinDialog({
   channelName,
   close,
   join,
+  returnFocus,
 }: {
   policy: HuddleJoinTranscription;
   channelName: string;
   close(): void;
+  returnFocus?: HTMLElement | undefined;
   join(consent?: HuddleJoinTranscription): void;
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
@@ -30,6 +32,10 @@ export function HuddleJoinDialog({
       title="Join Huddle?"
       description={`With transcription on, Buzz sends your microphone audio to your speech-to-text provider and posts your transcript to ${destination}.`}
       initialFocus={cancel}
+      finalFocus={
+        returnFocus &&
+        (() => (returnFocus.isConnected ? returnFocus : undefined))
+      }
       onClose={close}
       actions={
         <>
@@ -62,6 +68,7 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
     target: string;
     destination: HuddleDestination;
     policy: HuddleJoinTranscription;
+    returnFocus?: HTMLElement | undefined;
     join(consent?: HuddleJoinTranscription): void;
     close(): void;
   }>();
@@ -74,7 +81,15 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
     destination: HuddleDestination,
     room: string,
     available: () => boolean,
-    { onJoin, onClose }: { onJoin?(): void; onClose?(): void } = {},
+    {
+      onJoin,
+      onClose,
+      returnFocus,
+    }: {
+      onJoin?(): void;
+      onClose?(): void;
+      returnFocus?: HTMLElement | undefined;
+    } = {},
   ) => {
     lookup.current?.request.abort();
     const request = new AbortController();
@@ -99,7 +114,8 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
       .then((policy) => {
         if (request.signal.aborted) return;
         if (!available()) return close();
-        if (policy) setChoice({ target, destination, policy, join, close });
+        if (policy)
+          setChoice({ target, destination, policy, returnFocus, join, close });
         else join();
       });
   };
@@ -109,6 +125,7 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
       <HuddleJoinDialog
         policy={choice.policy}
         channelName={choice.destination.channelName}
+        returnFocus={choice.returnFocus}
         join={choice.join}
         close={choice.close}
       />

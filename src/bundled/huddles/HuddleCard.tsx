@@ -93,10 +93,18 @@ export function HuddleCard({
   }, [connection.session, message.channelId, room]);
   const endedAt = message.huddle?.endedAt ?? history.endedAt;
   const ended = message.huddle?.state === "ended" || endedAt !== undefined;
-  const start = history.startedAt ?? message.createdAt;
+  const start = history.startedAt;
+  const linked = !message.huddle?.threaded || history.cardId === message.id;
   const active =
-    !ended && start <= now && (current || (loaded && now - start < 3600));
-  const finished = ended || (loaded && !active);
+    !ended &&
+    (current ||
+      (loaded &&
+        linked &&
+        start !== undefined &&
+        start <= now &&
+        now - start < 3600));
+  const finished =
+    ended || (loaded && linked && start !== undefined && now - start >= 3600);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(
@@ -140,7 +148,11 @@ export function HuddleCard({
         </strong>
         <div className={`${styles.summary} text-secondary`}>
           {(active || endedAt !== undefined) && (
-            <time>{duration(Math.max(0, (endedAt ?? now) - start))}</time>
+            <time>
+              {duration(
+                Math.max(0, (endedAt ?? now) - (start ?? message.createdAt)),
+              )}
+            </time>
           )}
           {people.length > 0 && (
             <HuddleAvatarStack participants={people} relay={relay} />

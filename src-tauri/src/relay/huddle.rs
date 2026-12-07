@@ -575,7 +575,8 @@ async fn run(
                 // the channel window's fold that suppresses Huddle cards.
                 start.content = json!({
                     "ephemeral_channel_id": room,
-                    "transcripts_in_origin": !matches!(origin.transcription, Some(Transcription::Off | Transcription::Room)),
+                    "transcripts_in_origin": !matches!(origin.transcription, Some(Transcription::Room)),
+                    "transcription_default_on": !matches!(origin.transcription, Some(Transcription::Off)),
                     "thread_root": origin.root,
                     "card_id": card_id,
                 }).to_string();

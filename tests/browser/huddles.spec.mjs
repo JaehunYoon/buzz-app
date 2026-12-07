@@ -1828,6 +1828,27 @@ test("without a speech provider, joining skips transcription and keeps audio dev
   await expect(settings.getByRole("switch")).toHaveCount(0);
 });
 
+test("canceling a Huddle join from Chat actions returns focus to the menu button", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&transcription=off&joinMenu`,
+  );
+  const trigger = page.getByRole("button", {
+    name: "Chat actions",
+    exact: true,
+  });
+  await expect(
+    page.getByRole("button", { name: "Join active huddle" }),
+  ).toBeVisible();
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "Join active huddle" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Join Huddle?" });
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
 test("transcription stays in sync between the call and main window controls", async ({
   page,
 }) => {

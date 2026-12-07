@@ -160,6 +160,7 @@ function setup(owner = "owner") {
   const report = vi.fn();
   const listening = vi.fn();
   const thinking = vi.fn();
+  const consent = new AbortController();
   const start = () => {
     const dispose = createHuddleVoices(
       {
@@ -167,6 +168,8 @@ function setup(owner = "owner") {
         subscribe: h.subscribe,
         voiceListening: listening,
         voiceThinking: thinking,
+        transcriptionSignal: () =>
+          call.transcriptionEnabled ? consent.signal : undefined,
       },
       agents,
       relay,
@@ -675,9 +678,14 @@ it.each(["off", "origin"] as const)(
     await vi.waitFor(() => {
       const seat = required(f.seatArgs.get("a"));
       expect(seat.conversation.channelId).toBe("parent");
-      expect(seat.transcriptDisabled === true).toBe(policy === "off");
+      expect(seat.transcriptDisabled).toBeUndefined();
+      expect(seat.transcriptionSignal?.()).toBeUndefined();
       expect(previous.signal.aborted).toBe(true);
     });
+    f.call({ transcriptionEnabled: true });
+    expect(f.seatArgs.get("a")?.transcriptionSignal?.()).toBeInstanceOf(
+      AbortSignal,
+    );
   },
 );
 

@@ -675,10 +675,47 @@ export function collapseHuddleCards(
   relayAuthor: string,
   events: Iterable<EventData>,
 ): ChannelMessage[] {
+  if (!rows.some((row) => row.huddle)) return rows;
   const key = (row: ChannelMessage) => `${row.channelId}:${row.huddle?.room}`;
+  const announcements = new Map<
+    string,
+    { event: EventData; cardId: unknown }
+  >();
+  const roomsWithCards = new Set<string>();
+  const cardLinkedEnds = new Set<string>();
+  for (const event of events) {
+    if (event.kind === 48103) {
+      if (typeof huddleLifecycleBody(event)?.card_id === "string")
+        cardLinkedEnds.add(event.id);
+    } else if (event.kind === 9) {
+      const room = huddleCardRoom(event);
+      if (room) roomsWithCards.add(`${channelRowChannel(event)}:${room}`);
+    }
+    if (event.kind !== 48100) continue;
+    const room = huddleRoom(event);
+    if (!room) continue;
+    const id = `${channelRowChannel(event)}:${room}`;
+    const cardId = huddleLifecycleBody(event)?.card_id;
+    if (typeof cardId === "string" && HEX64.test(cardId))
+      roomsWithCards.add(id);
+    const previous = announcements.get(id)?.event;
+    if (
+      !previous ||
+      event.created_at < previous.created_at ||
+      (event.created_at === previous.created_at && event.id < previous.id)
+    )
+      announcements.set(id, { event, cardId });
+  }
+  const matchesAnnouncement = (row: ChannelMessage) => {
+    if (!row.huddle?.threaded) return true;
+    const start = announcements.get(key(row));
+    return (
+      !start || (start.cardId === row.id && start.event.pubkey === row.authorId)
+    );
+  };
   const starts = new Map<string, ChannelMessage>();
   for (const row of rows) {
-    if (row.huddle?.state !== "started") continue;
+    if (row.huddle?.state !== "started" || !matchesAnnouncement(row)) continue;
     const previous = starts.get(key(row));
     if (
       !previous ||
@@ -687,37 +724,15 @@ export function collapseHuddleCards(
     )
       starts.set(key(row), row);
   }
-  // The relay's automatic end may have no thread tags. Keep it as
-  // lifecycle evidence without creating a second card in the timeline.
-  const roomsWithCards = new Set<string>();
-  const cardLinkedEnds = new Set<string>();
-  if (
-    rows.some((row) => row.huddle?.state === "ended" && !starts.has(key(row)))
-  ) {
-    for (const event of events) {
-      if (event.kind === 48103) {
-        if (typeof huddleLifecycleBody(event)?.card_id === "string")
-          cardLinkedEnds.add(event.id);
-        continue;
-      }
-      const cardId =
-        event.kind === 48100 ? huddleLifecycleBody(event)?.card_id : undefined;
-      const room =
-        huddleCardRoom(event) ??
-        (typeof cardId === "string" && HEX64.test(cardId)
-          ? huddleRoom(event)
-          : undefined);
-      if (room) roomsWithCards.add(`${channelRowChannel(event)}:${room}`);
-    }
-  }
   const authorized = rows.filter((row) => {
-    if (row.huddle?.state !== "ended") return true;
+    if (row.huddle?.state !== "ended") return matchesAnnouncement(row);
     const start = starts.get(key(row));
+    const creator = announcements.get(key(row))?.event;
     if (!start && (cardLinkedEnds.has(row.id) || roomsWithCards.has(key(row))))
       return false;
     return (
       row.authorId === relayAuthor ||
-      (start?.authorId === row.authorId && start.createdAt <= row.createdAt)
+      (creator?.pubkey === row.authorId && creator.created_at <= row.createdAt)
     );
   });
   if (!starts.size) return authorized;

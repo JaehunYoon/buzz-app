@@ -25,7 +25,16 @@ import { Panel } from "../../src/shared/design-system/ui/Panel";
 import { HuddleCapsule } from "../../src/bundled/huddles/HuddleCapsule";
 import { HuddleWindowView } from "../../src/bundled/huddles/HuddleWindowView";
 import { ChannelMembersButton } from "../../src/bundled/channels/ChannelMembersDialog";
-import { HuddleLauncher } from "../../src/bundled/huddles/HuddleLauncher";
+import {
+  createHuddleMenuPrompts,
+  HuddleLauncher,
+  HuddleMenuPrompt,
+} from "../../src/bundled/huddles/HuddleLauncher";
+import {
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
+} from "../../src/shared/design-system/ui/Menu";
 import { IconButton } from "../../src/shared/design-system/ui/IconButton";
 import {
   MagnifyingGlassIcon,
@@ -687,6 +696,8 @@ const cardRegistry: ContributionReader<MessageRenderer> = {
   snapshot: () => cardRenderers,
   subscribe: () => () => {},
 };
+const menuPrompts = createHuddleMenuPrompts();
+
 function Fixture() {
   useKeyboardFocusVisibility();
   useSyncExternalStore(
@@ -855,6 +866,29 @@ function Fixture() {
             huddles={huddles}
             showWindow={companion.open}
           />
+          {new URLSearchParams(location.search).has("joinMenu") && (
+            <>
+              <MenuRoot>
+                <MenuTrigger>Chat actions</MenuTrigger>
+                <MenuPopup aria-label="Chat actions">
+                  <HuddleLauncher
+                    menu={menuPrompts.open}
+                    context={destination}
+                    available={() => true}
+                    relay={relay}
+                    huddles={huddles}
+                    showWindow={companion.open}
+                  />
+                </MenuPopup>
+              </MenuRoot>
+              <HuddleMenuPrompt
+                prompts={menuPrompts}
+                relay={relay}
+                huddles={huddles}
+                showWindow={companion.open}
+              />
+            </>
+          )}
           <IconButton
             size="toolbar"
             aria-label="Channel settings"

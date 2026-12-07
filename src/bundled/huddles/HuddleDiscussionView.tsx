@@ -58,7 +58,7 @@ export function HuddleDiscussionView({
     : undefined;
   return (
     <div className={styles.discussion}>
-      {discussion.postingLocation && (
+      {discussion.writable && discussion.postingLocation && (
         <p className={styles.notice}>
           Posting to{" "}
           {threadLink ? (

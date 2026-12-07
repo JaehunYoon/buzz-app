@@ -87,6 +87,7 @@ export function huddleLifecycleBody(event: Pick<EventData, "content">) {
     return JSON.parse(event.content) as {
       ephemeral_channel_id?: unknown;
       transcripts_in_origin?: unknown;
+      transcription_default_on?: unknown;
       thread_root?: unknown;
       card_id?: unknown;
     } | null;
@@ -139,12 +140,13 @@ export function huddleLifecycle(
       if (event.kind === 48102) participants.delete(key);
     }
   }
+  const body = start && huddleLifecycleBody(start);
   return {
     startedAt: start?.created_at,
-    ...(start &&
-      huddleLifecycleBody(start)?.transcripts_in_origin === true && {
-        transcriptsInOrigin: true as const,
-      }),
+    ...(typeof body?.card_id === "string" && { cardId: body.card_id }),
+    ...(body?.transcripts_in_origin === true && {
+      transcriptsInOrigin: true as const,
+    }),
     endedAt,
     participants: [...participants],
   };

@@ -255,7 +255,12 @@ export function createHuddleVoices(
             huddles.transcriptionSignal && {
               transcriptionSignal: () => huddles.transcriptionSignal?.(call),
             }),
-          ...(transcription === "off" && { transcriptDisabled: true }),
+          ...(transcription === "off" &&
+            (!transcriptDestination ||
+              remoteCall ||
+              !huddles.transcriptionSignal) && {
+              transcriptDisabled: true,
+            }),
           ...(transcriptDestination && {
             transcriptDestination:
               transcription === "room"

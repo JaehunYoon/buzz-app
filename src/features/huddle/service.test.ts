@@ -1031,6 +1031,27 @@ describe("explicit last-human hangup", () => {
       }
     },
   );
+  it("keeps the room open when a human joins while final transcripts drain", async () => {
+    const h = await connected();
+    const final = deferred<void>();
+    try {
+      const call = h.service.snapshot().id;
+      if (!call) throw new Error("Missing Huddle");
+      h.service.trackVoiceTranscript(call, final.promise);
+      const leaving = h.service.leave();
+      h.receive({
+        type: "participants",
+        participants: [destination.viewer, botKey.pubkey, keypair().pubkey],
+      });
+      final.resolve();
+      await leaving;
+      expect(h.bridge.close).toHaveBeenCalledOnce();
+      expect(h.archive).not.toHaveBeenCalled();
+    } finally {
+      final.resolve();
+      await h.dispose();
+    }
+  });
   it("keeps the transcript card on the end event without cached room details", async () => {
     const h = await connected();
     const card = "c".repeat(64);
@@ -1639,6 +1660,48 @@ it("reports a failed transcription room lookup and starts transcription when met
     for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
     speech.finish();
     await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  } finally {
+    await h.dispose();
+  }
+});
+
+it("offers the first-time join choice from the creator's start before room metadata is readable", async () => {
+  const room = "00000000-0000-4000-8000-000000000002";
+  const root = "a".repeat(64);
+  const card = "b".repeat(64);
+  const speech = remoteSpeech();
+  const h = harness(undefined, undefined, speech.service);
+  h.read.mockResolvedValueOnce([
+    signed(viewerKey, {
+      kind: 48100,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["h", destination.channelId]],
+      content: JSON.stringify({
+        ephemeral_channel_id: room,
+        transcripts_in_origin: true,
+        transcription_default_on: false,
+        thread_root: root,
+        card_id: card,
+      }),
+    }),
+  ]);
+  try {
+    const choice = await h.service.joinTranscription(
+      destination,
+      room,
+      new AbortController().signal,
+    );
+    expect(choice).toEqual({
+      mode: "origin",
+      defaultOn: false,
+      destination: { channelId: destination.channelId, root, parentId: card },
+    });
+    await h.service.join(destination, room, choice);
+    h.receive({ type: "connected", room, participants: [destination.viewer] });
+    await vi.waitFor(() =>
+      expect(h.service.snapshot().transcriptError).toBeDefined(),
+    );
+    expect(speech.listen).not.toHaveBeenCalled();
   } finally {
     await h.dispose();
   }
