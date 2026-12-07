@@ -603,7 +603,7 @@ it("recovers an interrupted send in place, then sends its upload only on Send", 
   const saved = followUpStorage(scope).load()[0];
   await restarted.queue.recover(id);
   const row = restarted.queue.snapshot()[0];
-  expect(row).toMatchObject({ id, restored: true });
+  expect(row).toMatchObject({ id, restored: true, recoveredSend: true });
   expect(row?.interrupted).toBeFalsy();
   expect(row?.error).toBeUndefined();
   // Only the row's sending mark changed; nothing else was written.
@@ -697,7 +697,10 @@ it("shows another window's recovery without a reload", async () => {
   await vi.waitFor(() =>
     expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
   );
-  expect(restarted.queue.snapshot()[0]?.restored).toBe(true);
+  expect(restarted.queue.snapshot()[0]).toMatchObject({
+    restored: true,
+    recoveredSend: true,
+  });
   expect(restarted.queue.snapshot()[0]?.error).toBeUndefined();
   expect(restarted.send).not.toHaveBeenCalled();
 });

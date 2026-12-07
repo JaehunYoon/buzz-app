@@ -879,7 +879,7 @@ test("an interrupted Outbox write is recovered on its row, edited, and sent once
   expect((await savedRows(reopened)).map((row) => row.sending)).toEqual([true]);
 
   await recover.click();
-  await expect(row).toContainText("Saved before restart. Send when ready.");
+  await expect(row).toContainText("Recovered. Send when ready.");
   await expect(recover).toHaveCount(0);
   await expect(row.getByRole("alert")).toHaveCount(0);
   // Focus moves from the removed Recover button to the row's Edit.
@@ -903,12 +903,11 @@ test("an interrupted Outbox write is recovered on its row, edited, and sent once
   const peerRow = peerQueue
     .getByRole("listitem")
     .filter({ hasText: "Interrupted row" });
-  for (const target of [row, peerRow]) {
-    await expect(target).toContainText(
-      "Saved before restart. Send when ready.",
-    );
+  // A window that loads the row afterwards sees an ordinary saved message.
+  await expect(row).toContainText("Recovered. Send when ready.");
+  await expect(peerRow).toContainText("Saved before restart. Send when ready.");
+  for (const target of [row, peerRow])
     await expect(target).toContainText("Attachment: probe.pdf");
-  }
   await peerRow.getByRole("button", { name: "Edit queued message" }).click();
   const edit = peer.getByRole("textbox", { name: "Edit message", exact: true });
   await expect(edit).toHaveText("Interrupted row");

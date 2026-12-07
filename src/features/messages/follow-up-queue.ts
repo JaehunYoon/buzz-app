@@ -29,6 +29,8 @@ type Entry = {
   sending?: boolean;
   /** Saved as sending, with no Outbox receipt: the handoff never finished. */
   interrupted?: boolean;
+  /** Recovered from an interrupted send, and held for Send. */
+  recoveredSend?: boolean;
   ready?(): boolean;
   beforeRelease?(): Promise<void>;
   beforePublish?(): void;
@@ -93,6 +95,7 @@ function createQueue(session: RelaySession) {
           if (existing.interrupted && !saved.sending) {
             existing.interrupted = false;
             existing.restored = true;
+            existing.recoveredSend = true;
             delete existing.error;
           }
           return existing;
@@ -1186,6 +1189,7 @@ function createQueue(session: RelaySession) {
         });
         entry.interrupted = false;
         entry.restored = true;
+        entry.recoveredSend = true;
         delete entry.error;
         entries = [...entries];
         emit();

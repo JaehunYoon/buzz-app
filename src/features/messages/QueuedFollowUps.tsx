@@ -134,7 +134,9 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   <p className="text-caption">
                     {entry.predecessorRemoved
                       ? "Paused because an earlier message was handled in another window. Send when ready."
-                      : "Saved before restart. Send when ready."}
+                      : entry.recoveredSend
+                        ? "Recovered. Send when ready."
+                        : "Saved before restart. Send when ready."}
                   </p>
                 )}
               {entry.error && (
