@@ -221,7 +221,8 @@ it("sends combined search operators through packaged native signed HTTP without 
 });
 
 it("reads back expired delivery with strong consistency without re-signing or publishing it", async () => {
-  const transport = await connectNativeTransport(community);
+  // Its own relay: the 503 below pauses the relay's read lane.
+  const transport = await connectNativeTransport("https://readback.test");
   assert.exists(transport.writer);
   const event = message(viewer, "channel", "old delivery", 1699999000);
   respond = () => ({ body: [event] });
@@ -790,7 +791,10 @@ it.each(["missing", "offline"])(
     let records: readonly OutgoingEvent[] = [
       { event, signed: event, delivery: "unknown" },
     ];
-    const transport = await connectNativeTransport(community);
+    // Its own relay: a 503 pauses the relay's read lane.
+    const transport = await connectNativeTransport(
+      `https://readback-${failure}.test`,
+    );
     assert.exists(transport.writer);
     respond = () =>
       failure === "missing"

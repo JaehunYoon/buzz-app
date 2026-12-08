@@ -7,6 +7,8 @@ import {
   createApiAdmission,
   readApiFailure,
   refusalOfError,
+  retryAfterMs,
+  UNAVAILABLE_PAUSE_MS,
 } from "./http-admission";
 
 afterEach(() => vi.useRealTimers());
@@ -184,6 +186,106 @@ it.each([
     expect(fetcher).toHaveBeenCalledTimes(1);
   },
 );
+it("pauses the lane after a relay 503, doubling within its bound, and resets on an answer", async () => {
+  vi.useFakeTimers();
+  // The longest wait of each step, so the bound shows.
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  const lane = createApiAdmission();
+  const unavailable = vi.fn(
+    async () => new Response("authorization unavailable\n", { status: 503 }),
+  );
+  const waits: number[] = [];
+  for (let attempt = 0; attempt < 7; attempt++) {
+    const response = await admittedApiRequest(lane, unavailable);
+    expect(response.status).toBe(503);
+    const started = performance.now();
+    // Queued foreground work and sends are told to retry, never held.
+    const error = await admittedApiRequest(lane, unavailable).catch(
+      (error: unknown) => error,
+    );
+    expect(error).toBeInstanceOf(ApiPaused);
+    expect((error as ApiPaused).retryAfterMs).toBeLessThanOrEqual(
+      UNAVAILABLE_PAUSE_MS.max,
+    );
+    while (!lane.idle()) await vi.advanceTimersByTimeAsync(100);
+    waits.push(performance.now() - started);
+  }
+  expect(unavailable).toHaveBeenCalledTimes(7);
+  expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+  // An answer ends the run: the next 503 waits from the start again.
+  await admittedApiRequest(lane, async () => new Response("[]"));
+  await admittedApiRequest(lane, unavailable);
+  const started = performance.now();
+  while (!lane.idle()) await vi.advanceTimersByTimeAsync(100);
+  expect(performance.now() - started).toBe(1000);
+  vi.restoreAllMocks();
+});
+
+it("jitters a 503 wait between half and all of its step", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const lane = createApiAdmission();
+  const unavailable = async () => new Response("", { status: 503 });
+  await admittedApiRequest(lane, unavailable);
+  expect(lane.idle()).toBe(false);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(lane.idle()).toBe(true);
+  await admittedApiRequest(lane, unavailable);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(lane.idle()).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(lane.idle()).toBe(true);
+  vi.restoreAllMocks();
+});
+
+it.each([
+  ["7", 7000],
+  ["120", UNAVAILABLE_PAUSE_MS.max],
+  ["0", 0],
+])(
+  "a 503's Retry-After %j sets its wait within the bound",
+  async (header, wait) => {
+    vi.useFakeTimers();
+    const lane = createApiAdmission();
+    await admittedApiRequest(
+      lane,
+      async () =>
+        new Response("", { status: 503, headers: { "Retry-After": header } }),
+    );
+    if (wait) {
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(lane.idle()).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lane.idle()).toBe(true);
+  },
+);
+
+it("reads Retry-After as seconds or an HTTP date, and nothing else", () => {
+  const now = Date.parse("2026-01-01T00:00:00Z");
+  expect(retryAfterMs("5", now)).toBe(5000);
+  expect(retryAfterMs(" 5 ", now)).toBe(5000);
+  expect(retryAfterMs("Thu, 01 Jan 2026 00:00:12 GMT", now)).toBe(12000);
+  expect(retryAfterMs("Wed, 31 Dec 2025 23:59:00 GMT", now)).toBe(0);
+  for (const value of [null, "", "-1", "1.5", "soon", "1e3"])
+    expect(retryAfterMs(value, now)).toBeUndefined();
+});
+
+it("does not pause for a 503 that never reached the relay, or for other failures", async () => {
+  const lane = createApiAdmission();
+  for (const response of [
+    Response.json(
+      { error: "Publication socket unavailable", sent: false },
+      { status: 503 },
+    ),
+    new Response("", { status: 502 }),
+    Response.json({ error: "invalid: bad filter" }, { status: 400 }),
+  ]) {
+    await admittedApiRequest(lane, async () => response);
+    expect(lane.idle()).toBe(true);
+  }
+});
+
 it("a partial quota body retains its host owner until normalization installs cooldown", async () => {
   vi.useFakeTimers();
   const lane = createApiAdmission();

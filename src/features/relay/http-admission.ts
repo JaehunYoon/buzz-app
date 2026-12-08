@@ -244,6 +244,21 @@ export async function readApiFailure(
   }
 }
 
+/** How long the lane waits after the relay answers 503: from `first`,
+ * doubling with each one in a row to `max`, with jitter; a `Retry-After`
+ * header sets the wait instead, within `max`. A success ends the run. */
+export const UNAVAILABLE_PAUSE_MS = { first: 1000, max: 30_000 } as const;
+/** A `Retry-After` header's wait in milliseconds: seconds or an HTTP date. */
+export function retryAfterMs(
+  value: string | null,
+  now = Date.now(),
+): number | undefined {
+  const text = value?.trim() ?? "";
+  if (/^\d{1,9}$/.test(text)) return Number(text) * 1000;
+  const at = /[a-z]/i.test(text) ? Date.parse(text) : Number.NaN;
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+}
+
 type Ticket = {
   priority: "foreground" | "background" | "artifact";
   signal?: AbortSignal | undefined;
@@ -267,7 +282,8 @@ export function createApiAdmission() {
     preparing = 0,
     preparingArtifacts = 0,
     presenceBusy = false,
-    presenceNext = 0;
+    presenceNext = 0,
+    unavailable = 0;
   const queue: Ticket[] = [];
   const pauseError = () =>
     new ApiPaused(Math.max(0, pausedUntil - performance.now()));
@@ -297,6 +313,15 @@ export function createApiAdmission() {
       remove(ticket);
       ticket.start();
     }
+  }
+  function pause(milliseconds: number) {
+    if (!Number.isFinite(milliseconds) || milliseconds < 0)
+      throw new Error("Invalid API pause");
+    pausedUntil = Math.max(
+      pausedUntil,
+      performance.now() + Math.min(milliseconds, 86401000),
+    );
+    pump();
   }
   return {
     /** Lossy snapshot lease; never consumes ordinary slots or start credit. */
@@ -341,14 +366,21 @@ export function createApiAdmission() {
       !preparing &&
       !queue.length &&
       performance.now() >= pausedUntil,
-    pause(milliseconds: number) {
-      if (!Number.isFinite(milliseconds) || milliseconds < 0)
-        throw new Error("Invalid API pause");
-      pausedUntil = Math.max(
-        pausedUntil,
-        performance.now() + Math.min(milliseconds, 86401000),
+    pause,
+    /** The relay answered 503; see `UNAVAILABLE_PAUSE_MS`. */
+    unavailable(retryAfter?: number) {
+      unavailable = Math.min(unavailable + 1, 16);
+      const { first, max } = UNAVAILABLE_PAUSE_MS;
+      const step = Math.min(max, first * 2 ** (unavailable - 1));
+      pause(
+        retryAfter === undefined
+          ? step / 2 + (Math.random() * step) / 2
+          : Math.min(retryAfter, max),
       );
-      pump();
+    },
+    /** The relay answered; the next 503 waits from the start again. */
+    available() {
+      unavailable = 0;
     },
     run<T>(
       work: () => Promise<T>,
@@ -416,8 +448,15 @@ export async function admittedApiRequest(
   return lane.run(
     async () => {
       const response = await request();
-      if (response.ok) return response;
+      if (response.ok) {
+        lane.available();
+        return response;
+      }
       const failure = await readApiFailure(response, reason);
+      // A 503 the request never reached the relay with is not the relay's.
+      if (response.status === 503 && failure.sent !== false)
+        lane.unavailable(retryAfterMs(response.headers.get("retry-after")));
+      else if (response.status < 500) lane.available();
       // The relay adds Retry-After to the migration budget's refusals. The
       // shared API quota response has no such header, even for a tagged write.
       if (

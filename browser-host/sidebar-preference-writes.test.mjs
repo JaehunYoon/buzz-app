@@ -13,6 +13,7 @@ import { relayBrokerPlugin } from "./relay-broker.mjs";
 import { prepareSidebarStar } from "./sidebar-toggle.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
+import { UNAVAILABLE_PAUSE_MS } from "../src/features/relay/http-admission.ts";
 import { WORKSPACE_PREFERENCE_COORDINATES } from "../src/features/relay/sidebar-preferences.ts";
 import { fixtureRelayUrl, fixtureAliases } from "../tests/relay-config.ts";
 
@@ -192,6 +193,10 @@ it.each([false, true])(
           }),
         ).rejects.toThrow("unavailable");
         h.failQuery(undefined);
+        // The relay's 503 paused the read lane for up to its first backoff.
+        await new Promise((resolve) =>
+          setTimeout(resolve, UNAVAILABLE_PAUSE_MS.first),
+        );
         await preferences.refresh();
       }
       expect(preferences.snapshot().data.sections).toEqual([

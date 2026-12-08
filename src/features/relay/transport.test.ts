@@ -202,9 +202,10 @@ it.each([
 );
 it("distinguishes explicit rejection from invalid or missing delivery receipts", async () => {
   const event = signed(key, { kind: 9, content: "hello", tags: [["h", "c"]] });
+  // Its own relay: the 503 below pauses the relay's request lane.
   const transport = await connectSignedTransport(
     hostSigner(key),
-    "https://relay.test",
+    "https://receipts.test",
     "relay",
   );
   vi.stubGlobal("fetch", async () =>
