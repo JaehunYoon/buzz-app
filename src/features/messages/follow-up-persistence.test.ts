@@ -901,34 +901,53 @@ it("hands a row to this window's Outbox when Recover finds its receipt here", as
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
-it("refuses Recover while the window that was sending it is still open", async () => {
-  const { restarted, id } = await interruptedRow();
-  const owner = `buzz-follow-up-window:${crypto.randomUUID()}`;
-  let close = () => {};
-  const open = new Promise<void>((resolve) => {
-    void navigator.locks.request(owner, () => {
-      resolve();
-      return new Promise<void>((done) => {
-        close = done;
-      });
-    });
-  });
-  await open;
+it("refuses Recover while another window's Outbox still holds the unsaved send", async () => {
+  const first = fixture();
+  await first.owner.ready;
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  // Its Outbox keeps the send, and its Retry, but cannot save it yet.
+  first.save.mockRejectedValue(new Error("Disk full"));
+  first.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  await followUpStorage(scope).lock(id, async () => {});
+  const restarted = fixture();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
   const saved = followUpStorage(scope).load();
-  followUpStorage(scope).claim(saved[0]?.channelId ?? "", {
-    id,
-    recipients: saved[0]?.recipients ?? [],
-    owner,
-  });
   await expect(restarted.queue.recover(id)).rejects.toThrow(
     "Another open window is still sending this message",
   );
   expect(followUpStorage(scope).load()).toEqual(saved);
   expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
-  close();
-  await vi.waitFor(async () => {
-    await restarted.queue.recover(id);
-  });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("lets Recover go ahead once the sending window lets go of the row", async () => {
+  const first = fixture();
+  await first.owner.ready;
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  first.holdSigning(new Promise<void>(() => {}));
+  first.save.mockRejectedValue(new Error("Disk full"));
+  first.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  const restarted = fixture();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  // The sender dismisses its unsaved send, so its Outbox no longer has it.
+  first.save.mockResolvedValue(undefined);
+  await first.owner.outbox.dismiss(first.queue.snapshot()[0]?.deliveryId ?? "");
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeFalsy(),
+  );
+  await restarted.queue.recover(id);
   expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
   expect(restarted.send).not.toHaveBeenCalled();
 });
