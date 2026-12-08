@@ -104,13 +104,15 @@ function setup({
   function Harness() {
     const [shown, show] = useState(!hidden);
     setShown = show;
-    const [open, setOpen] = useState(!collapsed);
-    // The sidebar is keyed by community, so a switch renders a new list.
+    // The sidebar is keyed by community, so a switch renders a new list, and
+    // each community keeps its own card open or collapsed.
     const [community, setCommunity] = useState(client.selected);
     useEffect(
       () => communities.subscribe(() => setCommunity(client.selected)),
       [],
     );
+    const [openFor, setOpenFor] = useState<Record<string, boolean>>({});
+    const open = openFor[community ?? ""] ?? !collapsed;
     const pluginKeys = usePluginKeys({
       shortcuts,
       communities,
@@ -127,7 +129,9 @@ function setup({
           <button
             type="button"
             aria-controls="plugins-card"
-            onClick={() => setOpen((was) => !was)}
+            onClick={() =>
+              setOpenFor((was) => ({ ...was, [community ?? ""]: !open }))
+            }
           >
             Plugins
           </button>
@@ -172,6 +176,11 @@ function setup({
     shortcuts,
     bindings,
     client,
+    hideSidebar: () =>
+      act(() => {
+        window.dispatchEvent(new PointerEvent("pointerdown"));
+        setShown(false);
+      }),
     replaceSession: () =>
       act(() => {
         relay.session = {};
@@ -597,6 +606,33 @@ it("a fresh ⌘D after the scope changed takes over the sidebar the stale press 
   press("Escape", { code: "Escape" });
   expect(screen.getByTestId("sidebar")).not.toBeVisible();
   expect(other).toHaveFocus();
+});
+
+it("a fresh ⌘D after the sidebar was hidden again shows it again; Escape hides it", async () => {
+  const { row, draft, reveal, hideSidebar } = setup({ hidden: true });
+  draft.focus();
+  ctrlD();
+  hideSidebar();
+  ctrlD();
+  await frames(2);
+  expect(reveal).toHaveBeenCalledTimes(2);
+  expect(row("Bestie")).toHaveFocus();
+  press("Escape", { code: "Escape" });
+  expect(screen.getByTestId("sidebar")).not.toBeVisible();
+  expect(draft).toHaveFocus();
+});
+
+it("a fresh ⌘D in another community expands that community's collapsed card", async () => {
+  const { row, draft, switchCommunity } = setup({ collapsed: true });
+  draft.focus();
+  ctrlD();
+  // The first press expanded the old community's card; its rows are a frame
+  // away when the community changes.
+  switchCommunity();
+  ctrlD();
+  await frames(4);
+  expect(row("Bestie")).toHaveFocus();
+  expect(numbers()).toHaveLength(3);
 });
 
 it("Escape before the list shows hides the sidebar the press showed and keeps its release", async () => {

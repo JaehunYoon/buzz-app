@@ -501,15 +501,17 @@ export function usePluginKeys({
           const shown = actions.current?.stopShowing();
           if (joins && waiting)
             actions.current?.enter(waiting.returnTo, SHOW_FRAMES, shown);
-          // A fresh press starts from here, but takes over what the stale
-          // one showed, so Escape still hides it.
+          // A fresh press starts from here and checks the sidebar and card
+          // again: since the stale press, the sidebar may have been hidden or
+          // another community's card shown. While the sidebar it showed is
+          // still open, Escape hides it.
           else
             actions.current?.enter(
               document.activeElement,
               SHOW_FRAMES,
               shown && {
-                revealed: shown.revealed,
-                expanded: shown.expanded,
+                revealed: false,
+                expanded: false,
                 restore: shown.restore,
               },
             );
