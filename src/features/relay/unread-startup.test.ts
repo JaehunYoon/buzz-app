@@ -1493,6 +1493,17 @@ it("regaining access reads the batch unbounded, not from the old mark", async ()
   expect(evidenceReads(h)[1]?.since).toBeUndefined();
 });
 
+it("an explicit refresh re-observes unbounded", async () => {
+  const h = setup();
+  const row = message(h.peer, "other", "recent", nowSeconds() - 1000);
+  serve(h, () => [row]);
+  await discovered(h);
+  await h.session.unread.ensure();
+  await h.session.unread.refresh();
+  expect(evidenceReads(h)).toHaveLength(2);
+  expect(evidenceReads(h)[1]?.since).toBeUndefined();
+});
+
 it("clearing the cache re-observes unbounded", async () => {
   const h = setup();
   const row = message(h.peer, "other", "recent", nowSeconds() - 1000);
