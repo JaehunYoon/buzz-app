@@ -288,8 +288,8 @@ export function GutterMarkRun({
   if (!first || !last) return null;
   const updatesLabel = `${rows.length} ${rows.length === 1 ? "update" : "updates"}`;
   return (
-    <section
-      aria-label="Thread updates"
+    // biome-ignore lint/a11y/noStaticElementInteractions: Handles Escape bubbling from tray controls without adding a focus target or landmark.
+    <div
       ref={root}
       className={styles.run}
       data-gutter-run={first.id}
@@ -330,9 +330,17 @@ export function GutterMarkRun({
             side={side === "left" ? "right" : "left"}
             align="start"
             open={!expanded && preview === side}
-            onOpenChange={(open) =>
-              setPreview(open && !expanded ? side : undefined)
-            }
+            onOpenChange={(open, details) => {
+              if (
+                open &&
+                details.reason === "trigger-focus" &&
+                focusAfterCollapse.current
+              ) {
+                details.cancel();
+                return;
+              }
+              setPreview(open && !expanded ? side : undefined);
+            }}
             trigger={
               <SurfaceButton
                 type="button"
@@ -407,6 +415,7 @@ export function GutterMarkRun({
                     {row.replyCount === 1 ? "reply" : "replies"}
                   </div>
                   <Button
+                    aria-label={`Open thread: ${title(row)}`}
                     ref={row.id === item.id ? previewAction : undefined}
                     size="sm"
                     variant="subtle"
@@ -424,7 +433,7 @@ export function GutterMarkRun({
         );
       })}
       {expanded && (
-        <section id={trayId} className={styles.tray} aria-label={updatesLabel}>
+        <div id={trayId} className={styles.tray}>
           <div className={styles.trayHeader}>
             <span>
               {updatesLabel} · {formatTime(first.createdAt)}–
@@ -437,8 +446,8 @@ export function GutterMarkRun({
           {rows.map((row) => (
             <div key={row.id}>{renderHistory(row)}</div>
           ))}
-        </section>
+        </div>
       )}
-    </section>
+    </div>
   );
 }

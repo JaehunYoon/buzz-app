@@ -604,4 +604,4 @@ import TablerCircleDottedIcon from "@tabler/icons-react/dist/esm/icons/IconCircl
 export const CircleDottedIcon = defineIcon("tabler", TablerCircleDottedIcon);
 
 import TablerSubtaskIcon from "@tabler/icons-react/dist/esm/icons/IconSubtask.mjs";
-export const IconSubtask = defineIcon("tabler", TablerSubtaskIcon);
+export const SubtaskIcon = defineIcon("tabler", TablerSubtaskIcon);

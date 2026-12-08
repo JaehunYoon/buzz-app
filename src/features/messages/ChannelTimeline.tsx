@@ -1103,7 +1103,16 @@ function Timeline({
       roomChange.disconnect();
     };
   }, [hasTrailing, trailingBox]);
-  useMessageSelection(scroller, rows, queries, channelId);
+  useMessageSelection(
+    scroller,
+    gutterIds.size
+      ? rows.filter(
+          (row) => !gutterIds.has(row.id) || !foldedActivity.has(row.id),
+        )
+      : rows,
+    queries,
+    channelId,
+  );
   // While the connection recovers, its notice is the one report, so the
   // history edge does not repeat the reason. Recovery does not retry older
   // history, and paging stops on a failed read, so Retry stays either way.

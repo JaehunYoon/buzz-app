@@ -90,13 +90,18 @@ for (const density of ["default", "compact"]) {
         if (width === 420) await hoverNeighborToolbar(page, history);
         await hoverRow(page, mark, history);
         await expect(
-          page
-            .getByRole("button", { name: "Open thread", exact: true })
-            .first(),
+          page.getByRole("button", { name: /^Open thread:/ }).first(),
         ).toBeVisible();
+        if (density === "compact")
+          await expect(
+            page.getByRole("button", {
+              name: "Open thread: Second thread title",
+              exact: true,
+            }),
+          ).toBeVisible();
         if (width === 860) {
           await page
-            .getByRole("button", { name: "Open thread", exact: true })
+            .getByRole("button", { name: /^Open thread:/ })
             .first()
             .click();
           await expect(page.locator("output")).toContainText("Opened thread");
@@ -106,18 +111,16 @@ for (const density of ["default", "compact"]) {
           await virtuaIdle(page, history);
           await hoverRow(page, mark, history);
           await expect(
-            page
-              .getByRole("button", { name: "Open thread", exact: true })
-              .first(),
+            page.getByRole("button", { name: /^Open thread:/ }).first(),
           ).toBeVisible();
         }
         await mark.press("Escape");
         await expect(
-          page.getByRole("button", { name: "Open thread", exact: true }),
+          page.getByRole("button", { name: /^Open thread:/ }),
         ).toHaveCount(0);
         await mark.click();
         await expect(
-          page.getByRole("button", { name: "Open thread", exact: true }),
+          page.getByRole("button", { name: /^Open thread:/ }),
         ).toHaveCount(0);
         await expect(
           history.getByRole("button", { name: /^Thread by/ }),
@@ -150,6 +153,9 @@ for (const density of ["default", "compact"]) {
         ).toHaveCount(0);
         await expect(mark).toBeFocused();
         await expect(mark).toBeInViewport({ ratio: 1 });
+        await expect(
+          page.getByRole("button", { name: /^Open thread/ }),
+        ).toHaveCount(0);
         await page.screenshot({
           path: testInfo.outputPath(`gutter-${density}-${width}.png`),
         });
@@ -176,6 +182,9 @@ for (const density of ["default", "compact"]) {
       await virtuaIdle(page, history);
       await expect(marks.first()).toBeFocused();
       await expect(marks.first()).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByRole("button", { name: /^Open thread/ }),
+      ).toHaveCount(0);
       await hoverRow(page, marks.first(), history);
       await marks.first().click();
       await history
@@ -225,7 +234,7 @@ test("a toolbar clears the nearest mark when a day divider splits title runs", a
     await hoverNeighborToolbar(page, history);
     await hoverRow(page, marks.last(), history);
     await expect(
-      page.getByRole("button", { name: "Open thread", exact: true }),
+      page.getByRole("button", { name: /^Open thread:/ }),
     ).toBeVisible();
     await marks.last().click();
     await expect(
