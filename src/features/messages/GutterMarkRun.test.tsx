@@ -15,7 +15,7 @@ import { createRelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 import type { GutterMark } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
-import { IconSubtask } from "../../shared/design-system/icons";
+import { SubtaskIcon } from "../../shared/design-system/icons";
 import { GutterMarkRun } from "./GutterMarkRun";
 
 stubAvatarBrowserApis();
@@ -60,7 +60,7 @@ it("uses the first matching mark, renders its preview, and falls back after refu
     revision: "one",
     title: "Task",
     matches: () => true,
-    badge: IconSubtask,
+    badge: SubtaskIcon,
     preview: ({ message }) => <p>Extra details for {message.content}</p>,
     open,
     ...value,
@@ -116,7 +116,9 @@ it("uses the first matching mark, renders its preview, and falls back after refu
       await screen.findByText("Extra details for Plan the launch"),
     ).toBeVisible();
     expect(screen.queryByText("Wrong preview")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Open thread" }));
+    await user.click(
+      screen.getByRole("button", { name: "Open thread: Plan the launch" }),
+    );
     expect(fallback).toHaveBeenCalledWith(row.id, row.id);
     fallback.mockClear();
     fireEvent.click(button, { metaKey: true });

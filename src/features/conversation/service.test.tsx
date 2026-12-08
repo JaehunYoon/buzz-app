@@ -1,4 +1,4 @@
-import { IconSubtask } from "../../shared/design-system/icons";
+import { SubtaskIcon } from "../../shared/design-system/icons";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
@@ -590,7 +590,7 @@ it.each(["accessories", "gutterMarks"] as const)(
           id: "task",
           title: "Task",
           matches: () => true,
-          badge: IconSubtask,
+          badge: SubtaskIcon,
           preview: Component,
           open: () => false,
         });

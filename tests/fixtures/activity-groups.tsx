@@ -3,7 +3,7 @@ import type {
   GutterMark,
 } from "../../src/features/conversation/contracts";
 import type { Contribution } from "../../src/plugins/contributions";
-import { IconSubtask } from "../../src/shared/design-system/icons";
+import { SubtaskIcon } from "../../src/shared/design-system/icons";
 import { ChannelHeaderMenu } from "../../src/bundled/channels/ChannelHeaderMenu";
 // Real timeline and Virtua, with local data and no broker or live credentials.
 import { createRoot } from "react-dom/client";
@@ -83,7 +83,7 @@ function Fixture() {
             revision: "one",
             title: "Task",
             matches: () => true,
-            badge: IconSubtask,
+            badge: SubtaskIcon,
             preview: ({ message }) => <p>Task preview: {message.content}</p>,
             open: (message) => {
               setOpenedTask(message.id);
