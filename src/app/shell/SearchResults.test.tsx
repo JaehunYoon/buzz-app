@@ -9311,6 +9311,84 @@ it("keeps a DM with an archived person findable, marked Archived, after live peo
   }
 });
 
+it("keeps an archived DM's exact name from heading People or lifting it above a live channel", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    live = keypair(),
+    gone = keypair();
+  const profiles = [
+    profile(live, { name: "Alice Smith" }),
+    profile(gone, { name: "Alice" }),
+  ];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query(filters) {
+      return profiles.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const t = peopleSession(owner.session, [
+    { pubkey: live.pubkey, name: "Alice Smith" },
+    { pubkey: gone.pubkey, name: "Alice" },
+  ]);
+  const base = t.session.channels.list();
+  const list = {
+    ...base,
+    channels: [
+      ...base.channels,
+      { id: "notes", name: "alice-notes", channelType: "stream" as const },
+      {
+        id: "dm-gone",
+        name: "",
+        channelType: "dm" as const,
+        participants: [gone.pubkey],
+        lastActivityAt: Math.floor(Date.now() / 1000),
+      },
+    ],
+  };
+  const known = { status: "ready" as const, archived: [gone.pubkey] };
+  const session = {
+    ...t.session,
+    channels: { ...t.session.channels, list: () => list },
+    archives: { ...t.session.archives, snapshot: () => known },
+  } as typeof t.session;
+  try {
+    await owner.session.profiles.ensure([live.pubkey, gone.pubkey]);
+    render(
+      <SearchResults
+        session={session}
+        query="alice"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    const people = await screen.findByRole("group", { name: "People" });
+    await waitFor(() =>
+      expect(
+        within(people)
+          .getAllByRole("option")
+          .map((row) => row.textContent),
+      ).toEqual([
+        expect.stringMatching(/Alice Smith.*Start a direct message$/),
+        expect.stringMatching(/Alice.*Archived$/),
+      ]),
+    );
+    expect(within(people).queryByText("Exact name")).toBeNull();
+    const groups = screen
+      .getAllByRole("group")
+      .map((group) => group.getAttribute("aria-label"));
+    expect(groups.indexOf("Channels")).toBeGreaterThanOrEqual(0);
+    expect(groups.indexOf("Channels")).toBeLessThan(groups.indexOf("People"));
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("opens a DM from a person row through the confirmed open until the relay's hidden DMs load", async () => {
   // Before the first visibility snapshot, a DM the relay hides looks
   // visible. The confirmed open asks the relay to unhide it, so the sidebar

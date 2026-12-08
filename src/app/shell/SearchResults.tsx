@@ -2101,7 +2101,8 @@ export function SearchResults({
       tier: conversationRank(channel) ?? MatchRank.substring,
       row: () => ({
         ...conversationDestination(channel),
-        score: dmRank(channel),
+        // An archived DM never lifts People above another group's match.
+        score: archivedDm(channel) ? MatchRank.inOrder + 1.5 : dmRank(channel),
       }),
     })),
   ]
