@@ -14747,6 +14747,63 @@ it("keeps a rerouting continuation in its lane when Huddle startup is cancelled"
   }
 });
 
+it("keeps a newer turn while an interrupted continuation reports a routing failure", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const first = f.delivery("Prepare the report");
+  const { config, agent } = scoped(first, "channel");
+  const conversation = { channelId: "channel" };
+  const releaseRoute = deferred<void>();
+  const releaseNotice = deferred<void>();
+  const mediaError = new Error("Microphone unavailable");
+  const route = vi.fn(async () => {
+    await releaseRoute.promise;
+    throw new Error("Route unavailable");
+  });
+  try {
+    await f.runtime.run({ ...first, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await f.runtime.run({ ...f.delivery("Include sales"), config, route });
+    await vi.waitFor(() =>
+      expect(f.sent.some((wire) => wire.method === "turn/steer")).toBe(true),
+    );
+    vi.mocked(openVoice).mockRejectedValueOnce(mediaError);
+    await expect(join(f, first, { config, conversation })).rejects.toBe(
+      mediaError,
+    );
+    await vi.waitFor(() => expect(route).toHaveBeenCalledOnce());
+
+    f.publish.mockImplementationOnce(async (event) => {
+      await releaseNotice.promise;
+      return { ...(event as object), id: "d".repeat(64) };
+    });
+    releaseRoute.resolve();
+    await vi.waitFor(() => {
+      expect(f.publish).toHaveBeenCalled();
+      expect(f.runtime.sessionState(agent, conversation)).toBe("idle");
+    });
+
+    await f.runtime.run({ ...f.delivery("Start a new report"), config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    releaseNotice.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.runtime.sessionState(agent, conversation)).toBe("active");
+
+    await f.runtime.run({ ...f.delivery("Check the totals"), config });
+    await vi.waitFor(() =>
+      expect(
+        f.sent.filter((wire) => wire.method === "turn/steer").at(-1)?.params,
+      ).toMatchObject({ threadId: "thread-1", expectedTurnId: "turn-2" }),
+    );
+    expect(f.starts()).toHaveLength(2);
+    await f.complete(1);
+  } finally {
+    releaseRoute.resolve();
+    releaseNotice.resolve();
+    await f.runtime.dispose();
+  }
+});
+
 it.each(["cancelled", "failed"] as const)(
   "allows Compact in an idle conversation after a %s Huddle startup",
   async (outcome) => {
@@ -14757,6 +14814,7 @@ it.each(["cancelled", "failed"] as const)(
     const place = { channelId: "channel" };
     const controller = new AbortController();
     const requestedMedia = deferred<void>();
+    const notified = vi.fn();
     const media = deferred<void>();
     const reason = new Error(outcome);
     vi.mocked(openVoice).mockImplementationOnce(async () => {
@@ -14764,6 +14822,9 @@ it.each(["cancelled", "failed"] as const)(
       await media.promise;
       throw reason;
     });
+    const off = f.runtime.subscribe(() =>
+      notified(f.runtime.sessionState(agent, place)),
+    );
     try {
       await f.runtime.run({ ...delivery, config });
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
@@ -14779,12 +14840,14 @@ it.each(["cancelled", "failed"] as const)(
       });
       void opening.catch(() => {});
       await requestedMedia.promise;
+      notified.mockClear();
       if (outcome === "cancelled") controller.abort(reason);
       media.resolve();
       await expect(opening).rejects.toBe(reason);
       await vi.waitFor(() =>
         expect(f.runtime.sessionState(agent, place)).toBe("idle"),
       );
+      expect(notified).toHaveBeenCalledWith("idle");
       const compacting = f.runtime.session(agent, place, "compact");
       void compacting.catch(() => {});
       await vi.waitFor(() =>
@@ -14805,6 +14868,7 @@ it.each(["cancelled", "failed"] as const)(
       });
       await compacting;
     } finally {
+      off();
       controller.abort();
       media.resolve();
       await f.runtime.dispose();

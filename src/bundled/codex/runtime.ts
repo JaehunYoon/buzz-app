@@ -2520,29 +2520,12 @@ export class CodexRuntime {
       releaseOpening = resolve;
     });
     const continuations: VoiceContinuation[] = [];
-    const dropIdleLane = () => {
-      // A retry can own the lane between turns without an active or queued turn.
-      const tail = lane.tail;
-      const retire = () => {
-        if (
-          lane.tail === tail &&
-          !lane.active &&
-          !lane.queued.length &&
-          !lane.behind &&
-          !lane.voice &&
-          !lane.voiceOpening &&
-          entry.lanes.get(key) === lane
-        )
-          entry.lanes.delete(key);
-      };
-      void tail.then(retire, retire);
-    };
     const finishOpening = () => {
       delete lane.voiceOpening;
       try {
         this.resumeVoiceWork(key, continuations);
       } finally {
-        dropIdleLane();
+        this.retireLaneWhenSettled(agent.key, entry, key, lane);
         releaseOpening();
       }
     };
@@ -2661,7 +2644,7 @@ export class CodexRuntime {
           await loaded.bridge?.close();
         }
         delete lane.voice;
-        dropIdleLane();
+        this.retireLaneWhenSettled(agent.key, entry, key, lane);
         for (const continuation of handoffs) continuation.leaving = true;
         this.resumeVoiceWork(key, handoffs);
       })();
@@ -3520,7 +3503,11 @@ export class CodexRuntime {
               }
               await steered;
             })
-            .finally(() => current.behind--);
+            .finally(() => {
+              current.behind--;
+              if (!current.behind && !current.active)
+                this.retireLaneWhenSettled(agent.key, entry, key, current);
+            });
           const settled = accepted.catch((error) =>
             console.error("Codex steering failed", error),
           );
@@ -4224,24 +4211,49 @@ export class CodexRuntime {
             console.error("Codex could not publish its failure", failure),
         );
       })
-      .finally(() => {
-        if (
-          current.tail === job &&
-          !current.active &&
-          !current.voice &&
-          !current.voiceOpening
-        ) {
-          entry.lanes.delete(key);
-          if (this.entries.get(request.agent.key) !== entry) return;
-          if (
-            this.sessions(request.agent.key).find((view) => view.key === key)
-              ?.status === "Starting"
-          )
-            this.status(request.agent.key, key, "Idle");
-          else for (const listener of this.listeners) listener();
-        }
-      });
+      .finally(() =>
+        this.retireIdleLane(request.agent.key, entry, key, current, job),
+      );
     return job;
+  }
+
+  private retireLaneWhenSettled(
+    agent: AgentKey,
+    entry: Entry,
+    key: string,
+    lane: Lane,
+  ) {
+    // A retry can own the lane between turns without an active or queued turn.
+    const tail = lane.tail;
+    const retire = () => this.retireIdleLane(agent, entry, key, lane, tail);
+    void tail.then(retire, retire);
+  }
+
+  private retireIdleLane(
+    agent: AgentKey,
+    entry: Entry,
+    key: string,
+    lane: Lane,
+    settled: Promise<void>,
+  ) {
+    if (
+      entry.lanes.get(key) !== lane ||
+      lane.tail !== settled ||
+      lane.active ||
+      lane.queued.length ||
+      lane.behind ||
+      lane.voice ||
+      lane.voiceOpening
+    )
+      return;
+    entry.lanes.delete(key);
+    if (this.entries.get(agent) !== entry) return;
+    if (
+      this.sessions(agent).find((view) => view.key === key)?.status ===
+      "Starting"
+    )
+      this.status(agent, key, "Idle");
+    else for (const listener of this.listeners) listener();
   }
   /** What each Codex thread was given of each Buzz conversation, by
    * `shownKey`. In memory only: after an app restart a thread gets one full
