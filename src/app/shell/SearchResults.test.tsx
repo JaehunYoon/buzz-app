@@ -9432,6 +9432,8 @@ it("keeps an unread DM with an archived person marked Archived beside its previe
     profile(gone, { name: "Sam Gone" }),
     metadata(relay, "pair", "pair", undefined, [["t", "dm"]]),
     roster(relay, "pair", [viewer.pubkey, gone.pubkey]),
+    metadata(relay, "threaded", "threaded", undefined, [["t", "dm"]]),
+    roster(relay, "threaded", [viewer.pubkey, gone.pubkey]),
   ];
   let live: LiveCallbacks | undefined;
   let journal: ReadJournal | undefined;
@@ -9485,9 +9487,22 @@ it("keeps an unread DM with an archived person marked Archived beside its previe
   try {
     const mounted = render(<SearchResults {...props} query="" />);
     await waitFor(() => expect(live).toBeDefined());
-    act(() => live?.receive([message(gone, "pair", "Late ping", 20)]));
+    const root = message(viewer, "threaded", "Old question", 10);
+    act(() =>
+      live?.receive([
+        message(gone, "pair", "Late ping", 20),
+        root,
+        message(gone, "threaded", "Thread answer", 15, [
+          ["e", root.id, "", "reply"],
+        ]),
+      ]),
+    );
     await waitFor(() =>
-      expect(rowsOf("Unread")[0]).toHaveTextContent("Archived · Late ping"),
+      expect(rowsOf("Unread").map((row) => row.textContent)).toEqual([
+        expect.stringContaining("Archived · Late ping"),
+        // Unread only through a thread, it keeps the mark too.
+        expect.stringContaining("Archived · Sam Gone: Thread answer"),
+      ]),
     );
     mounted.rerender(<SearchResults {...props} query="sam" />);
     await waitFor(() =>
@@ -9598,6 +9613,14 @@ it("treats a DM shown as an archived person as archived: beside an agent, in bla
         /Exact name/,
       ),
     ).toBeVisible();
+    mounted.rerender(<SearchResults {...props} query="oe" />);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("group", { name: "People" })).getByText(
+          /Part of a name/,
+        ),
+      ).toBeVisible(),
+    );
     mounted.unmount();
     // While archives load, an archived DM looks live, so opening it records
     // no pick that could replace the live one.

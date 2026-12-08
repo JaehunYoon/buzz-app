@@ -2110,6 +2110,7 @@ export function SearchResults({
         recent: recency(liveDms.get(row.person.pubkey)),
         archived: false,
         tier: personTier(row.rank),
+        match: personTier(row.rank),
         row: () => personDestination(row),
       })),
     // An archived DM never sets People's grade or lifts it above another
@@ -2118,6 +2119,7 @@ export function SearchResults({
       order: dmOrder(channel),
       recent: recency(channel),
       archived: archivedDm(channel),
+      match: conversationRank(channel) ?? MatchRank.substring,
       tier: archivedDm(channel)
         ? MatchRank.substring
         : (conversationRank(channel) ?? MatchRank.substring),
@@ -2135,16 +2137,8 @@ export function SearchResults({
     : undefined;
   // People of only archived DMs keep their weak grade but say how they match.
   const peopleReason =
-    shownPeople.length && shownPeople.every(({ archived }) => archived)
-      ? personTier(
-          Math.min(
-            ...dmResults
-              .filter(archivedDm)
-              .map(
-                (channel) => conversationRank(channel) ?? MatchRank.substring,
-              ),
-          ),
-        )
+    shownPeople.length > 0 && shownPeople.every(({ archived }) => archived)
+      ? Math.min(...shownPeople.map(({ match }) => match))
       : undefined;
   const suggestions = channels
     .filter(
@@ -2234,9 +2228,12 @@ export function SearchResults({
       ...destination,
       detailIcon: ThreadIcon,
       detailIconLabel: "Thread reply",
-      detail: thread.preview.trim()
-        ? `${name}: ${thread.preview}`
-        : `${name} replied in a thread`,
+      detail: markArchived(
+        channel,
+        thread.preview.trim()
+          ? `${name}: ${thread.preview}`
+          : `${name} replied in a thread`,
+      ),
       run: choose(destination.key, () =>
         openConversation(channel.id, thread.rootId, thread.rootId),
       ),
