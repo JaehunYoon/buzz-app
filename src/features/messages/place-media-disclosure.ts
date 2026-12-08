@@ -168,6 +168,12 @@ export function placeMediaDisclosure(
       (control) => position(control.getBoundingClientRect()),
     ),
   );
+  const anchor = row?.querySelector("[data-message-action-anchor]");
+  const anchorRect =
+    anchor && !anchor.contains(group) ? anchor.getBoundingClientRect() : null;
+  const actionAnchor =
+    anchorRect?.width && anchorRect.height ? position(anchorRect) : undefined;
+  if (actionAnchor) controls.push(actionAnchor);
   const actionBar = actionBarBounds(toolbar);
   if (actionBar) controls.push(position(actionBar));
   const clears = (candidate: Position) =>
@@ -175,10 +181,11 @@ export function placeMediaDisclosure(
     !controls.some((control) => overlaps(candidate, control));
 
   let placed = normal;
-  const fitsOnPreview =
-    normal.start + normal.width <= preview.start + preview.width &&
-    normal.top + normal.height <= preview.top + preview.height;
-  if (!clears(normal) || !fitsOnPreview) {
+  const fitsOnPreview = (candidate: Position) =>
+    candidate.start + candidate.width <= preview.start + preview.width &&
+    candidate.top >= preview.top &&
+    candidate.top + candidate.height <= preview.top + preview.height;
+  if (!clears(normal) || !fitsOnPreview(normal)) {
     const card = group.closest("[data-forwarded-attachments]")?.parentElement;
     const surface = card ?? row ?? group;
     const bounds = position(surface.getBoundingClientRect());
@@ -233,6 +240,20 @@ export function placeMediaDisclosure(
         top: preview.top - height - inset,
         width: aboveWidth,
       };
+      // An above-preview label can cover the caption that reveals the toolbar.
+      // When the button fits above the preview center, give up some inset to
+      // leave that hover target clear while keeping the button's full hit area.
+      // Keep one CSS pixel clear of the center for fractional pointer rounding.
+      if (actionAnchor && overlaps(above, actionAnchor)) {
+        const corner = {
+          ...normal,
+          top: preview.top + Math.min(inset, preview.height / 2 - height - 1),
+        };
+        if (fitsOnPreview(corner) && clearsNearby(corner)) {
+          updatePosition(overlay, corner);
+          return;
+        }
+      }
       const obstructions = [...media, ...controls, ...nearby];
       const tops = [
         above.top,
