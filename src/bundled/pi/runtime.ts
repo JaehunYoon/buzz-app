@@ -295,6 +295,7 @@ type Delivered = {
   submission: number;
   conversation: number;
   session?: number;
+  held?: true;
 };
 
 export class PiRuntime {
@@ -900,19 +901,21 @@ export class PiRuntime {
       await this.open(agent.key);
       await this.adopted(entry, agent.key, { current: request });
       await Promise.all(
-        [...entry.receipts.values()]
-          .filter((receipt) =>
-            key === COMMUNITY_SESSION
-              ? !same ||
-                receipt.key !== key ||
-                !receipt.where ||
-                !!receipt.handle?.workspaces !== workspaceAccess
-              : receipt.key === key &&
-                (!receipt.where ||
-                  receipt.solo !== solo ||
-                  !!receipt.handle?.workspaces !== workspaceAccess),
+        [...entry.receipts.entries()]
+          .filter(
+            ([id, receipt]) =>
+              id !== request &&
+              (key === COMMUNITY_SESSION
+                ? !same ||
+                  receipt.key !== key ||
+                  !receipt.where ||
+                  !!receipt.handle?.workspaces !== workspaceAccess
+                : receipt.key === key &&
+                  (!receipt.where ||
+                    receipt.solo !== solo ||
+                    !!receipt.handle?.workspaces !== workspaceAccess)),
           )
-          .map((receipt) => receipt.settled),
+          .map(([, receipt]) => receipt.settled),
       );
       this.live(entry, agent.key);
       if (interrupted || (wake && current && !current())) return;
@@ -977,6 +980,7 @@ export class PiRuntime {
           ? { channel }
           : { channel, root };
       // Known before Pi has it, as it can say it joined a run first.
+      const recovered = entry.receipts.get(request);
       entry.receipts.set(request, {
         key,
         scope: topLevel ? channel : root,
@@ -1085,6 +1089,18 @@ export class PiRuntime {
       if (submitted === false && notes)
         agent.restoreNotes?.(channel, notes, replyRoot);
       if (!submitted) return;
+      if (submitted.held) {
+        // The host does not replay placement for a request it already holds.
+        // Replace its recovery receipt only after the host confirms the run.
+        const receipt = entry.receipts.get(request);
+        if (receipt) {
+          const active = entry.active.get(submitted.conversation) ?? new Map();
+          for (const [scope, shown] of active)
+            if (shown === recovered) active.delete(scope);
+          active.set(receipt.scope, receipt);
+          entry.active.set(submitted.conversation, active);
+        }
+      }
       acceptProject?.();
       if (submitted.session !== undefined)
         void this.prompts(agent.key).save(
@@ -1508,9 +1524,12 @@ export class PiRuntime {
     return true;
   }
 
-  private forget(entry: Entry, request: string) {
-    const receipt = entry.receipts.get(request);
-    entry.receipts.delete(request);
+  private forget(
+    entry: Entry,
+    request: string,
+    receipt = entry.receipts.get(request),
+  ) {
+    if (entry.receipts.get(request) === receipt) entry.receipts.delete(request);
     for (const [conversation, active] of entry.active)
       for (const [scope, shown] of active)
         if (shown === receipt) {
@@ -1726,7 +1745,7 @@ export class PiRuntime {
               await this.report(handle, where, errorText(error));
           })
           .finally(() => {
-            if (ours()) this.forget(entry, request);
+            this.forget(entry, request, receipt);
           });
         return receipt.settled;
       });

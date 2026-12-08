@@ -4749,14 +4749,23 @@ it("preserves an addressed recovery sharing a destinationless community wake", a
   }
 });
 
-it.each(["wake:retained", "timer/retained"])(
-  "withholds workspace access while Pi recovers %s beside an owner request",
-  async (wake) => {
+it.each([
+  ["wake:retained", false],
+  ["timer/retained", false],
+  ["wake:retained", true],
+] as const)(
+  "withholds workspace access while Pi recovers %s beside an owner request (already adopted: %s)",
+  async (wake, adopted) => {
     const drained = deferred<unknown>();
     const pending = deferred<unknown>();
     const event = reply("2", "Find my workspace");
     const config = { ...DEFAULT_CONFIG, scope: "community" as const };
     const f = setup({
+      deliver: () => ({
+        submission: 42,
+        conversation: CONVERSATION,
+        held: true,
+      }),
       unfinished: () => ({
         submissions: [
           {
@@ -4779,6 +4788,7 @@ it.each(["wake:retained", "timer/retained"])(
         params.submission === 41 ? drained.promise : pending.promise,
     });
     try {
+      if (adopted) await f.runOnce("timer/preflight", undefined);
       const agent = {
         ...f.agent,
         workspaces: {
@@ -4789,16 +4799,14 @@ it.each(["wake:retained", "timer/retained"])(
         { type: "mention", event, resumed: true },
         { config, agent },
       ).run;
+      // A held native request is not placed again after restart.
       await vi.waitFor(() =>
-        expect(f.host.requests("deliver")).toHaveLength(1),
+        expect(
+          f.host
+            .requests("wait")
+            .filter(({ params }) => params.submission === 42),
+        ).toHaveLength(adopted ? 2 : 1),
       );
-      f.runtime.event({
-        agent: self,
-        conversation: CONVERSATION,
-        type: "placed",
-        request: event.id,
-        entry: 1,
-      });
       const list = () =>
         f.runtime.tool({
           agent: self,

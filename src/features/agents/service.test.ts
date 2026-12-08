@@ -1771,6 +1771,12 @@ it("hears someone else's mention as its watches hear their untagged message, and
       ["watch", other],
     ]),
   );
+  const workflow = run.mock.calls.find(
+    ([{ trigger }]) =>
+      trigger.type === "mention" && trigger.event.id === delegated.id,
+  )?.[0];
+  expect(workflow?.agent.workspaceOwnerRequired).toBe(true);
+  expect(workflow?.agent.workspaces).toBeUndefined();
 });
 
 it("records an event wake without a body in place of the history a watch kept before", async () => {

@@ -2917,7 +2917,14 @@ export function serve({
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);
+            // A completed submission or one still queued has no active grant.
+            const active =
+              held.entry !== undefined &&
+              (await opened.harness.inspect(context)).submissions.some(
+                ({ id }) => id === held.id,
+              );
             return placed({
+              ...(active && { held: true }),
               submission: held.id,
               conversation: conversation.id,
             });
