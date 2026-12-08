@@ -1,17 +1,28 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createRelaySession } from "../../features/relay/session";
 import type { RelayData } from "../../features/relay/service";
+import type { EventData } from "../../features/relay/events";
 import { foldMessages } from "../../features/relay/fold";
 import { keypair, signed } from "../../features/relay/testing";
 import { createHuddles } from "../../features/huddle/service";
 import { HuddleCard, huddleTarget } from "./HuddleCard";
 
-afterEach(cleanup);
-it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
   "gates Join and View on the card lifecycle (%s)",
   async (offset) => {
+    if (offset === -89) vi.useFakeTimers();
     const parent = "00000000-0000-4000-8000-000000000001";
     const room = "00000000-0000-4000-8000-000000000002";
     const viewerKey = keypair();
@@ -19,7 +30,21 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
     const store = createRelaySession(null);
     const createdAt = Math.floor(Date.now() / 1000) + offset;
     const cardId = "1".repeat(64);
-    let status: "loading" | "error" = "loading";
+    const oldEnded = offset === -3603 || offset === -3602;
+    const start = signed(viewerKey, {
+      kind: 48100,
+      created_at: createdAt,
+      tags: [["h", parent]],
+      content: JSON.stringify({
+        ephemeral_channel_id: room,
+        card_id: cardId,
+        ...((offset === -45 || offset === -3602) && {
+          transcripts_in_origin: true,
+        }),
+      }),
+    });
+    let observed: readonly EventData[] = [];
+    let status: "loading" | "error" | "ready" = "loading";
     let notify = () => {};
     const dispose = vi.fn();
     let startReads = 0;
@@ -40,24 +65,15 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
       },
       readRemote: async (filters: readonly { kinds?: readonly number[] }[]) => {
         const [kind] = filters[0]?.kinds ?? [];
-        if (kind === 48100 && offset === -91 && startReads++ === 0)
-          throw new Error("Connection dropped");
         if (
           kind === 48100 &&
-          (offset === -91 || offset === -45 || offset === 1)
-        )
-          return [
-            signed(viewerKey, {
-              kind,
-              created_at: createdAt,
-              tags: [["h", parent]],
-              content: JSON.stringify({
-                ephemeral_channel_id: room,
-                card_id: cardId,
-                ...(offset === -45 && { transcripts_in_origin: true }),
-              }),
-            }),
-          ];
+          (offset === -89 || (offset === -91 && startReads === 0))
+        ) {
+          startReads++;
+          throw new Error("Connection dropped");
+        }
+        if (kind === 48100 && (oldEnded || [-91, -45, 1].includes(offset)))
+          return [start];
         if (kind === 48103 && offset === -45)
           return [
             signed(viewerKey, {
@@ -70,7 +86,7 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
         return [];
       },
       observe: () => ({
-        snapshot: () => ({ status, events: [] }),
+        snapshot: () => ({ status, events: observed }),
         subscribe: (listener: () => void) => {
           notify = listener;
           return () => {
@@ -112,7 +128,7 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
         throw new Error("No call expected");
       },
     );
-    const threaded = [-91, -90, -60, -45, 1].includes(offset);
+    const threaded = oldEnded || [-91, -90, -89, -60, -45, 1].includes(offset);
     const [message] = foldMessages(parent, viewer, [
       {
         id: cardId,
@@ -125,13 +141,13 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
         ],
         content: JSON.stringify({ ephemeral_channel_id: room }),
       },
-      ...(offset === -30 || offset === -60
+      ...(oldEnded || offset === -30 || offset === -60
         ? [
             {
               id: "2".repeat(64),
               pubkey: viewer,
               kind: 48103,
-              created_at: Math.floor(Date.now() / 1000) - 10,
+              created_at: createdAt + 1,
               tags: [["h", parent]],
               content: JSON.stringify({ ephemeral_channel_id: room }),
             },
@@ -149,6 +165,7 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
         showWindow={async () => {}}
       />,
     );
+    if (oldEnded) await act(async () => {});
     if (offset === -1) {
       const policy = {
         mode: "origin" as const,
@@ -199,7 +216,20 @@ it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
       expect(
         await screen.findByRole("button", { name: "Join" }, { timeout: 2500 }),
       ).toHaveProperty("disabled", false);
-    } else if (offset === -45 || offset === -60) {
+    } else if (offset === -89) {
+      await act(async () => vi.advanceTimersByTimeAsync(3100));
+      expect(startReads).toBe(3);
+      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+      act(() => {
+        status = "ready";
+        observed = [start];
+        notify();
+      });
+      expect(screen.getByRole("button", { name: "Join" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    } else if (offset === -45 || offset === -60 || offset === -3602) {
       expect(
         await screen.findByRole("region", { name: "Huddle ended" }),
       ).toBeTruthy();

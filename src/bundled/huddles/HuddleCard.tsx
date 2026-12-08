@@ -64,6 +64,8 @@ export function HuddleCard({
     call.destination?.scope === connection.scope &&
     call.phase === "connected";
   const threaded = message.huddle?.threaded === true;
+  const advertisedEnd =
+    message.huddle?.state === "ended" || message.huddle?.endedAt !== undefined;
   useEffect(() => {
     setLoaded(false);
     const abort = new AbortController();
@@ -95,16 +97,19 @@ export function HuddleCard({
       );
       setHistory(lifecycle);
       const settled = state.status === "ready" || state.status === "error";
-      setLoaded(settled && (attempts === 0 || fallbackComplete));
+      const linked = lifecycle.cardId === message.id;
+      setLoaded(settled || linked);
+      const expired = message.createdAt + 3600 <= Date.now() / 1000;
+      const ended = advertisedEnd || lifecycle.endedAt !== undefined;
       if (
         !settled ||
         fallbackComplete ||
         !threaded ||
-        (attempts === 0 && lifecycle.cardId === message.id) ||
+        linked ||
         lookingUp ||
         retry !== undefined ||
         attempts >= 3 ||
-        message.createdAt + 3600 <= Date.now() / 1000
+        (expired && !ended)
       )
         return;
       lookingUp = true;
@@ -125,19 +130,30 @@ export function HuddleCard({
         session.relayAuthor && session.relayAuthor !== message.authorId
           ? [message.authorId, session.relayAuthor]
           : [message.authorId];
-      void Promise.all([
-        readEventPages(read, {
+      void (async () => {
+        // Load ends first so our own start read cannot briefly offer Join
+        // before an older end has reached the observed view.
+        const ends = ended
+          ? []
+          : await readEventPages(read, {
+              ...scope,
+              kinds: [48103],
+              authors: endAuthors,
+            });
+        fallback = ends;
+        const starts = await readEventPages(read, {
           ...scope,
+          until: message.createdAt + 3600,
           kinds: [48100],
           authors: [message.authorId],
-        }),
-        readEventPages(read, { ...scope, kinds: [48103], authors: endAuthors }),
-      ]).then(
-        ([starts, ends]) => {
+        });
+        return [...starts, ...ends];
+      })().then(
+        (events) => {
           if (abort.signal.aborted) return;
           lookingUp = false;
           fallbackComplete = true;
-          fallback = [...starts, ...ends];
+          fallback = events;
           update();
         },
         () => {
@@ -163,6 +179,7 @@ export function HuddleCard({
       view.dispose();
     };
   }, [
+    advertisedEnd,
     connection.session,
     message.authorId,
     message.channelId,
@@ -172,7 +189,7 @@ export function HuddleCard({
     threaded,
   ]);
   const endedAt = message.huddle?.endedAt ?? history.endedAt;
-  const ended = message.huddle?.state === "ended" || endedAt !== undefined;
+  const ended = advertisedEnd || endedAt !== undefined;
   // A standalone start row is itself a relay-verified announcement. A
   // threaded card needs a separate start that links back to the card.
   const start =
