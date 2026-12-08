@@ -26,6 +26,7 @@ import type { EventData } from "./events";
 import type { Outbox, OutboxRecovery } from "./outbox";
 import { signedMessageTokenTags } from "../messages/message-tokens";
 import type { AgentInvocationIntent } from "../agents/session-admission";
+import { PIN_KIND, UNPIN_KIND } from "./pins";
 import type { RelaySession } from "./session";
 
 /** The agent service binds its active matcher to each live relay session. */
@@ -712,11 +713,13 @@ export function createMessages(
       edit(messageId, content, attachmentSourceId),
     /** Verified owner edit. Empty text removes the message, as in the composer.
      * As a guest it signs only once `profiles.owner` names the viewer; an
-     * earlier call fails delivery as read-only, and `retry(id)` resends it. */
+     * earlier call fails delivery as read-only, and `retry(id)` resends it.
+     * A function is evaluated after verification, so it can rebase on the
+     * message as it is when the edit is enqueued. */
     async editOwnedAgent(
       messageId: string,
-      content: string,
-      attachmentSourceId: string,
+      draft: string | (() => { content: string; attachmentSourceId: string }),
+      attachmentSourceId = "",
     ) {
       const original = find(messageId);
       if (!original || !viewer || !profiles)
@@ -734,8 +737,12 @@ export function createMessages(
       )
         throw new Error("Only an agent's verified owner can edit its messages");
       const authorization = { agentId: author, ownerId: viewer };
+      const { content, attachmentSourceId: source } =
+        typeof draft === "function"
+          ? draft()
+          : { content: draft, attachmentSourceId };
       return content.trim()
-        ? edit(messageId, content, attachmentSourceId, authorization)
+        ? edit(messageId, content, source, authorization)
         : remove([messageId], authorization);
     },
     react(messageId: string, content: string, emoji?: CustomEmoji) {
@@ -756,6 +763,21 @@ export function createMessages(
           ...(emoji && value.toLowerCase() === `:${emoji.shortcode}:`
             ? [["emoji", emoji.shortcode, emoji.url]]
             : emojiTags(value)),
+        ],
+      });
+    },
+    /** Pin or unpin a message in its channel. The relay applies the command
+     * and publishes the channel's new pin list. */
+    pin(channelId: string, messageId: string, pinned: boolean) {
+      if (!/^[0-9a-f]{64}$/.test(messageId))
+        throw new Error("Choose a valid message");
+      const kind = pinned ? PIN_KIND : UNPIN_KIND;
+      return writer(kind, channelId).send({
+        kind,
+        content: "",
+        tags: [
+          ["h", channelId],
+          ["e", messageId],
         ],
       });
     },

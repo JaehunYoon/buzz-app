@@ -13,6 +13,10 @@ export const NOTIFICATION_CATEGORIES = [
   "agent",
 ] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
+/** A sender choice kept with the category choices: off silences message alerts
+ * (mentions, direct messages, thread replies) from the viewer's own agents.
+ * Other people's agents never alert, so they have no choice. */
+export const OWN_AGENT_MESSAGES = "own-agent-messages";
 export type NotificationPreferences = Readonly<{
   enabled: boolean;
   notifyWhileViewing: boolean;
@@ -34,6 +38,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences =
     }),
   });
 const KEY = "buzz-notification-preferences.v1";
+const ASKED_KEY = "buzz-notification-permission-asked.v1";
 // Values saved before per-category sounds existed omit `sounds`; they get the
 // defaults rather than failing restore and pausing alerts. So does a category
 // whose saved name this build does not bundle (one chosen on a newer build).
@@ -160,6 +165,19 @@ export function createNotificationPreferences(
     reload() {
       if (!disposed) restore();
     },
+    /** True once per device, for every account: records the automatic system
+     * permission request before it is sent. Storage that cannot be read or
+     * written counts as already asked, so the prompt never repeats. */
+    claimAutomaticRequest() {
+      try {
+        if (disposed || !host || host.localStorage.getItem(ASKED_KEY) !== null)
+          return false;
+        host.localStorage.setItem(ASKED_KEY, "1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
     dispose() {
       disposed = true;
       host?.removeEventListener("storage", changed);
@@ -167,6 +185,3 @@ export function createNotificationPreferences(
     },
   };
 }
-export type NotificationPreferencesService = ReturnType<
-  typeof createNotificationPreferences
->;

@@ -6,7 +6,8 @@ import type { PresenceActivity } from "../presence/activity";
 import type { Context } from "@deepseek-ai/cordis";
 import { createRelaySession, type RelaySession } from "./session";
 import { createHeadPersistence } from "./persistence";
-import { clearNativeMedia, nativeChannelMedia, nativeMediaUrl } from "./native";
+import { nativeChannelMedia, nativeMediaUrl } from "./native";
+import { purgeRelayCache } from "./partition-purge";
 import { nativeIdentityEnabled } from "../identity/service";
 import { savedVerifiedProfileAuthority } from "./verified-profile";
 import {
@@ -192,11 +193,11 @@ export function provideRelay(
     let cached: ReturnType<typeof createRelaySession> | undefined;
     let handedOff = false;
     try {
+      const relayAuthor = await persistence.roster?.author();
       const startup = await persistence.readStartup?.();
-      const saved = startup?.discovery;
       if (
-        !saved ||
-        !/^[0-9a-f]{64}$/.test(saved.relayAuthor) ||
+        !relayAuthor ||
+        !/^[0-9a-f]{64}$/.test(relayAuthor) ||
         disposed ||
         current !== generation ||
         signal.aborted
@@ -206,7 +207,7 @@ export function provideRelay(
         {
           viewer: resume.viewer,
           scope: resume.scope,
-          relayAuthor: saved.relayAuthor,
+          relayAuthor,
           verifiedProfiles: savedVerifiedProfileAuthority(
             startup?.verifiedProfiles,
           ),
@@ -219,12 +220,13 @@ export function provideRelay(
             ),
           // The same URLs the connection will use, so restored avatars show
           // their saved images at once instead of after it connects.
-          media: (url, size) =>
+          media: (url, size, channel) =>
             mediaUrl(
               url,
               nativeIdentityEnabled() ? nativeMediaUrl : undefined,
               resume.scope,
               size,
+              channel,
             ),
           ...(verifyStored ? { verifyStored } : {}),
         },
@@ -299,18 +301,11 @@ export function provideRelay(
       // A reconnect may already have replaced the session with an empty one.
       ownerMentionStore?.clear();
       await store.clearCache().catch(() => {});
-      if (resume) {
-        // Saved images are optional; failing to forget them keeps the rest.
-        await clearNativeMedia(resume.scope).catch(() => {});
-        const disk = createHeadPersistence(resume.viewer, resume.scope);
-        try {
-          await disk.clear();
-        } catch {
-          /* Storage can be unavailable. */
-        } finally {
-          disk.close();
-        }
-      }
+      // Storage can be unavailable; the refusal is shown either way.
+      if (resume)
+        await purgeRelayCache(resume.scope, resume.viewer, (_, work) =>
+          work().catch(() => {}),
+        );
     }
     if (!live()) return;
     store.dispose();
@@ -566,7 +561,11 @@ export function provideRelay(
       // release it and let retry restore records still being deleted from disk.
       const current = generation;
       const reconnect = connecting || snapshot.cached;
+      // A live connection would keep showing what the clear emptied, so it
+      // reloads, opening again the channels that were open.
+      const live = snapshot.status === "ready" && !reconnect;
       const retainedStore = store;
+      const open = retainedStore.retainedChannels();
       if (snapshot.status !== "ready" || snapshot.cached)
         ownerMentionStore?.clear();
       controller?.abort();
@@ -579,20 +578,21 @@ export function provideRelay(
           const failures: unknown[] = [];
           const fail = (error: unknown) => void failures.push(error);
           await retainedStore.clearCache().catch(fail);
-          if (resume) {
-            await clearNativeMedia(resume.scope).catch(fail);
-            const disk = createHeadPersistence(resume.viewer, resume.scope);
-            await disk
-              .clear()
-              .catch(fail)
-              .finally(() => disk.close());
-          }
+          if (resume)
+            await purgeRelayCache(resume.scope, resume.viewer, (_, work) =>
+              work().catch(fail),
+            );
           if (failures.length)
             throw new AggregateError(failures, "Cached data was not cleared");
         })
         .finally(() => {
           clearing = undefined;
-          if (!disposed && current === generation && reconnect) service.retry();
+          if (disposed || current !== generation) return;
+          if (reconnect) service.retry();
+          else if (live) {
+            reopening = new Set([...(reopening ?? []), ...open]);
+            service.reload();
+          }
         });
       return clearing;
     },

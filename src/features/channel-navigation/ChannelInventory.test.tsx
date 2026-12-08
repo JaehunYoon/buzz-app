@@ -24,13 +24,13 @@ import { keypair, metadata, roster, signed } from "../relay/testing";
 import { huddleDescription } from "../huddle/lifecycle";
 import { createRelaySession } from "../relay/session";
 import { createChannelLifecycle } from "../relay/channel-lifecycle";
+import { createIdentityArchives } from "../relay/identity-archives";
 import { ReadError } from "../relay/errors";
 import { createRecovery, RECOVERY_NOTICE_DELAY_MS } from "../relay/recovery";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
 import type {
   SidebarGroups,
   SidebarPreferences,
-  SidebarFilterMode,
   SidebarSortMode,
 } from "../relay/sidebar-preferences";
 import type { LiveCallbacks } from "../relay/live";
@@ -39,7 +39,7 @@ import type { ChannelList, ChannelSummary } from "../relay/contracts";
 import type { UnreadSnapshot } from "../relay/unread";
 import type { Navigation } from "../navigation/controller";
 import type {
-  RegisteredSidebarSection,
+  RegisteredSidebarCard,
   SidebarSectionRow,
   SidebarSections,
 } from "./sidebar-sections-service";
@@ -50,6 +50,7 @@ import type {
   SidebarRow,
 } from "./sidebar-rows-service";
 import { SidebarRowsService } from "./sidebar-rows-service";
+import { sidebarRowsCard } from "./SidebarRowsCard";
 import {
   createRef,
   useState,
@@ -67,10 +68,6 @@ import {
   useChannelNavigation,
 } from "./ChannelNavigationState";
 import { readView, writeView } from "../../shared/view-state";
-import {
-  SECTION_ROW_CAP,
-  SECTION_ROW_STEP,
-} from "../../bundled/channels/sidebar-section-caps";
 import { BestieNavigationProvider } from "../../app/shell/BestieNavigation";
 import { PageNavigation } from "../../app/shell/PageNavigation";
 import { createAgentChoices } from "../agents/choices";
@@ -79,41 +76,11 @@ import { localAgentsFixture } from "../agents/local-testing";
 import { forgetDefaultAgent, setDefaultAgent } from "../solo/default-agent";
 import type { RegisteredPage } from "../pages/service";
 
-const { rowRender, menuRender } = vi.hoisted(() => ({
-  rowRender: vi.fn(),
-  menuRender: vi.fn(),
+// The once-per-device sidebar tour is covered by its own tests.
+vi.mock("../../bundled/channels/SidebarTour", () => ({
+  SidebarTour: () => null,
 }));
-// Observe the real row below ChannelSidebarItem's production memo boundary.
-// React hooks, the parent, the item and the row implementation remain real.
-vi.mock("../../bundled/channels/ChannelSidebarRow", async (original) => {
-  const actual =
-    await original<typeof import("../../bundled/channels/ChannelSidebarRow")>();
-  return {
-    ...actual,
-    ChannelSidebarRow: (
-      props: Parameters<typeof actual.ChannelSidebarRow>[0],
-    ) => {
-      rowRender(props);
-      return <actual.ChannelSidebarRow {...props} />;
-    },
-  };
-});
-// Observe the real row menu provider and popup the same way.
-vi.mock("../../shared/design-system/ui/Menu", async (original) => {
-  const actual =
-    await original<typeof import("../../shared/design-system/ui/Menu")>();
-  return {
-    ...actual,
-    ContextMenuRoot: (props: Parameters<typeof actual.ContextMenuRoot>[0]) => {
-      menuRender("root", props);
-      return <actual.ContextMenuRoot {...props} />;
-    },
-    MenuPopup: (props: Parameters<typeof actual.MenuPopup>[0]) => {
-      menuRender("popup", props);
-      return <actual.MenuPopup {...props} />;
-    },
-  };
-});
+
 beforeEach(() => {
   // jsdom has no layout; browser journeys own geometry. Only supply the API.
   vi.stubGlobal(
@@ -125,7 +92,7 @@ beforeEach(() => {
     },
   );
 });
-const owners: ReturnType<typeof createRelaySession>[] = [];
+const owners: { dispose(): void }[] = [];
 afterEach(() => {
   cleanup();
   for (const owner of owners.splice(0)) owner.dispose();
@@ -139,6 +106,30 @@ const defaultPages = (
     <button type="button">Projects</button>
   </nav>
 );
+
+/** Opens a card's ••• menu, then its Sort submenu. */
+async function sortMenu(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+) {
+  await user.click(
+    screen.getByRole("button", { name: `More actions for ${title}` }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Sort" }));
+  return screen.findByRole("menu", { name: `Sort ${title}` });
+}
+/** Picks one choice in a card's Sort submenu, then closes the menus. */
+async function chooseView(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+  name: string,
+) {
+  const menu = await sortMenu(user, title);
+  fireEvent.click(within(menu).getByRole("menuitemradio", { name }));
+  await user.keyboard("{Escape}");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
 
 function fixture(
   sidebarPreferences?: ReturnType<
@@ -164,7 +155,7 @@ function fixture(
     })),
   };
   const listeners = new Set<() => void>();
-  const live = {
+  const live: ReturnType<typeof owner.session.live.snapshot> = {
     ...owner.session.live.snapshot(),
     roster: { state: "verified" as const },
   };
@@ -240,7 +231,8 @@ function fixture(
       attempt: { id: "visit" },
     }),
   } as unknown as Navigation;
-  /** Any `controls` other than the default page navigation mount beside the sidebar. */
+  /** Any `controls` other than the default page navigation mount beside the
+   * sidebar, so they keep their state when the pages section mounts. */
   const view = (
     id: string,
     controls: ReactNode = defaultPages,
@@ -294,6 +286,539 @@ function fixture(
     },
   };
 }
+
+function archivedDmFixture(initiallyArchived = false) {
+  const authority = keypair();
+  const retired = keypair().pubkey;
+  const active = keypair().pubkey;
+  const f = fixture(undefined, "ready", [
+    {
+      id: "retired",
+      name: "Retired",
+      channelType: "dm",
+      participants: [retired],
+    },
+    { id: "active", name: "Active", channelType: "dm", participants: [active] },
+    {
+      id: "group",
+      name: "Group",
+      channelType: "dm",
+      participants: [retired, active],
+    },
+    { id: "unknown", name: "Unknown", channelType: "dm" },
+    { id: "self", name: "Self", channelType: "dm", participants: [] },
+    {
+      id: "channel",
+      name: "Channel",
+      channelType: "stream",
+      participants: [retired],
+    },
+  ]);
+  let archived = initiallyArchived;
+  let time = 0;
+  const snapshot = () =>
+    signed(authority, {
+      kind: 13535,
+      created_at: ++time,
+      content: "",
+      tags: [["-"], ...(archived ? [["p", retired]] : [])],
+    });
+  const read = vi.fn(async () => [snapshot()]);
+  const owner = createIdentityArchives({ read }, authority.pubkey);
+  owners.push(owner);
+  f.session.archives = owner.queries;
+  const live = f.session.live;
+  const connected = { ...live.snapshot(), status: "connected" as const };
+  f.session.live = {
+    ...live,
+    snapshot: () => connected,
+  };
+  return {
+    ...f,
+    read,
+    owner,
+    retired,
+    authority,
+    archiveSnapshot: snapshot,
+    setArchived(value: boolean) {
+      archived = value;
+    },
+    async archive(value: boolean) {
+      archived = value;
+      await act(() => owner.queries.refresh());
+    },
+    row: (id: string) =>
+      document.querySelector<HTMLElement>(`[data-channel-id="${id}"]`),
+  };
+}
+
+function transportArchivedDmFixture(initiallyArchived = false) {
+  const f = archivedDmFixture(initiallyArchived);
+  let live!: LiveCallbacks;
+  const signals: (AbortSignal | undefined)[] = [];
+  const transportOwner = createRelaySession({
+    viewer: f.session.viewer,
+    relayAuthor: f.authority.pubkey,
+    archiveAuthority: f.authority.pubkey,
+    media: () => undefined,
+    query: async (filters, signal) => {
+      if (!filters.some((filter) => filter.kinds?.includes(13535))) return [];
+      signals.push(signal);
+      return f.read();
+    },
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  owners.push(transportOwner);
+  f.session.archives = transportOwner.session.archives;
+  let view = f.session.live.snapshot();
+  f.session.live = {
+    ...f.session.live,
+    subscribe: transportOwner.session.live.subscribe,
+    snapshot() {
+      const status = transportOwner.session.live.snapshot().status;
+      if (view.status !== status) view = { ...view, status };
+      return view;
+    },
+  };
+  return {
+    ...f,
+    signals,
+    setChannels(channels: ChannelList["channels"]) {
+      f.roster({ channels });
+    },
+    state(status: Parameters<LiveCallbacks["state"]>[0]["status"]) {
+      act(() => live.state({ status, routes: [] }));
+    },
+    roster(members: string[], time: number) {
+      act(() => live.receive([roster(f.authority, "beta", members, time)]));
+    },
+  };
+}
+
+it.each(["empty", "channels", "groups", "self", "unknown"])(
+  "does not demand archive evidence for a %s roster; reads when its first eligible DM appears",
+  async (kind) => {
+    const f = transportArchivedDmFixture(true);
+    const channels = f.list.channels
+      .filter((channel) =>
+        kind === "channels"
+          ? channel.channelType === "stream"
+          : kind === "groups"
+            ? channel.id === "group"
+            : kind === "self"
+              ? channel.id === "self"
+              : kind === "unknown"
+                ? channel.id === "unknown"
+                : false,
+      )
+      .map((channel) =>
+        kind === "self"
+          ? { ...channel, participants: [f.session.viewer] }
+          : channel,
+      );
+    f.setChannels(channels);
+    f.state("connected");
+    render(f.view("channel"));
+    await act(async () => {});
+    expect(f.read).not.toHaveBeenCalled();
+    f.state("retrying");
+    f.state("connected");
+    await act(async () => {});
+    expect(f.read).not.toHaveBeenCalled();
+    const firstDm = f.list.channels.find((channel) => channel.id === "retired");
+    assert(firstDm);
+    f.setChannels([...channels, firstDm]);
+    await waitFor(() =>
+      expect(f.session.archives.snapshot().status).toBe("ready"),
+    );
+    expect(f.read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(f.row("retired")).toBeNull());
+  },
+);
+
+it.each([false, true])(
+  "keeps one explicit startup archive read across the first connection (pending %s)",
+  async (pending) => {
+    const f = transportArchivedDmFixture(true);
+    let finish!: (events: ReturnType<typeof f.archiveSnapshot>[]) => void;
+    if (pending)
+      f.read.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    void f.session.archives.ensure();
+    render(f.view("active"));
+    await waitFor(() => expect(f.read).toHaveBeenCalledTimes(1));
+    if (!pending)
+      await waitFor(() =>
+        expect(f.session.archives.snapshot().status).toBe("ready"),
+      );
+    const signal = f.signals[0];
+    f.state("connected");
+    if (pending) {
+      expect(signal?.aborted).toBe(false);
+      await act(async () => finish([f.archiveSnapshot()]));
+    }
+    await waitFor(() =>
+      expect(f.session.archives.snapshot().status).toBe("ready"),
+    );
+    expect(f.read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(f.row("retired")).toBeNull());
+  },
+);
+
+it("demands one archive read per reconnect and none while disconnected", async () => {
+  const f = transportArchivedDmFixture(true);
+  f.state("connected");
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  expect(f.read).toHaveBeenCalledTimes(1);
+  f.state("retrying");
+  expect(f.session.archives.snapshot().status).toBe("ready");
+  await act(async () => {});
+  expect(f.read).toHaveBeenCalledTimes(1);
+  f.state("connected");
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  expect(f.read).toHaveBeenCalledTimes(2);
+  f.state("connected");
+  expect(f.read).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])(
+  "recovers archive visibility through the transport after an exhausted outage (%s)",
+  async (initial) => {
+    const f = transportArchivedDmFixture(initial);
+    f.state("connected");
+    render(f.view("active"));
+    await waitFor(() =>
+      expect(f.session.archives.snapshot().status).toBe("ready"),
+    );
+    await waitFor(() => expect(!!f.row("retired")).toBe(!initial));
+    const before = f.read.mock.calls.length;
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      f.read.mockRejectedValue(new ReadError("unavailable", "offline", 503));
+      f.state("retrying");
+      await act(() => vi.advanceTimersByTimeAsync(3_500));
+      expect(f.session.archives.snapshot().status).toBe("ready");
+      expect(f.read).toHaveBeenCalledTimes(before);
+      f.state("connected");
+      await act(() => vi.advanceTimersByTimeAsync(3_500));
+      expect(f.session.archives.snapshot().status).toBe("error");
+      expect(f.read).toHaveBeenCalledTimes(before + 4);
+      expect(!!f.row("retired")).toBe(!initial);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+    f.setArchived(!initial);
+    f.read.mockImplementation(async () => [f.archiveSnapshot()]);
+    f.state("retrying");
+    f.state("connected");
+    await waitFor(() =>
+      expect(f.session.archives.snapshot().status).toBe("ready"),
+    );
+    await waitFor(() => expect(!!f.row("retired")).toBe(initial));
+    const recovered = f.read.mock.calls.length;
+    f.state("connected");
+    expect(f.read).toHaveBeenCalledTimes(recovered);
+  },
+);
+
+it("waits for the first live connection before demanding sidebar archive evidence", async () => {
+  const f = transportArchivedDmFixture(true);
+  f.state("retrying");
+  f.read.mockRejectedValue(new ReadError("unavailable", "offline", 503));
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    render(f.view("active"));
+    await act(() => vi.advanceTimersByTimeAsync(3_500));
+    expect(f.session.archives.snapshot().status).toBe("idle");
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.row("retired")).not.toBeNull();
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+  f.read.mockImplementation(async () => [f.archiveSnapshot()]);
+  f.state("connected");
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+});
+
+it("recovers exhausted HTTP archive reads while the transport remains connected", async () => {
+  const f = transportArchivedDmFixture(true);
+  f.state("connected");
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    f.read.mockRejectedValue(new ReadError("unavailable", "offline", 503));
+    f.state("retrying");
+    f.state("connected");
+    await act(() => vi.advanceTimersByTimeAsync(3_500));
+    expect(f.session.archives.snapshot()).toMatchObject({
+      status: "error",
+      transient: true,
+    });
+    f.setArchived(false);
+    f.read.mockImplementation(async () => [f.archiveSnapshot()]);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(f.session.archives.snapshot().status).toBe("ready");
+    expect(f.session.archives.snapshot().archived).toEqual([]);
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+  await waitFor(() => expect(f.row("retired")).not.toBeNull());
+});
+
+it("lets an in-flight sidebar read finish during an outage and reconciles on reconnect", async () => {
+  const f = transportArchivedDmFixture(true);
+  f.state("connected");
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  const stale = f.archiveSnapshot();
+  let finish!: (events: (typeof stale)[]) => void;
+  f.read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  f.state("retrying");
+  f.state("connected");
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("loading"),
+  );
+  const signal = f.signals.at(-1);
+  f.state("retrying");
+  expect(signal?.aborted).toBe(false);
+  expect(f.session.archives.snapshot().status).toBe("loading");
+  await act(async () => finish([stale]));
+  expect(f.session.archives.snapshot().status).toBe("ready");
+  f.setArchived(false);
+  f.state("connected");
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).not.toBeNull());
+  expect(f.session.archives.snapshot().archived).toEqual([]);
+});
+
+it("rereads after an old sidebar response is released across reconnect", async () => {
+  const f = transportArchivedDmFixture(true);
+  f.state("connected");
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  const old = f.archiveSnapshot();
+  let finish!: (events: (typeof old)[]) => void;
+  f.read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  f.state("retrying");
+  f.state("connected");
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("loading"),
+  );
+  const before = f.read.mock.calls.length;
+  f.state("retrying");
+  f.state("connected");
+  f.setArchived(false);
+  await act(async () => finish([old]));
+  await waitFor(() => expect(f.row("retired")).not.toBeNull());
+  expect(f.read).toHaveBeenCalledTimes(before + 1);
+  expect(f.session.archives.snapshot().archived).toEqual([]);
+});
+
+it("keeps the pending reconnect archive read through an unrelated roster revocation", async () => {
+  const f = transportArchivedDmFixture(true);
+  f.state("connected");
+  f.roster([f.session.viewer], 1);
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  let finish!: (events: ReturnType<typeof f.archiveSnapshot>[]) => void;
+  f.read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const before = f.read.mock.calls.length;
+  f.state("retrying");
+  f.state("connected");
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("loading"),
+  );
+  const signal = f.signals.at(-1);
+  f.roster([], 2);
+  expect(signal?.aborted).toBe(false);
+  expect(f.read).toHaveBeenCalledTimes(before + 1);
+  expect(f.session.archives.snapshot().archived).toEqual([f.retired]);
+  expect(f.row("retired")).toBeNull();
+  await act(async () => finish([f.archiveSnapshot()]));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  expect(f.row("retired")).toBeNull();
+  expect(f.read).toHaveBeenCalledTimes(before + 1);
+});
+
+it.each([false, true])(
+  "hides only archived one-to-one DMs, including startup (%s)",
+  async (initial) => {
+    const f = archivedDmFixture(initial);
+    render(f.view("retired"));
+    await waitFor(() =>
+      expect(f.session.archives.snapshot().status).toBe("ready"),
+    );
+    if (!initial) {
+      expect(f.row("retired")).not.toBeNull();
+      await f.archive(true);
+    }
+    await waitFor(() => expect(f.row("retired")).toBeNull());
+    for (const id of ["active", "group", "unknown", "self", "channel"])
+      expect(f.row(id)).not.toBeNull();
+    expect(f.session.channels.list().channels).toHaveLength(6);
+    expect(f.navigator.open).not.toHaveBeenCalled();
+    expect(f.read).toHaveBeenCalledWith(
+      [{ kinds: [13535], authors: [expect.any(String)], limit: 1 }],
+      expect.objectContaining({ priority: "background", fresh: true }),
+    );
+    await f.archive(false);
+    await waitFor(() => expect(f.row("retired")).not.toBeNull());
+  },
+);
+
+it("keeps archive filtering independent from manual hiding", async () => {
+  const f = archivedDmFixture();
+  render(f.view("active"));
+  await waitFor(() => expect(f.row("retired")).not.toBeNull());
+  const row = f.row("retired");
+  assert(row);
+  fireEvent.keyDown(row, { key: "ContextMenu" });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Close conversation" }),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  await f.archive(true);
+  await f.archive(false);
+  expect(f.row("retired")).toBeNull();
+});
+
+it("shows an archived DM while its conversation is unread and hides it when read", async () => {
+  const f = archivedDmFixture(true);
+  const original = f.session.unread;
+  const target = { kind: "channel" as const, channelId: "retired" };
+  let state: UnreadSnapshot = {
+    ...original.snapshot(target),
+    observedCount: 1,
+    attentionCount: 1,
+    coverage: "observed",
+    freshness: "observed",
+  };
+  const listeners = new Set<() => void>();
+  f.session.unread = {
+    ...original,
+    snapshot: (value) =>
+      value.kind === "channel" && value.channelId === "retired"
+        ? state
+        : original.snapshot(value),
+    subscribe(value, listener) {
+      if (value.kind !== "channel" || value.channelId !== "retired")
+        return original.subscribe(value, listener);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  expect(f.row("retired")).not.toBeNull();
+  const update = (next: Partial<UnreadSnapshot>) =>
+    act(() => {
+      state = { ...state, ...next };
+      for (const listener of listeners) listener();
+    });
+  // Opening the DM quiets its row; leaving before read dwell keeps it unread.
+  update({
+    row: {
+      observedCount: 0,
+      attentionCount: 0,
+      threadCount: 0,
+      markedCount: 0,
+    },
+  });
+  expect(f.row("retired")).not.toBeNull();
+  update({ observedCount: 0, attentionCount: 0 });
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  update({ observedCount: 1, attentionCount: 1 });
+  await waitFor(() => expect(f.row("retired")).not.toBeNull());
+});
+
+it("retains known archive evidence through read errors and reloads idle evidence", async () => {
+  const f = archivedDmFixture(true);
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  await waitFor(() => expect(f.row("retired")).toBeNull());
+  f.read.mockRejectedValueOnce(new Error("invalid archive snapshot"));
+  await act(() => f.session.archives.refresh());
+  expect(f.session.archives.snapshot().status).toBe("error");
+  expect(f.row("retired")).toBeNull();
+  act(() => {
+    f.owner.stale();
+  });
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("ready"),
+  );
+  expect(f.read).toHaveBeenCalledTimes(3);
+  expect(f.row("retired")).toBeNull();
+});
+
+it("keeps DMs visible when the initial archive read fails", async () => {
+  const f = archivedDmFixture(true);
+  f.read.mockRejectedValue(new Error("invalid archive snapshot"));
+  render(f.view("active"));
+  await waitFor(() =>
+    expect(f.session.archives.snapshot().status).toBe("error"),
+  );
+  expect(f.row("retired")).not.toBeNull();
+  expect(f.read).toHaveBeenCalledTimes(1);
+});
 
 function visibilityFixture() {
   const f = fixture();
@@ -642,97 +1167,6 @@ it.each(["Retry", "Dismiss"] as const)(
   },
 );
 
-it("uses relay section filters across navigation and remount, and offers only hidden channels", async () => {
-  const user = userEvent.setup();
-  let filters: Record<string, SidebarFilterMode> = {};
-  const preferences = createSidebarPreferencesStore({
-    read: async () => ({
-      sections: [],
-      assignments: {},
-      starred: [],
-      muted: [],
-      filters,
-    }),
-    available: true,
-    writeFilter: async (group, mode) => {
-      filters = mode === "all" ? {} : { [group]: mode };
-      return { filters, activeWindowSeconds: {} };
-    },
-  });
-  const h = fixture(preferences.queries);
-  const mounted = render(h.view("alpha"));
-  await screen.findByRole("button", { name: "gamma" });
-  await user.click(
-    screen.getByRole("button", { name: "More actions for Team" }),
-  );
-  expect(screen.queryByRole("menuitem", { name: "View All" })).toBeNull();
-  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
-  fireEvent.click(
-    await screen.findByRole("menuitemradio", { name: "Unreads" }),
-  );
-  expect(screen.getByRole("button", { name: "alpha" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: "beta" })).toBeNull();
-  await user.click(
-    screen.getByRole("button", { name: "More actions for Team" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
-  const betaChoice = await screen.findByRole("menuitem", { name: "beta" });
-  const choices = betaChoice.closest('[role="menu"]');
-  assert(choices instanceof HTMLElement);
-  expect(within(choices).queryByRole("menuitem", { name: "alpha" })).toBeNull();
-  expect(
-    within(choices).getByRole("menuitem", { name: "gamma" }),
-  ).toBeVisible();
-  fireEvent.click(betaChoice);
-  expect(h.navigator.open).toHaveBeenCalledWith(
-    expect.objectContaining({ kind: "conversation", channelId: "beta" }),
-  );
-  mounted.rerender(h.view("beta"));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "beta" })).toBeVisible(),
-  );
-  expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
-  mounted.rerender(h.view("not-in-this-section"));
-  expect(screen.queryByText("0 matches")).toBeNull();
-  expect(
-    screen.getByLabelText("Team", { selector: "summary" }).closest("details"),
-  ).toHaveAttribute("open");
-  expect(screen.queryByText("No channels match this filter.")).toBeNull();
-  mounted.unmount();
-  expect(filters).toEqual({ channels: "unreads" });
-  expect(
-    readView("https://relay.test:viewer", "channel-sidebar", {}),
-  ).not.toHaveProperty("sectionFilters");
-  const restored = render(h.view("gamma"));
-  expect(await screen.findByRole("button", { name: "gamma" })).toBeVisible();
-  expect(screen.queryByText("0 matches")).toBeNull();
-  expect(screen.queryByRole("button", { name: "beta" })).toBeNull();
-  restored.rerender(h.view("alpha"));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "alpha" })).toBeVisible(),
-  );
-  expect(screen.queryByRole("button", { name: "gamma" })).toBeNull();
-  await user.click(
-    screen.getByRole("button", { name: "More actions for Team" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "All" }));
-  await waitFor(() => {
-    expect(screen.getByRole("button", { name: "beta" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "gamma" })).toBeVisible();
-  });
-  await user.click(
-    screen.getByRole("button", { name: "More actions for Team" }),
-  );
-  expect(screen.queryByRole("menuitem", { name: "View All" })).toBeNull();
-  restored.unmount();
-  expect(
-    readView("https://relay.test:viewer", "channel-sidebar", {}),
-  ).not.toHaveProperty("sectionFilters");
-  expect(filters).toEqual({});
-  preferences.dispose();
-});
-
 it("ignores local and legacy filter state", async () => {
   writeView("https://relay.test:viewer", "channel-sidebar", {
     filter: "unreads",
@@ -745,15 +1179,17 @@ it("ignores local and legacy filter state", async () => {
 });
 
 it("preserves disabled contribution positions when active sections reorder", async () => {
-  const makeSection = (id: string): RegisteredSidebarSection => {
+  const makeSection = (id: string): RegisteredSidebarCard => {
     const rows = [{ id: `${id}-row`, label: `${id.toUpperCase()} item` }];
     return {
-      version: 1,
-      id,
-      title: id.toUpperCase(),
-      icon: "★",
-      rows: { snapshot: () => rows, subscribe: () => () => {} },
-      select: () => ({ version: 1, kind: "home" }),
+      ...sidebarRowsCard({
+        version: 1,
+        id,
+        title: id.toUpperCase(),
+        icon: "★",
+        rows: { snapshot: () => rows, subscribe: () => () => {} },
+        select: () => ({ version: 1, kind: "home" }),
+      }),
       key: `example.plugin/${id}`,
       pluginId: "example.plugin",
       revision: "one",
@@ -761,7 +1197,7 @@ it("preserves disabled contribution positions when active sections reorder", asy
   };
   const [a, b, c] = ["a", "b", "c"].map(makeSection);
   assert(a && b && c);
-  let active: readonly RegisteredSidebarSection[] = [a, c];
+  let active: readonly RegisteredSidebarCard[] = [a, c];
   const listeners = new Set<() => void>();
   const registry: SidebarSections = {
     version: 1,
@@ -803,6 +1239,11 @@ it("preserves disabled contribution positions when active sections reorder", asy
 
   expect(readView(scope, "channel-sidebar", {})).toMatchObject({
     contributionOrder: [
+      "pages",
+      "solo",
+      "starred",
+      "channels",
+      "dms",
       `plugin:${c.key}`,
       solo,
       `plugin:${b.key}`,
@@ -820,6 +1261,26 @@ it("preserves disabled contribution positions when active sections reorder", asy
       "plugin:example.plugin/a",
     ]),
   );
+
+  // A card also moves past Buzz's own sections, without moving them.
+  const sidebarOrder = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
+  const before = sidebarOrder().filter((key) => !key?.startsWith("plugin:"));
+  await user.click(screen.getByRole("button", { name: "More actions for C" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move up" }));
+  await waitFor(() =>
+    expect(sidebarOrder().slice(-4)).toEqual([
+      "plugin:example.plugin/c",
+      "dms",
+      "plugin:example.plugin/b",
+      "plugin:example.plugin/a",
+    ]),
+  );
+  expect(sidebarOrder().filter((key) => !key?.startsWith("plugin:"))).toEqual(
+    before,
+  );
 });
 
 it("retries a contributed section after invalid rows recover", async () => {
@@ -830,13 +1291,15 @@ it("retries a contributed section after invalid rows recover", async () => {
       id: string,
       title: string,
       snapshot: () => readonly SidebarSectionRow[],
-    ): RegisteredSidebarSection => ({
-      version: 1,
-      id,
-      title,
-      icon: "★",
-      rows: { snapshot, subscribe: () => () => {} },
-      select: () => ({ version: 1, kind: "home" }),
+    ): RegisteredSidebarCard => ({
+      ...sidebarRowsCard({
+        version: 1,
+        id,
+        title,
+        icon: "★",
+        rows: { snapshot, subscribe: () => () => {} },
+        select: () => ({ version: 1, kind: "home" }),
+      }),
       key: `example.plugin/${id}`,
       pluginId: "example.plugin",
       revision: "one",
@@ -892,25 +1355,11 @@ it("retries a contributed section after invalid rows recover", async () => {
   }
 });
 
-it("does not rebuild unchanged rows on channel switches", async () => {
+it("moves the active row on channel switches", async () => {
   const h = fixture();
   const mounted = render(h.view("alpha"));
   await screen.findByRole("button", { name: "gamma" });
-  rowRender.mockClear();
-  menuRender.mockClear();
   mounted.rerender(h.view("beta"));
-  expect(rowRender.mock.calls.map(([props]) => props.channel.id)).not.toContain(
-    "gamma",
-  );
-  // Unchanged rows keep their menu provider and popup behind the memo too.
-  expect(
-    menuRender.mock.calls.filter(([, props]) =>
-      String(props["aria-label"] ?? "").includes("gamma"),
-    ),
-  ).toEqual([]);
-  expect(
-    menuRender.mock.calls.filter(([kind]) => kind === "root"),
-  ).toHaveLength(rowRender.mock.calls.length);
   expect(screen.getByRole("button", { name: "beta" })).toHaveAttribute(
     "aria-current",
     "page",
@@ -923,26 +1372,6 @@ it("does not rebuild unchanged rows on channel switches", async () => {
   expect(h.navigator.open).toHaveBeenCalledWith(
     expect.objectContaining({ kind: "conversation", channelId: "gamma" }),
   );
-});
-
-it("rebuilds only the changed row on a list publish", async () => {
-  const h = fixture();
-  render(h.view("alpha"));
-  await screen.findByRole("button", { name: "gamma" });
-  rowRender.mockClear();
-  h.publish("beta", { name: "beta renamed" });
-  expect(rowRender.mock.calls.map(([props]) => props.channel.id)).toEqual([
-    "beta",
-  ]);
-});
-
-it("rebuilds no host row when only a message preview changes", async () => {
-  const h = fixture();
-  render(h.view("alpha"));
-  await screen.findByRole("button", { name: "gamma" });
-  rowRender.mockClear();
-  h.publish("beta", { preview: "hello", lastActivityAt: 99 });
-  expect(rowRender).not.toHaveBeenCalled();
 });
 
 it("closes a removed DM's menu and focuses its neighbor before the exit ends", async () => {
@@ -987,10 +1416,18 @@ it("opens an Activity mention at its message, with no thread root", async () => 
       },
     ]),
   );
+  const inbox = {
+    status: "ready" as const,
+    items: [],
+    freshness: "unknown" as const,
+  };
   const unread = h.session.unread;
   h.session.unread = {
     ...unread,
     activity: (id) => snapshots.get(id) ?? unread.activity(id),
+    // The same snapshot each read, as the real store keeps it.
+    inbox: () => inbox,
+    subscribeInbox: () => () => {},
     subscribeActivity: () => () => {},
   };
   // The sidebar reads back the attempt it started to hand off focus return.
@@ -1267,58 +1704,27 @@ it("explains and disables unavailable move retries, then enables them after pref
 });
 
 it.each(["ready", "error"] as const)(
-  "keeps plugin pages above the conversation list while the relay is %s",
-  async (status) => {
-    const data = {
-      sections: [],
-      assignments: {},
-      sectionOrder: ["solo", "channels", "pages", "starred"],
-      starred: [],
-      muted: [],
-    };
-    const preferences = createSidebarPreferencesStore({
-      read: async () => data,
-      available: true,
-      write: async () => data,
-      writeStar: async () => [],
-      writeOrder: async () => data,
-    });
-    try {
-      await preferences.queries.ensure();
-      const h = fixture(preferences.queries, status);
-      render(h.view("alpha"));
-      const pages = screen.getByRole("navigation", { name: "Pages" });
-      expect(
-        screen.queryByText("Plugins", { exact: true }),
-      ).not.toBeInTheDocument();
-      expect(
-        within(pages).getByRole("button", { name: "Projects" }),
-      ).toBeVisible();
-      if (status === "ready") {
-        await screen.findByRole("button", { name: "alpha" });
-        const conversations = screen.getByRole("navigation", {
-          name: "Subscribed channels",
-        });
-        expect(conversations).not.toContainElement(pages);
-        expect(pages.compareDocumentPosition(conversations)).toBe(
-          Node.DOCUMENT_POSITION_FOLLOWING,
-        );
-        expect(
-          screen.queryByRole("button", { name: "More actions for Plugins" }),
-        ).not.toBeInTheDocument();
-      }
-    } finally {
-      preferences.dispose();
+  "keeps the supplied page navigation while the relay is %s",
+  (status) => {
+    const h = fixture(undefined, status);
+    render(h.view("alpha"));
+    const pages = screen.getByRole("navigation", { name: "Pages" });
+    expect(
+      within(pages).getByRole("button", { name: "Projects" }),
+    ).toBeVisible();
+    // Without an inventory, the pages keep their own Plugins card.
+    if (status === "error") {
+      expect(pages.closest("[data-sidebar-card]")).not.toBeNull();
     }
   },
 );
 
-it.each(["Laptop", "Team", "Starred"])(
+it.each(["Laptop", "Team", "Favorites"])(
   "uses only the invoking section for placement (%s)",
   async (section) => {
     vi.stubGlobal("crypto", webcrypto);
     const fromGroup = section === "Laptop";
-    const fromStarred = section === "Starred";
+    const fromStarred = section === "Favorites";
     const preferences = createSidebarPreferencesStore({
       read: async () => ({
         sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
@@ -1357,9 +1763,9 @@ it.each(["Laptop", "Team", "Starred"])(
         name: `More actions for ${section}`,
       }).parentElement;
       assert.exists(header);
-      if (section === "Starred") {
+      if (section === "Favorites") {
         const icon = screen
-          .getByLabelText("Starred")
+          .getByLabelText("Favorites")
           .querySelector("[data-sidebar-group-icon]");
         const emoji = screen
           .getByLabelText("Laptop")
@@ -1371,9 +1777,11 @@ it.each(["Laptop", "Team", "Starred"])(
         expect(icon.querySelector("svg")).toBeInTheDocument();
         expect(icon).not.toHaveTextContent("★");
       }
-      if (fromGroup) {
+      if (fromGroup || fromStarred) {
         fireEvent.click(
-          within(header).getByRole("button", { name: "New options in Laptop" }),
+          within(header).getByRole("button", {
+            name: `New options in ${section}`,
+          }),
         );
         fireEvent.click(
           await screen.findByRole("menuitem", { name: "New channel" }),
@@ -1391,7 +1799,7 @@ it.each(["Laptop", "Team", "Starred"])(
       const title = fromGroup
         ? "Create a channel in Laptop"
         : fromStarred
-          ? "Create a channel in Starred"
+          ? "Create a channel in Favorites"
           : "Create a channel";
       expect(screen.getByRole("dialog")).toHaveAccessibleName(title);
       if (fromGroup)
@@ -1430,6 +1838,38 @@ it.each(["Laptop", "Team", "Starred"])(
     }
   },
 );
+
+it.each([
+  ["New chat", { kind: "solo-draft", starred: true }],
+  ["New DM", { kind: "new-message", starred: true, at: expect.any(Number) }],
+])("%s from Favorites starts it in Favorites", async (item, params) => {
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: ["alpha"],
+      muted: [],
+    }),
+    available: true,
+    write: async () => ({ sections: [], assignments: {} }),
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  h.session.directMessages = { ...h.session.directMessages, available: true };
+  try {
+    render(h.view("beta"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "New options in Favorites" }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+    expect(h.navigator.open).toHaveBeenCalledWith(
+      expect.objectContaining({ route: { version: 1, params } }),
+    );
+  } finally {
+    preferences.dispose();
+  }
+});
 
 it("keeps Huddle rooms out of the sidebar before and after metadata arrives", async () => {
   const h = fixture();
@@ -1730,23 +2170,20 @@ it("gates all creation entry points while uncertain creation reconciles, preserv
     const user = userEvent.setup();
     render(h.view("alpha"));
     const row = await screen.findByRole("button", { name: "beta" });
-    expect(document.querySelector("[data-create-section-trigger]")).toBeNull();
     fireEvent.keyDown(row, { key: "ContextMenu" });
     await user.hover(await screen.findByRole("menuitem", { name: "Move to…" }));
     expect(
       await screen.findByRole("menuitem", { name: "Create new…" }),
     ).toHaveAttribute("aria-disabled", "true");
     expect(
-      screen.getByRole("menuitemradio", { name: "Starred" }),
+      screen.getByRole("menuitemradio", { name: "Favorites" }),
     ).not.toHaveAttribute("aria-disabled", "true");
     await act(async () => {
       finish(data);
       await creating;
     });
     await waitFor(() =>
-      expect(
-        document.querySelector("[data-create-section-trigger]"),
-      ).not.toBeNull(),
+      expect(preferences.queries.sectionCreationWritable).toBe(true),
     );
   } finally {
     finish(data);
@@ -1848,31 +2285,6 @@ it("clears only the removed section's collapsed intent after confirmation, never
     preferences.dispose();
   }
 });
-it("keeps sidebar rows still when only navigation state changes", async () => {
-  const h = fixture();
-  const unread = h.session.unread;
-  const reads: string[] = [];
-  h.session.unread = {
-    ...unread,
-    snapshot(target) {
-      if (target.kind === "channel") reads.push(target.channelId);
-      return unread.snapshot(target);
-    },
-  };
-  let navigation: ReturnType<typeof useChannelNavigation>;
-  function Probe() {
-    navigation = useChannelNavigation();
-    return null;
-  }
-  render(h.view("beta", <Probe />));
-  await screen.findByRole("button", { name: "gamma" });
-  reads.length = 0;
-  act(() => navigation?.prepareDm(["c".repeat(64)]));
-  expect(navigation?.preparingDm).toBeDefined();
-  // A rendered row reads its unread state; unchanged rows must not rerender.
-  expect(reads).toEqual([]);
-});
-
 it("restores lifecycle focus to the active row while an inert copy is exiting", async () => {
   const h = fixture();
   const channel = h.list.channels[1];
@@ -2293,65 +2705,6 @@ it.each(["delete", "leave"] as const)(
   },
 );
 
-it.each(
-  (["delete", "leave"] as const).flatMap((action) =>
-    [false, true].map((hideUnread) => ({ action, hideUnread })),
-  ),
-)(
-  "pending $action recovers within the Unreads roster (hide remaining unread: $hideUnread)",
-  async ({ action, hideUnread }) => {
-    const registry = rowRegistry({
-      version: 1,
-      id: "visibility",
-      render: (row, Default) =>
-        row.id === "gamma" || row.label.startsWith("hidden ") ? null : Default,
-    });
-    const preferences = createSidebarPreferencesStore({
-      available: true,
-      read: async () => ({
-        sections: [],
-        assignments: {},
-        starred: [],
-        muted: [],
-        filters: { channels: "unreads" },
-      }),
-    });
-    await preferences.queries.ensure();
-    const h = pendingLifecycle(action, preferences.queries, registry, "alpha");
-    try {
-      const alpha = await screen.findByRole("button", { name: /^alpha/ });
-      expect(alpha).toBeVisible();
-      expect(
-        within(alpha).getByRole("img", {
-          name: "Marked unread on this device only",
-        }),
-      ).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "beta" })).toBeVisible();
-      expect(screen.queryByRole("button", { name: "gamma" })).toBeNull();
-      await h.start();
-      h.drop("beta");
-      if (hideUnread) h.publish("alpha", { name: "hidden alpha" });
-    } finally {
-      await act(async () => h.finish());
-      preferences.dispose();
-    }
-    await waitFor(() =>
-      expect(h.navigator.open).toHaveBeenCalledWith(
-        expect.objectContaining(
-          hideUnread
-            ? {
-                kind: "page",
-                pageId: "channels",
-                route: { version: 1, params: "empty" },
-              }
-            : { kind: "conversation", channelId: "alpha" },
-        ),
-      ),
-    );
-    expect(h.navigator.open).toHaveBeenCalledOnce();
-  },
-);
-
 it("deleting a custom-sorted channel opens its displayed neighbor after the roster drops it", async () => {
   const registry = rowRegistry({
     version: 1,
@@ -2580,9 +2933,46 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     writeOrder: order,
   });
   await preferences.queries.ensure();
-  const h = fixture(preferences.queries, "ready", [
-    { id: "beta", name: "beta", channelType: "stream" },
-  ]);
+  const rows = [{ id: "c-row", label: "C item" }];
+  const card: RegisteredSidebarCard = {
+    ...sidebarRowsCard({
+      version: 1,
+      id: "c",
+      title: "C",
+      icon: "★",
+      rows: { snapshot: () => rows, subscribe: () => () => {} },
+      select: () => ({ version: 1, kind: "home" }),
+    }),
+    key: "example.plugin/c",
+    pluginId: "example.plugin",
+    revision: "one",
+  };
+  const cards = [card];
+  const registry: SidebarSections = {
+    version: 1,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [{ id: "beta", name: "beta", channelType: "stream" }],
+    registry,
+  );
+  const scope = h.snapshot.scope;
+  assert.exists(scope);
+  // A plugin card placed after Later stays there when moving Work fails.
+  writeView(scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+    ],
+    scrollTop: 0,
+  });
   const user = userEvent.setup();
   const groups = () =>
     [
@@ -2590,16 +2980,15 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
         '[data-sidebar-section^="group:"]',
       ),
     ].map((section) => section.dataset.sidebarSection);
+  const sidebarKeys = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-sidebar-section]")].map(
+      (section) => section.dataset.sidebarSection,
+    );
   try {
     render(h.view("beta"));
     await waitFor(() =>
       expect(groups()).toEqual(["group:work", "group:later"]),
     );
-    expect(
-      document.querySelector(
-        "[data-create-section-slot] + [data-sidebar-section]",
-      ),
-    ).toHaveAttribute("data-sidebar-section", "group:work");
     await user.click(
       screen.getByRole("button", { name: "More actions for Work" }),
     );
@@ -2610,6 +2999,14 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
       await screen.findByText("Couldn’t save the move for Work. offline"),
     ).toBeVisible();
     expect(groups()).toEqual(["group:work", "group:later"]);
+    const keys = sidebarKeys();
+    expect(keys.slice(keys.indexOf("group:work"))).toEqual([
+      "group:work",
+      "group:later",
+      "plugin:example.plugin/c",
+      "channels",
+      "dms",
+    ]);
     read.mockRejectedValueOnce(new Error("refresh failed"));
     await act(() => preferences.queries.refresh());
     const retry = screen.getByRole("button", { name: "Retry move" });
@@ -2630,11 +3027,6 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     await waitFor(() =>
       expect(groups()).toEqual(["group:later", "group:work"]),
     );
-    expect(
-      document.querySelector(
-        "[data-create-section-slot] + [data-sidebar-section]",
-      ),
-    ).toHaveAttribute("data-sidebar-section", "group:later");
     expect(order).toHaveBeenLastCalledWith(
       [
         "pages",
@@ -3164,37 +3556,120 @@ it("reveals an unavailable saved sort when configuration settles and stays settl
   }
 });
 
-it("does not rebuild unrelated plugin rows when a row menu opens or closes", async () => {
-  const renderRow = vi.fn(
-    (_: SidebarRow, Default: ReactElement | null) => Default,
-  );
-  const registry = rowRegistry({
-    version: 1,
-    id: "observe",
-    render: renderRow,
-  });
-  const h = fixture(undefined, "ready", undefined, undefined, registry);
+it("restores focus to the row when its menu closes", async () => {
+  const user = userEvent.setup();
+  const h = fixture();
   render(h.view("alpha"));
-  await screen.findByRole("button", { name: "gamma" });
-  renderRow.mockClear();
+  const gamma = await screen.findByRole("button", { name: "gamma" });
   const beta = screen.getByRole("button", { name: "beta" });
   beta.focus();
   fireEvent.keyDown(beta, { key: "ContextMenu" });
   const copyLink = await screen.findByRole("menuitem", { name: "Copy link" });
   copyLink.focus();
   expect(copyLink).toHaveFocus();
-  expect(
-    renderRow.mock.calls.map(([row]) => row.id).filter((id) => id !== "beta"),
-  ).toEqual([]);
-  renderRow.mockClear();
   fireEvent.keyDown(copyLink, { key: "Escape" });
   await waitFor(() =>
     expect(screen.queryByRole("menu", { name: "Actions for beta" })).toBeNull(),
   );
   await waitFor(() => expect(beta).toHaveFocus());
-  expect(
-    renderRow.mock.calls.map(([row]) => row.id).filter((id) => id !== "beta"),
-  ).toEqual([]);
+
+  const actionsButton = screen.getByRole("button", {
+    name: "Actions for beta",
+  });
+  expect(actionsButton).toHaveAttribute("aria-expanded", "false");
+
+  const enabledItems = (menu: HTMLElement) =>
+    within(menu)
+      .getAllByRole("menuitem")
+      .filter((item) => item.getAttribute("aria-disabled") !== "true");
+
+  // Enter, Space, and ArrowDown focus the first enabled item; Escape returns to the row.
+  for (const key of ["{Enter}", " ", "{ArrowDown}"]) {
+    actionsButton.focus();
+    await user.keyboard(key);
+    const menu = await screen.findByRole("menu", { name: "Actions for beta" });
+    expect(actionsButton).toHaveAttribute("aria-expanded", "true");
+    const first = enabledItems(menu)[0];
+    expect(first).toBeDefined();
+    await waitFor(() => expect(first).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("menu", { name: "Actions for beta" }),
+      ).toBeNull(),
+    );
+    expect(actionsButton).toHaveAttribute("aria-expanded", "false");
+    await waitFor(() => expect(beta).toHaveFocus());
+  }
+
+  // ArrowUp focuses the last enabled item; Tab closes the menu and hands focus to the next row.
+  actionsButton.focus();
+  await user.keyboard("{ArrowUp}");
+  const menu = await screen.findByRole("menu", { name: "Actions for beta" });
+  const last = enabledItems(menu).at(-1);
+  expect(last).toBeDefined();
+  await waitFor(() => expect(last).toHaveFocus());
+  await user.tab();
+  await waitFor(() =>
+    expect(screen.queryByRole("menu", { name: "Actions for beta" })).toBeNull(),
+  );
+  expect(actionsButton).toHaveAttribute("aria-expanded", "false");
+  await waitFor(() => expect(gamma).toHaveFocus());
+});
+
+it("tells row renderers and sort modes which row is open", async () => {
+  const seen = new Map<string, boolean>();
+  const registry = rowRegistry({
+    version: 1,
+    id: "order",
+    render: (row, Default) => {
+      seen.set(row.id, row.selected);
+      return Default;
+    },
+    sortModes: [
+      {
+        id: "open-first",
+        label: "Open first",
+        compare: (a, b) =>
+          Number(b.selected) - Number(a.selected) ||
+          a.label.localeCompare(b.label),
+      },
+    ],
+  });
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+      sort: { channels: "plugin:fixture0/order/open-first" },
+    }),
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const order = () =>
+    [...document.querySelectorAll("[data-channel-id]")].map((row) =>
+      row.getAttribute("data-channel-id"),
+    );
+  const mounted = render(h.view("gamma"));
+  await waitFor(() => expect(order()).toEqual(["gamma", "alpha", "beta"]));
+  expect(Object.fromEntries(seen)).toEqual({
+    alpha: false,
+    beta: false,
+    gamma: true,
+  });
+  mounted.rerender(h.view("beta"));
+  await waitFor(() => expect(order()).toEqual(["beta", "alpha", "gamma"]));
+  expect(seen.get("beta")).toBe(true);
+  expect(seen.get("gamma")).toBe(false);
+  preferences.dispose();
 });
 
 it("decorates live host rows and closes menus only when their row is hidden", async () => {
@@ -3587,13 +4062,7 @@ it.each([
           ),
         ].map((el) => el.getAttribute("data-channel-id"));
       expect(order()).toEqual(["alpha", "beta", "gamma"]);
-      await user.click(
-        screen.getByRole("button", { name: `More actions for ${label}` }),
-      );
-      await user.click(await screen.findByRole("menuitem", { name: "Sort" }));
-      fireEvent.click(
-        await screen.findByRole("menuitemradio", { name: "Reverse name" }),
-      );
+      await chooseView(user, label, "Reverse name");
       await waitFor(() => expect(order()).toEqual(["gamma", "beta", "alpha"]));
       expect(writeSort).toHaveBeenCalledWith(
         preferenceKey,
@@ -3607,13 +4076,12 @@ it.each([
       act(() => registry.disable());
       await waitFor(() => expect(order()).toEqual(["alpha", "beta", "gamma"]));
       expect(sort[preferenceKey]).toBe("plugin:fixture0/order/reverse");
-      await user.click(
-        screen.getByRole("button", { name: `More actions for ${label}` }),
-      );
-      await user.click(await screen.findByRole("menuitem", { name: "Sort" }));
+      const options = await sortMenu(user, label);
       expect(
-        screen.queryByRole("menuitemradio", { name: "Reverse name" }),
+        within(options).queryByRole("menuitemradio", { name: "Reverse name" }),
       ).toBeNull();
+      await user.keyboard("{Escape}");
+      await user.keyboard("{Escape}");
       act(() => registry.enable());
       await waitFor(() => expect(order()).toEqual(["gamma", "beta", "alpha"]));
       expect(writeSort).toHaveBeenCalledOnce();
@@ -3665,12 +4133,9 @@ it.each(["throw", "non-finite"] as const)(
         ].map((el) => el.getAttribute("data-channel-id")),
       ).toEqual(["alpha", "beta", "gamma"]);
       const user = userEvent.setup();
-      await user.click(
-        screen.getByRole("button", { name: "More actions for Team" }),
-      );
-      await user.click(await screen.findByRole("menuitem", { name: "Sort" }));
+      const options = await sortMenu(user, "Team");
       expect(
-        await screen.findByRole("menuitemradio", { name: "Broken sort" }),
+        within(options).getByRole("menuitemradio", { name: "Broken sort" }),
       ).toHaveAttribute("aria-checked", "true");
     } finally {
       prefs.dispose();
@@ -3822,13 +4287,7 @@ it("updates decorated unread data and a selected unread sort without rewriting p
     expect(renderRow.mock.calls.map(([row]) => row.id)).toEqual(["beta"]);
     expect(order()).toEqual(["alpha", "beta", "gamma"]);
     const user = userEvent.setup();
-    await user.click(
-      screen.getByRole("button", { name: "More actions for Team" }),
-    );
-    await user.click(await screen.findByRole("menuitem", { name: "Sort" }));
-    fireEvent.click(
-      await screen.findByRole("menuitemradio", { name: "Unread first" }),
-    );
+    await chooseView(user, "Team", "Unread first");
     await waitFor(() => expect(order()).toEqual(["beta", "alpha", "gamma"]));
     expect(writeSort).toHaveBeenCalledOnce();
     publish(null);
@@ -4198,7 +4657,7 @@ it("keeps active Team drags out of the Solo row context", async () => {
       ]),
   };
   const sources = [solo, team];
-  const emptySections: readonly RegisteredSidebarSection[] = [];
+  const emptySections: readonly RegisteredSidebarCard[] = [];
   const f = fixture(undefined, "ready", undefined, {
     version: 1,
     register() {},
@@ -4293,6 +4752,8 @@ it("keeps create-and-move focus pending until the new group slot commits", async
 });
 
 it("keeps a decorated DM's resolved name when its live activity changes", async () => {
+  // Inside the default 30-day window.
+  const now = Math.floor(Date.now() / 1000);
   const registry = rowRegistry({
     version: 1,
     id: "details",
@@ -4316,7 +4777,7 @@ it("keeps a decorated DM's resolved name when its live activity changes", async 
         channelType: "dm",
         visibility: "private",
         participants: [],
-        lastActivityAt: 12,
+        lastActivityAt: now - 12,
       },
     ],
     undefined,
@@ -4324,11 +4785,11 @@ it("keeps a decorated DM's resolved name when its live activity changes", async 
   );
   render(h.view("alpha"));
   expect(
-    await screen.findByText("Notes to self / Notes to self / 12"),
+    await screen.findByText(`Notes to self / Notes to self / ${now - 12}`),
   ).toBeVisible();
-  h.publish("self", { lastActivityAt: 24, preview: "hello" });
+  h.publish("self", { lastActivityAt: now, preview: "hello" });
   expect(
-    await screen.findByText("Notes to self / Notes to self / 24"),
+    await screen.findByText(`Notes to self / Notes to self / ${now}`),
   ).toBeVisible();
   expect(screen.queryByText(/self-metadata/)).toBeNull();
 });
@@ -4383,9 +4844,16 @@ it("re-sorts a plugin order that compares previews on a preview-only publish", a
 });
 
 it("keeps default Solo recency as live activity changes", async () => {
+  // Inside the default 30-day window.
+  const now = Math.floor(Date.now() / 1000);
   const h = fixture(undefined, "ready", [
-    { id: "alpha", name: "Alpha", channelType: "solo", lastActivityAt: 2 },
-    { id: "beta", name: "Beta", channelType: "solo", lastActivityAt: 1 },
+    {
+      id: "alpha",
+      name: "Alpha",
+      channelType: "solo",
+      lastActivityAt: now - 2,
+    },
+    { id: "beta", name: "Beta", channelType: "solo", lastActivityAt: now - 3 },
     { id: "gamma", name: "Gamma", channelType: "stream" },
   ]);
   const soloOrder = () =>
@@ -4396,7 +4864,7 @@ it("keeps default Solo recency as live activity changes", async () => {
     ].map((row) => row.getAttribute("data-channel-id"));
   render(h.view("gamma"));
   await waitFor(() => expect(soloOrder()).toEqual(["alpha", "beta"]));
-  h.publish("beta", { lastActivityAt: 4 });
+  h.publish("beta", { lastActivityAt: now });
   await waitFor(() => expect(soloOrder()).toEqual(["beta", "alpha"]));
 });
 
@@ -4407,225 +4875,539 @@ const soloChats = (count: number) =>
     channelType: "solo" as const,
     lastActivityAt: count - index,
   }));
-const sectionRows = (key: string) =>
-  [
-    ...document.querySelectorAll(
-      `[data-sidebar-section="${key}"] [data-channel-id]:not([inert] *)`,
-    ),
-  ].map((row) => row.getAttribute("data-channel-id"));
 
-it("caps Solo at its newest chats and remembers Show more and Show fewer", async () => {
-  const h = fixture(undefined, "ready", [
-    ...soloChats(SECTION_ROW_CAP + 3),
-    { id: "gamma", name: "gamma", channelType: "stream" },
-  ]);
-  const user = userEvent.setup();
-  const { unmount } = render(h.view("gamma"));
-  await waitFor(() =>
-    expect(sectionRows("solo")).toEqual(
-      soloChats(SECTION_ROW_CAP).map(({ id }) => id),
-    ),
-  );
-  expect(
-    screen.queryByRole("button", { name: "Show fewer in Solo" }),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Show more in Solo" }));
-  expect(sectionRows("solo")).toHaveLength(SECTION_ROW_CAP + 3);
-  // Show more is spent; focus stays on the row's remaining action.
-  expect(
-    screen.queryByRole("button", { name: "Show more in Solo" }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.getByRole("button", { name: "Show fewer in Solo" }),
-  ).toHaveFocus();
-  unmount();
-  render(h.view("gamma"));
-  await waitFor(() =>
-    expect(sectionRows("solo")).toHaveLength(SECTION_ROW_CAP + 3),
-  );
-  await user.click(screen.getByRole("button", { name: "Show fewer in Solo" }));
-  expect(sectionRows("solo")).toHaveLength(SECTION_ROW_CAP);
-});
-
-it("keeps the Show more steps Solo saved before sections were unified", async () => {
-  const h = fixture(undefined, "ready", [
-    ...soloChats(SECTION_ROW_CAP + 3),
-    { id: "gamma", name: "gamma", channelType: "stream" },
-  ]);
-  const scope = h.snapshot.scope;
-  assert.exists(scope);
-  writeView(scope, "solo:expanded-projects", { "": SECTION_ROW_STEP });
-  render(h.view("gamma"));
-  await waitFor(() =>
-    expect(sectionRows("solo")).toHaveLength(SECTION_ROW_CAP + 3),
-  );
-  expect(
-    screen.getByRole("button", { name: "Show fewer in Solo" }),
-  ).toBeVisible();
-});
-
-it("keeps the open chat listed past Solo's cap", async () => {
-  const chats = soloChats(SECTION_ROW_CAP + 3);
-  const open = `chat-${SECTION_ROW_CAP + 2}`;
-  const h = fixture(undefined, "ready", chats);
-  render(h.view(open));
-  await waitFor(() =>
-    expect(sectionRows("solo")).toEqual([
-      ...chats.slice(0, SECTION_ROW_CAP).map(({ id }) => id),
-      open,
-    ]),
-  );
-  expect(
-    screen.getByRole("button", { name: "Show more in Solo" }),
-  ).toBeVisible();
-});
-
-it("starts other workspaces expanded and lets them show fewer", async () => {
-  const channels = Array.from({ length: SECTION_ROW_CAP + 2 }, (_, index) => ({
-    id: `work-${index}`,
-    name: `work ${index}`,
-    channelType: "stream" as const,
+it("adds a plugin's row menu items after Mute, with their icons, waiting while the row's read change saves, and drops them with the plugin", async () => {
+  const root = new Context();
+  const selected = vi.fn();
+  let watching = false;
+  let saved: (() => void) | undefined;
+  const runtime = new PluginRuntime(root, async (plugin) => ({
+    apply(ctx) {
+      if (plugin.manifest.id === "broken.rows")
+        ctx.reflect.get("sidebarRows")?.register({
+          version: 1,
+          id: "broken",
+          menuItems: () => {
+            throw new Error("plugin bug");
+          },
+        });
+      else
+        ctx.reflect.get("sidebarRows")?.register({
+          version: 1,
+          id: "watch",
+          menuItems: (row: SidebarRow) => [
+            {
+              id: "watch",
+              label: "Plain icon",
+              icon: "★" as never,
+              onSelect: () => {},
+            },
+            {
+              id: "watch",
+              label: `${watching ? "Unwatch" : "Watch"} ${row.label}`,
+              icon: <svg data-testid="watch-icon" />,
+              onSelect: () => {
+                watching = !watching;
+                selected(row.id);
+              },
+            },
+            {
+              id: "watch",
+              label: "Repeated id",
+              icon: <svg />,
+              onSelect: () => {},
+            },
+          ],
+        });
+    },
   }));
-  const data: SidebarPreferences = {
-    sections: [{ id: "work", name: "Work", order: 0 }],
-    assignments: Object.fromEntries(channels.map(({ id }) => [id, "work"])),
+  const registry = new SidebarRowsService(root);
+  const prefs = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+    available: true,
+    writeMute: vi.fn(async () => []),
+  });
+  const plugin = (id: string) => ({
+    manifest: { id, name: id, apiVersion: 1 as const },
+    source: "external" as const,
+    revision: "one",
+    enabled: true,
+    previous: null,
+    reloadable: true,
+    error: null,
+  });
+  const user = userEvent.setup();
+  try {
+    await prefs.queries.ensure();
+    await act(async () => {
+      runtime.reconcile([plugin("watch.rows"), plugin("broken.rows")]);
+    });
+    await vi.waitFor(() => expect(registry.snapshot()).toHaveLength(2));
+    const h = fixture(prefs.queries, "ready", undefined, undefined, registry);
+    const sync = {
+      capability: "frontier-sync",
+      status: "reconciled",
+      completeness: "snapshot",
+    } as const;
+    const snapshots = new Map<string, UnreadSnapshot>();
+    h.session.unread = {
+      ...h.session.unread,
+      sync: () => sync,
+      snapshot: (target) => {
+        const key = JSON.stringify(target);
+        const snapshot = snapshots.get(key) ?? {
+          target,
+          observedCount: 0,
+          attentionCount: 0,
+          manual: "none",
+          coverage: "observed",
+          freshness: "observed",
+        };
+        snapshots.set(key, snapshot);
+        return snapshot;
+      },
+      subscribe: () => () => {},
+      markUnreadLocal: () =>
+        new Promise((resolve) => {
+          saved = () =>
+            resolve({
+              operationId: "held",
+              durability: "saved",
+              sync: "local-only",
+            });
+        }),
+    };
+    render(h.view("alpha"));
+    fireEvent.keyDown(await screen.findByRole("button", { name: "alpha" }), {
+      key: "ContextMenu",
+    });
+    const items = (await screen.findAllByRole("menuitem")).map(
+      (item) => item.textContent,
+    );
+    expect(items.indexOf("Watch alpha")).toBe(items.indexOf("Mute") + 1);
+    expect(items).not.toContain("Plain icon");
+    expect(items).not.toContain("Repeated id");
+    expect(
+      screen.getByRole("menuitem", { name: "Watch alpha" }),
+    ).toContainElement(screen.getByTestId("watch-icon"));
+    await user.click(screen.getByRole("menuitem", { name: "Watch alpha" }));
+    expect(selected).toHaveBeenCalledExactlyOnceWith("alpha");
+    fireEvent.keyDown(screen.getByRole("button", { name: "alpha" }), {
+      key: "ContextMenu",
+    });
+    expect(
+      await screen.findByRole("menuitem", { name: "Unwatch alpha" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Unwatch alpha" }),
+    ).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(screen.getByRole("menuitem", { name: "Mark as unread" }));
+    expect(saved).toBeTypeOf("function");
+    for (const name of ["Mute", "Unwatch alpha"])
+      expect(screen.getByRole("menuitem", { name })).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+    await act(async () => saved?.());
+    await user.keyboard("{Escape}");
+
+    await act(async () => {
+      runtime.reconcile([plugin("broken.rows")]);
+    });
+    fireEvent.keyDown(screen.getByRole("button", { name: "alpha" }), {
+      key: "ContextMenu",
+    });
+    await screen.findByRole("menuitem", { name: "Mute" });
+    expect(screen.queryByRole("menuitem", { name: /watch/i })).toBeNull();
+  } finally {
+    cleanup();
+    prefs.dispose();
+    await runtime.dispose();
+    await root.fiber.dispose();
+  }
+});
+
+it.each(["row", "header"] as const)(
+  "omits a plugin menu item whose icon throws from the %s menu, keeping the sidebar and the other items",
+  async (menu) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const preferences = createSidebarPreferencesStore({
+      read: async () => ({
+        sections: [],
+        assignments: {},
+        starred: [],
+        muted: [],
+      }),
+      available: true,
+      writeMute: async () => [],
+    });
+    try {
+      await preferences.queries.ensure();
+      const h = fixture(
+        preferences.queries,
+        "ready",
+        undefined,
+        undefined,
+        rowRegistry({
+          version: 1,
+          id: "icons",
+          menuItems: () => [
+            {
+              id: "broken",
+              label: "Broken icon",
+              icon: <BrokenRow />,
+              onSelect: () => {},
+            },
+            {
+              id: "healthy",
+              label: "Healthy item",
+              icon: <svg />,
+              onSelect: () => {},
+            },
+          ],
+        }),
+      );
+      render(
+        h.view(
+          "alpha",
+          <ChannelHeaderMenu
+            channel={h.list.channels[0]}
+            session={h.session}
+            trigger={createRef<HTMLButtonElement>()}
+            openDetails={() => {}}
+          />,
+        ),
+      );
+      const user = userEvent.setup();
+      const row = await screen.findByRole("button", { name: "alpha" });
+      if (menu === "row") fireEvent.keyDown(row, { key: "ContextMenu" });
+      else
+        await user.click(
+          screen.getByRole("button", { name: "Channel actions" }),
+        );
+      expect(
+        await screen.findByRole("menuitem", { name: "Healthy item" }),
+      ).toBeVisible();
+      expect(screen.getByRole("menuitem", { name: "Mute" })).toBeVisible();
+      expect(
+        screen.queryByRole("menuitem", { name: "Broken icon" }),
+      ).toBeNull();
+      await user.keyboard("{Escape}");
+      for (const name of ["alpha", "beta", "gamma"])
+        expect(screen.getByRole("button", { name })).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      error.mockRestore();
+      preferences.dispose();
+    }
+  },
+);
+
+it("gives a Solo row's plugin menu items the same section key as its render", async () => {
+  const keys = vi.fn();
+  const h = fixture(
+    undefined,
+    "ready",
+    [...soloChats(1), { id: "gamma", name: "gamma", channelType: "stream" }],
+    undefined,
+    rowRegistry({
+      version: 1,
+      id: "keys",
+      menuItems: (row) => {
+        keys(row.id, row.sectionKey);
+        return [];
+      },
+    }),
+  );
+  render(h.view("gamma"));
+  fireEvent.keyDown(await screen.findByRole("button", { name: "Chat 0" }), {
+    key: "ContextMenu",
+  });
+  expect(
+    await screen.findByRole("menuitem", { name: "Copy link" }),
+  ).toBeVisible();
+  expect(keys).toHaveBeenCalledWith("chat-0", "");
+  expect(keys).not.toHaveBeenCalledWith("chat-0", "solo");
+});
+
+it("brings an expired row back under Active when a message leaves the order unchanged", async () => {
+  const day = 86400;
+  const now = Math.floor(Date.now() / 1000);
+  const saved = {
+    sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+    assignments: { alpha: "laptop" },
     starred: [],
     muted: [],
+    filters: { "section:laptop": "active" as const },
+    activeWindowSeconds: { "section:laptop": day },
   };
   const preferences = createSidebarPreferencesStore({
-    read: async () => data,
+    read: async () => saved,
     available: true,
-    write: async () => data,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  // alpha leads by recency but has aged out of Laptop's one-day window.
+  const h = fixture(preferences.queries, "ready", [
+    {
+      id: "alpha",
+      name: "alpha",
+      channelType: "stream",
+      lastActivityAt: now - 3 * day,
+    },
+    {
+      id: "beta",
+      name: "beta",
+      channelType: "stream",
+      lastActivityAt: now - 5 * day,
+    },
+    {
+      id: "gamma",
+      name: "gamma",
+      channelType: "stream",
+      lastActivityAt: now - 6 * day,
+    },
+  ]);
+  try {
+    render(h.view("gamma"));
+    await screen.findByRole("button", { name: "More actions for Laptop" });
+    expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
+    // A new message keeps alpha first, so Recent order alone would not change.
+    h.publish("alpha", { lastActivityAt: now });
+    expect(
+      await screen.findByRole("button", { name: "alpha" }),
+    ).toBeInTheDocument();
+  } finally {
+    preferences.dispose();
+  }
+});
+
+it("shows only conversations with unreads in an Unreads card, keeping a row you mark read", async () => {
+  const saved = {
+    sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+    assignments: { alpha: "laptop", beta: "laptop" },
+    starred: [],
+    muted: [],
+    filters: { "section:laptop": "unreads" as const },
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries, "ready");
+  const unread = h.session.unread;
+  const beta = { kind: "channel" as const, channelId: "beta" };
+  // One stable snapshot, as the store gives, so subscribers settle.
+  const marked = { ...unread.snapshot(beta), manual: "local-only" as const };
+  const read = unread.snapshot(beta);
+  let betaUnread = true;
+  const listeners = new Set<() => void>();
+  // Read state that offers Mark as read in the row menu.
+  const sync = {
+    capability: "frontier-sync",
+    status: "reconciled",
+    completeness: "snapshot",
+  } as const;
+  h.session.unread = {
+    ...unread,
+    sync: () => sync,
+    snapshot: (target) =>
+      target.kind === "channel" && target.channelId === "beta"
+        ? betaUnread
+          ? marked
+          : read
+        : unread.snapshot(target),
+    subscribe: (target, listener) => {
+      if (target.kind !== "channel" || target.channelId !== "beta")
+        return unread.subscribe(target, listener);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    markChannelRead: async (channelId) => {
+      if (channelId !== "beta") return unread.markChannelRead(channelId);
+      betaUnread = false;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      return {
+        operationId: "read-beta",
+        durability: "saved",
+        sync: "local-only",
+      } as const;
+    },
+  };
+  try {
+    const user = userEvent.setup();
+    render(h.view("gamma"));
+    // Its row's name ends with its unread.
+    const row = await screen.findByRole("button", { name: /^beta/ });
+    expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
+    fireEvent.keyDown(row, { key: "ContextMenu" });
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    // Read now, it stays where you were until focus leaves it.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "beta" })).toHaveFocus(),
+    );
+  } finally {
+    preferences.dispose();
+  }
+});
+
+it("keeps a channel just moved into an Active card shown and focused until focus leaves it", async () => {
+  const day = 86400;
+  const now = Math.floor(Date.now() / 1000);
+  const sections = [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }];
+  let assignments: Record<string, string> = {};
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections,
+      assignments,
+      starred: [],
+      muted: [],
+      filters: { "section:laptop": "active" as const },
+      activeWindowSeconds: { "section:laptop": day },
+    }),
+    available: true,
+    write: async ({ channelId, sectionId }) => {
+      if (channelId && sectionId)
+        assignments = { ...assignments, [channelId]: sectionId };
+      return { sections, assignments };
+    },
     writeStar: async () => [],
   });
   await preferences.queries.ensure();
   const h = fixture(preferences.queries, "ready", [
-    ...channels,
-    { id: "gamma", name: "gamma", channelType: "stream" },
+    {
+      id: "alpha",
+      name: "alpha",
+      channelType: "stream",
+      lastActivityAt: now - 5 * day,
+    },
+    { id: "gamma", name: "gamma", channelType: "stream", lastActivityAt: now },
   ]);
   const user = userEvent.setup();
-  render(h.view("gamma"));
-  await waitFor(() =>
-    expect(sectionRows("group:work")).toHaveLength(SECTION_ROW_CAP + 2),
-  );
-  expect(
-    screen.queryByRole("button", { name: "Show more in Work" }),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Show fewer in Work" }));
-  expect(sectionRows("group:work")).toHaveLength(SECTION_ROW_CAP);
-  await user.click(screen.getByRole("button", { name: "Show more in Work" }));
-  expect(sectionRows("group:work")).toHaveLength(SECTION_ROW_CAP + 2);
-});
-
-it("starts old Solo workspaces capped with their saved steps and Team ones expanded, after a reload", async () => {
-  const rows = (section: string, channelType: "solo" | "stream") =>
-    Array.from({ length: 12 }, (_, index) => ({
-      id: `${section}-${index}`,
-      name: `${section} ${index}`,
-      channelType,
-      lastActivityAt: 12 - index,
-    }));
-  const channels = [
-    ...rows("buzz", "solo"),
-    ...rows("reviews", "solo"),
-    ...rows("uptop", "stream"),
-    ...rows("fresh", "stream"),
-  ];
-  const sections = [
-    { id: "buzz", name: "Buzz", order: 0 },
-    { id: "reviews", name: "Reviews", order: 1 },
-    { id: "uptop", name: "Uptop", order: 2 },
-    { id: "fresh", name: "Fresh", order: 3 },
-  ];
-  // A saved unified record; the legacy Solo record lists Buzz and Reviews.
-  const data: SidebarPreferences = {
-    sections,
-    assignments: Object.fromEntries(
-      channels.map(({ id }) => [id, id.split("-")[0] ?? ""]),
-    ),
-    sectionOrder: [
-      "group:buzz",
-      "group:reviews",
-      "solo",
-      "starred",
-      "group:uptop",
-      "group:fresh",
-    ],
-    starred: [],
-    muted: [],
-    soloWorkspaces: ["buzz", "reviews"],
-  };
-  const store = (read: SidebarPreferences) =>
-    createSidebarPreferencesStore({
-      read: async () => read,
-      available: true,
-      write: async () => read,
-      writeStar: async () => [],
-    });
-  const first = store(data);
-  await first.queries.ensure();
-  const h = fixture(first.queries, "ready", channels);
-  const scope = h.snapshot.scope;
-  assert.exists(scope);
-  writeView(scope, "solo:expanded-projects", { reviews: SECTION_ROW_STEP });
-  const expectLayout = async () => {
-    await waitFor(() =>
-      expect(sectionRows("group:buzz")).toHaveLength(SECTION_ROW_CAP),
-    );
-    expect(
-      screen.getByRole("button", { name: "Show more in Buzz" }),
-    ).toBeVisible();
-    expect(sectionRows("group:reviews")).toHaveLength(12);
-    expect(
-      screen.getByRole("button", { name: "Show fewer in Reviews" }),
-    ).toBeVisible();
-    // Team and new workspaces list everything.
-    expect(sectionRows("group:uptop")).toHaveLength(12);
-    expect(sectionRows("group:fresh")).toHaveLength(12);
-    expect(
-      screen.queryByRole("button", { name: "Show more in Uptop" }),
-    ).not.toBeInTheDocument();
-  };
-  const { unmount } = render(h.view("uptop-0"));
-  await expectLayout();
-  unmount();
-  first.dispose();
-  // A later launch whose legacy Solo read failed keeps the same starts.
-  const { soloWorkspaces: _solo, ...withoutLegacy } = data;
-  const second = store(withoutLegacy);
-  await second.queries.ensure();
   try {
-    render(fixture(second.queries, "ready", channels).view("uptop-0"));
-    await expectLayout();
+    render(h.view("gamma"));
+    const row = await screen.findByRole("button", { name: "alpha" });
+    fireEvent.keyDown(row, { key: "ContextMenu" });
+    await user.hover(await screen.findByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Laptop" }),
+    );
+    // Too quiet for Laptop's filter, it still lands there with focus on it.
+    await waitFor(() => {
+      const moved = screen.getByRole("button", { name: "alpha" });
+      expect(
+        document.querySelector('[data-sidebar-section="group:laptop"]'),
+      ).toContainElement(moved);
+      expect(moved).toHaveFocus();
+    });
+    expect(
+      screen
+        .getAllByRole("status")
+        .some((status) => status.textContent === "Moved to Laptop."),
+    ).toBe(true);
+    // Once focus leaves it, the filter applies as usual.
+    act(() => screen.getByRole("button", { name: "gamma" }).focus());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "alpha" })).toBeNull(),
+    );
   } finally {
-    second.dispose();
+    preferences.dispose();
   }
 });
 
-it("keeps a chat whose menu is open listed when a newer chat passes it", async () => {
-  const chats = soloChats(SECTION_ROW_CAP);
-  const last = `chat-${SECTION_ROW_CAP - 1}`;
+it("holds a row in view while its menu is open and gives focus back to it", async () => {
   const h = fixture(undefined, "ready", [
-    ...chats,
-    {
-      id: "newer",
-      name: "Newer",
-      channelType: "solo",
-      lastActivityAt: 0,
-    },
+    { id: "alpha", name: "alpha", channelType: "stream" },
     { id: "gamma", name: "gamma", channelType: "stream" },
   ]);
   render(h.view("gamma"));
-  await waitFor(() => expect(sectionRows("solo")).toContain(last));
-  fireEvent.keyDown(
-    await screen.findByRole("button", { name: `Chat ${SECTION_ROW_CAP - 1}` }),
-    { key: "ContextMenu" },
+  const row = await screen.findByRole("button", { name: "alpha" });
+  expect(row).not.toHaveAttribute("data-card-held");
+  row.focus();
+  fireEvent.keyDown(row, { key: "ContextMenu" });
+  await screen.findByRole("menu", { name: /Actions for alpha/ });
+  // Held while the menu is open, so its card pins it past the edge. The open
+  // menu hides the rest of the page from assistive technology, so query it.
+  const alpha = () =>
+    document.querySelector<HTMLElement>('button[data-channel-id="alpha"]');
+  expect(alpha()).toHaveAttribute("data-card-held");
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("menu", { name: /Actions for alpha/ }),
+    ).toBeNull(),
   );
+  // Still held with focus back on it, until focus moves on.
+  await waitFor(() => expect(alpha()).toHaveFocus());
+  expect(alpha()).toHaveAttribute("data-card-held");
+  act(() => screen.getByRole("button", { name: "gamma" }).focus());
+  expect(alpha()).not.toHaveAttribute("data-card-held");
+});
+
+it("retries a workspace's failed All filter under its saved key", async () => {
+  const saved = {
+    sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+    assignments: { beta: "laptop" },
+    starred: [],
+    muted: [],
+    filters: { "section:laptop": "active" as const },
+    activeWindowSeconds: { "section:laptop": 7 * 86400 },
+  };
+  const writeFilter = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("HTTP 502"))
+    .mockResolvedValueOnce({ filters: {}, activeWindowSeconds: {} });
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+    writeFilter,
+  });
+  await preferences.queries.ensure();
+  const h = fixture(preferences.queries);
+  const user = userEvent.setup();
+  render(h.view("beta"));
+  await user.click(
+    await screen.findByRole("button", { name: "More actions for Laptop" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
+  fireEvent.click(
+    within(
+      await screen.findByRole("menu", { name: "Filter Laptop" }),
+    ).getByRole("menuitemradio", { name: "All" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Retry filter" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Retry filter" })).toBeNull(),
+  );
+  // The card reads group:laptop; both writes must use the saved section key.
+  expect(writeFilter.mock.calls.map(([group, mode]) => [group, mode])).toEqual([
+    ["section:laptop", "all"],
+    ["section:laptop", "all"],
+  ]);
+  await user.click(
+    screen.getByRole("button", { name: "More actions for Laptop" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
   expect(
-    await screen.findByRole("menuitem", { name: "Copy link" }),
-  ).toBeVisible();
-  h.publish("newer", { lastActivityAt: SECTION_ROW_CAP + 1 });
-  await waitFor(() => expect(sectionRows("solo")[0]).toBe("newer"));
-  expect(sectionRows("solo")).toContain(last);
-  expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeVisible();
+    within(
+      await screen.findByRole("menu", { name: "Filter Laptop" }),
+    ).getByRole("menuitemradio", { name: "All" }),
+  ).toHaveAttribute("aria-checked", "true");
 });

@@ -5,12 +5,12 @@
 // in the app, which holds the agent's key: a call to one here is a request
 // back to the plugin. `pi.sh` runs this with Node in the folder its packages
 // are installed in.
-import { readFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { homedir } from "node:os";
-import { realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -154,15 +154,27 @@ export function protectModels(models, inspect, conversationFor) {
 /** How Pi's own providers reach the model gateway: each by its native
  * protocol, under the gateway's root for Pi. A request keeps its model's
  * own ID, which the gateway resolves; any other provider is refused there
- * (README: "gateway mode"). */
+ * (README: "gateway mode"). An Anthropic model sends its effort once, at
+ * the top level: the gateway may serve it from a backend that takes one
+ * effort per request and refuses Pi's per-message effort markers and inline
+ * tool_addition blocks. */
 const PROTOCOLS = {
   anthropic: {
     api: "anthropic-messages",
     path: "anthropic",
-    compat: { sendSessionAffinityHeaders: true },
+    compat: {
+      sendSessionAffinityHeaders: true,
+      supportsMidConvoEffort: false,
+      supportsMidConvoToolChanges: false,
+    },
   },
   openai: { api: "openai-responses", path: "openai/v1" },
 };
+/** Pi providers whose requests the gateway passes through as they are, each
+ * under its own root (the build's descriptor names it): the provider's own
+ * client, paths and model IDs, with the gateway's origin and credential in
+ * place of the provider's. Kept in sync with `PASS_THROUGH` in `gateway.ts`. */
+const PASS_THROUGH = new Set(["databricks"]);
 /** A header name as the gateway compares it: ASCII lowercase, `_` as `-`. */
 const fold = (name) => name.toLowerCase().replaceAll("_", "-");
 /** Whether only Buzz may set `name` under the build's header profile: one
@@ -187,6 +199,16 @@ const GATEWAY_KEY = "buzz-gateway";
 /** The provider a gateway request is sent with: never listed or chosen. */
 const GATEWAY = "buzz-gateway";
 
+const GATEWAY_AUTH = {
+  apiKey: {
+    name: "Model gateway",
+    resolve: async () => ({
+      auth: { apiKey: GATEWAY_KEY },
+      source: "gateway",
+    }),
+  },
+};
+
 /** Sends a model of Pi's own providers to the gateway, with the gateway's
  * credential in place of the provider's. */
 function gatewayCatalog() {
@@ -195,15 +217,7 @@ function gatewayCatalog() {
     createProvider({
       id: GATEWAY,
       name: "Model gateway",
-      auth: {
-        apiKey: {
-          name: "Model gateway",
-          resolve: async () => ({
-            auth: { apiKey: GATEWAY_KEY },
-            source: "gateway",
-          }),
-        },
-      },
+      auth: GATEWAY_AUTH,
       models: [],
       api: {
         "anthropic-messages": anthropicMessagesApi(),
@@ -214,14 +228,88 @@ function gatewayCatalog() {
   return catalog;
 }
 
+/** A gateway-owned catalog for a pass-through provider: reuses the provider's
+ * protocol adapters and stream wrappers, but replaces its auth resolver with
+ * `GATEWAY_AUTH` so the provider cannot override `baseUrl` or inject workspace
+ * credentials or headers. */
+const passThroughCatalogs = new WeakMap();
+function passThroughCatalog(target, providerId) {
+  const provider = target.getProvider(providerId);
+  if (!provider) return undefined;
+  let catalog = passThroughCatalogs.get(provider);
+  if (!catalog) {
+    catalog = createModels();
+    catalog.setProvider({ ...provider, auth: GATEWAY_AUTH });
+    passThroughCatalogs.set(provider, catalog);
+  }
+  return catalog;
+}
+
+/** Per-request refusal hook for adapters that reject a custom `options.fetch`
+ * (notably `google-generative-ai`, whose SDK calls `globalThis.fetch`). */
+const refusalHook = new AsyncLocalStorage();
+let refusalFetchInstalled = false;
+function installRefusalFetch() {
+  if (refusalFetchInstalled) return;
+  refusalFetchInstalled = true;
+  const upstream = globalThis.fetch;
+  globalThis.fetch = async function gatewayRefusalFetch(input, init) {
+    const active = refusalHook.getStore();
+    const response = await upstream.call(this, input, init);
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : (input?.url ?? "");
+    if (active && url.startsWith(active.root) && refused(response))
+      await active.onRefused();
+    return response;
+  };
+}
+
+const unavailable = (model) =>
+  new Error(
+    `${model?.provider ?? "This provider"}/${model?.id ?? "this model"} isn't available through the model gateway. Choose an Anthropic, OpenAI or Databricks model in the agent's Identity tab.`,
+  );
+
+/** Whether the gateway takes `model`: one of Pi's built-in Anthropic or
+ * OpenAI ones, or a pass-through provider's. */
+export function gatewayTakes(model) {
+  const protocol = PROTOCOLS[model?.provider];
+  if (
+    protocol ? model.api !== protocol.api : !PASS_THROUGH.has(model?.provider)
+  )
+    throw unavailable(model);
+}
+
+/** `model`, a pass-through provider's, as the gateway serves it under
+ * `root`: the same model, its base's pathname under the gateway's root (any
+ * query or fragment is dropped intentionally), with `headers` cleared so a
+ * protocol adapter cannot re-inject provider headers after `composeGateway`. */
+export function passThroughModel(model, root) {
+  if (!PASS_THROUGH.has(model?.provider)) throw unavailable(model);
+  if (!root)
+    throw new Error(
+      `This gateway does not serve ${model.provider} models (missing the pi-${model.provider} upstream). Choose an Anthropic or OpenAI model in the agent's Identity tab.`,
+    );
+  let pathname;
+  try {
+    pathname = new URL(model.baseUrl).pathname;
+  } catch {
+    throw new Error(
+      `${model.provider}/${model.id} has no valid base URL for the model gateway.`,
+    );
+  }
+  const { headers: _headers, ...rest } = model;
+  return { ...rest, baseUrl: `${root}${pathname.replace(/\/+$/, "")}` };
+}
+
 /** `model`, one of Pi's built-in ones, as the gateway serves it under
  * `root`: its own ID, limits and protocol, at the gateway. */
 export function gatewayModel(model, root) {
   const protocol = PROTOCOLS[model?.provider];
-  if (!protocol || model.api !== protocol.api)
-    throw new Error(
-      `${model?.provider ?? "This provider"}/${model?.id ?? "this model"} isn't available through the model gateway. Choose an Anthropic or OpenAI model in the agent's Identity tab.`,
-    );
+  if (!protocol || model.api !== protocol.api) throw unavailable(model);
   return {
     ...model,
     provider: GATEWAY,
@@ -374,7 +462,7 @@ export function routeModels(models, gatewayOf, denied) {
           const caller = options.transformHeaders;
           const own = { ...options };
           for (const name of PROVIDER_ONLY) delete own[name];
-          return gateway[stream](gatewayModel(model, admitted.root), input, {
+          const routing = {
             ...own,
             transformHeaders: async (assembled) =>
               composeGateway(
@@ -393,7 +481,32 @@ export function routeModels(models, gatewayOf, denied) {
               if (refused(response)) await denied(revision);
               return response;
             },
-          });
+          };
+          // A pass-through provider's own protocol adapters send it, using a
+          // gateway-owned auth resolver so the provider's own credentials and
+          // baseUrl never apply. pi-ai's Google adapter rejects a custom
+          // `options.fetch` and calls `globalThis.fetch`, so refusal detection
+          // rides on `refusalHook` for that protocol.
+          if (PASS_THROUGH.has(model?.provider)) {
+            const root = admitted.passThrough?.[model.provider];
+            const routedModel = passThroughModel(model, root);
+            const catalog = passThroughCatalog(target, model.provider);
+            if (!catalog) throw unavailable(model);
+            if (routedModel.api === "google-generative-ai") {
+              installRefusalFetch();
+              const { fetch: _fetch, ...unfetched } = routing;
+              return refusalHook.run(
+                { root, onRefused: () => denied(revision) },
+                () => catalog[stream](routedModel, input, unfetched),
+              );
+            }
+            return catalog[stream](routedModel, input, routing);
+          }
+          return gateway[stream](
+            gatewayModel(model, admitted.root),
+            input,
+            routing,
+          );
         });
         return stream === name ? streamed : streamed.result();
       };
@@ -619,6 +732,206 @@ const TASK_POLL_MS = 1_000;
 const DENY_MS = 5_000;
 /** Entries a transcript reads at a time. */
 const PAGE = 200;
+/** How far back, in pages of entries, a Buzz tool call looks for the
+ * answer that asked for it, whose usage is the conversation's context size. */
+const SIZE_PAGE = 32;
+const SIZE_PAGES = 4;
+/** MCP tools are `mcp__<server>__<tool>`, as in Claude Code. */
+const MCP_PREFIX = "mcp__";
+/** The longest tool name model providers take. */
+const TOOL_NAME_MAX = 64;
+/** How long one server has to start and list its tools. */
+const MCP_CONNECT_MS = 10_000;
+/** How long closing every server has when the host stops, which is killed
+ * soon after. */
+const MCP_CLOSE_MS = 1_000;
+/** No call limit of the client's own: a call ends when its turn does, as in
+ * the other harnesses. The client takes a timer's largest delay. */
+const MCP_CALL_MS = 2_147_483_647;
+
+/** A Pi tool name for `tool` of `server`: as it is when providers take it,
+ * otherwise shortened and made unique with a hash of the real name. */
+export function mcpToolName(server, tool, taken) {
+  const real = `${MCP_PREFIX}${server}__${tool}`;
+  let name = real;
+  if (
+    !/^[A-Za-z0-9_-]+$/.test(real) ||
+    real.length > TOOL_NAME_MAX ||
+    taken.has(real)
+  ) {
+    const hash = createHash("sha256").update(real).digest("hex").slice(0, 8);
+    name = `${real.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, TOOL_NAME_MAX - 9)}_${hash}`;
+  }
+  if (taken.has(name)) return undefined;
+  taken.add(name);
+  return name;
+}
+
+/** The environment a local server starts with: the one the agent launched
+ * with, which this host has, without any MCP server's values, then its own.
+ * The client's default would pass only a few names. */
+export function mcpEnv(env, own) {
+  const base = Object.fromEntries(
+    Object.entries(env).filter(
+      ([name, value]) => value !== undefined && !name.startsWith("BUZZMCP_"),
+    ),
+  );
+  return { ...base, ...own };
+}
+
+/** Connects to `server` and lists its tools, within one limit for both,
+ * since a list can take several pages. Its error output is dropped, so it
+ * never shows in the reason Pi stopped. */
+async function connectMcp(server, cwd) {
+  const { Client, StreamableHTTPClientTransport } = await import(
+    "@modelcontextprotocol/client"
+  );
+  const transport =
+    server.transport === "stdio"
+      ? new (
+          await import("@modelcontextprotocol/client/stdio")
+        ).StdioClientTransport({
+          command: server.command,
+          args: [...server.args],
+          env: mcpEnv(process.env, server.env),
+          ...(cwd && { cwd: cwd.replace(/^~(?=$|[\\/])/, homedir()) }),
+          stderr: "ignore",
+        })
+      : new StreamableHTTPClientTransport(new URL(server.url), {
+          requestInit: { headers: { ...server.headers } },
+        });
+  // Legacy pinned: a future default could start a local server twice.
+  const client = new Client(
+    { name: "buzz-pi", version: "1" },
+    { versionNegotiation: { mode: "legacy" } },
+  );
+  const limit = {
+    signal: AbortSignal.timeout(MCP_CONNECT_MS),
+    timeout: MCP_CONNECT_MS,
+  };
+  try {
+    await client.connect(transport, limit);
+    const tools = [];
+    let cursor;
+    do {
+      const page = await client.listTools(
+        cursor ? { cursor } : undefined,
+        limit,
+      );
+      tools.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return { client, tools };
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Closes every client at once, for at most `ms`. */
+export async function closeMcp(clients, ms) {
+  let timer;
+  await Promise.race([
+    Promise.allSettled(clients.map((client) => client.close())),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** Why `server` failed to start, without any of its env var or header
+ * values, which a message can carry, on one line and short. */
+export function mcpReason(server, error) {
+  let text = String(
+    error?.cause?.message ||
+      error?.cause?.code ||
+      error?.message ||
+      error?.name ||
+      "Error",
+  );
+  const values = Object.values(
+    (server.transport === "stdio" ? server.env : server.headers) ?? {},
+  ).sort((a, b) => b.length - a.length);
+  for (const value of values)
+    if (value.length >= 4) text = text.split(value).join("[redacted]");
+  text = text.replace(/\s+/g, " ").trim() || "Error";
+  return text.length > 160 ? `${text.slice(0, 159)}…` : text;
+}
+
+/** The `mcp` extension for the agent's servers: each tool of each one that
+ * started, found with `tool_search`. A server that fails to start is left
+ * out, and `failed` says why, as a section says to the agent. One that
+ * stops later fails its calls; nothing starts it again until its list
+ * changes. */
+export async function mcpExtension(servers, cwd, connect = connectMcp) {
+  const results = await Promise.allSettled(servers.map((s) => connect(s, cwd)));
+  const taken = new Set();
+  const clients = [];
+  const tools = [];
+  const failed = {};
+  results.forEach((result, at) => {
+    const server = servers[at];
+    if (result.status === "rejected") {
+      failed[server.name] = mcpReason(server, result.reason);
+      return;
+    }
+    const { client, tools: listed } = result.value;
+    clients.push(client);
+    let stopped = false;
+    client.onclose = () => {
+      stopped = true;
+    };
+    for (const tool of listed) {
+      const name = mcpToolName(server.name, tool.name, taken);
+      if (!name) continue;
+      tools.push(
+        defineTool({
+          name,
+          description: tool.description ?? "",
+          parameters: tool.inputSchema?.type
+            ? tool.inputSchema
+            : { type: "object", ...tool.inputSchema },
+          deferred: true,
+          async execute(args, _api, signalled) {
+            if (stopped)
+              throw new Error(`The MCP server ${server.name} stopped`);
+            const result = await client.callTool(
+              { name: tool.name, arguments: args ?? {} },
+              { signal: signalled.abortSignal, timeout: MCP_CALL_MS },
+            );
+            const output = (result.content ?? []).map((part) =>
+              part.type === "image" || part.type === "text"
+                ? part
+                : { type: "text", text: JSON.stringify(part) },
+            );
+            if (!output.length && result.structuredContent !== undefined)
+              output.push({
+                type: "text",
+                text: JSON.stringify(result.structuredContent),
+              });
+            return { output, ...(result.isError ? { isError: true } : {}) };
+          },
+        }),
+      );
+    }
+  });
+  const skipped = Object.entries(failed).map(([n, why]) => `${n} (${why})`);
+  const text = `MCP server tools are named \`${MCP_PREFIX}<server>__<tool>\`; find them with \`tool_search\`.${
+    skipped.length
+      ? ` These MCP servers failed to start, so their tools are unavailable: ${skipped.join(", ")}. Tell the person if they need them.`
+      : ""
+  }`;
+  return {
+    clients,
+    failed,
+    extension: defineExtension({
+      name: "mcp",
+      sections: [section("mcp-servers", () => text)],
+      tools,
+    }),
+  };
+}
+
 /** Buzz tools are `buzz_<name>`, apart from Pi's own `read` and `edit`. */
 const PREFIX = "buzz_";
 /** The prompt section of the agent's `core` memory. */
@@ -761,8 +1074,10 @@ const PACKAGE_MS = 30_000;
  * package lists them as `"pi": { "durable": ["./durable.ts"] }` in its
  * package.json, which the `pi` command ignores. Each one's default export
  * returns the `extensions` every agent runs with and the `providers` added
- * to Pi's. A package that fails is left out, and said why. Only packages in
- * a local folder load for now. */
+ * to Pi's. A package that fails is left out, and said why. A package loads
+ * from a local folder, or, for an `npm:` source, from where `pi install` put
+ * it; Buzz installs nothing. Each folder loads once, however many sources
+ * name it. */
 export async function loadPackages(dir, limit = PACKAGE_MS) {
   const loaded = { extensions: [], providers: [], errors: [] };
   let settings;
@@ -785,13 +1100,23 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
   const registry = createRegistry();
   registry.install(CodingTools);
   registry.install(createToolSearchExtension());
+  const seen = new Set();
   for (const item of sources) {
     const source = typeof item === "string" ? item : item?.source;
     const installed = [];
     try {
-      if (typeof source !== "string" || /^(?:npm|git|https?|ssh):/.test(source))
-        throw new Error("Buzz loads only Pi packages in a local folder");
-      const root = resolvePath(dir, source.replace(/^~(?=$|[\\/])/, homedir()));
+      if (typeof source !== "string" || /^(?:git|https?|ssh):/.test(source))
+        throw new Error(
+          "Buzz loads only Pi packages in a local folder or installed with `pi install npm:…`",
+        );
+      const root = source.startsWith("npm:")
+        ? npmPackageRoot(dir, source)
+        : resolvePath(dir, source.replace(/^~(?=$|[\\/])/, homedir()));
+      // `pi` loads a folder once, so a package listed both by its `npm:`
+      // source and by its folder's path is one package here too.
+      const real = existsSync(root) ? realpathSync(root) : root;
+      if (seen.has(real)) continue;
+      seen.add(real);
       // A timer the host waits for: a setup that never settles may hold
       // nothing else that keeps Node running.
       let timer;
@@ -804,16 +1129,25 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
           );
         }),
       ]).finally(() => clearTimeout(timer));
+      const adapted = [];
       for (const extension of extensions) {
         if (typeof extension?.name !== "string")
           throw new Error("An extension it returns has no name");
         if (
           extension.name === "buzz" ||
+          extension.name === "mcp" ||
           registry.snapshot().extension(extension.name)
         )
           throw new Error(`Another extension is named ${extension.name}`);
-        registry.install(extension);
-        installed.push(extension);
+        for (const wrap of extension.wraps ?? [])
+          if (wrap?.kind !== "tool" && wrap?.kind !== "section")
+            throw new Error(
+              `Extension ${extension.name} has a wrap without kind ("tool" or "section"); update it for Pi 1.6 (use wrapTool() or wrapSection())`,
+            );
+        const checked = compatExtension(extension);
+        registry.install(checked);
+        installed.push(checked);
+        adapted.push(checked);
       }
       if (!providers.every(isProvider))
         throw new Error(
@@ -826,7 +1160,7 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
         throw new Error(
           `Provider ${empty.id} lists no models, and Buzz doesn't fetch a provider's models`,
         );
-      loaded.extensions.push(...extensions);
+      loaded.extensions.push(...adapted);
       loaded.providers.push(...providers);
     } catch (error) {
       for (const extension of installed) registry.uninstall(extension);
@@ -837,6 +1171,84 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
     }
   }
   return loaded;
+}
+
+/** Adapts legacy Pi 1.5 untagged `beforeCompact` and `onYield` hook results to
+ * Pi 1.6's tagged shapes with a warning, so an outdated extension's veto or
+ * continuation is not silently ignored. */
+function compatExtension(extension) {
+  if (!extension.hooks?.length) return extension;
+  let changed = false;
+  const hooks = extension.hooks.map((registration) => {
+    const handlers = registration?.handlers;
+    if (!handlers || typeof handlers !== "object") return registration;
+    const { beforeCompact, onYield } = handlers;
+    if (typeof beforeCompact !== "function" && typeof onYield !== "function")
+      return registration;
+    changed = true;
+    const wrapped = Object.create(
+      Object.getPrototypeOf(handlers),
+      Object.getOwnPropertyDescriptors(handlers),
+    );
+    if (typeof beforeCompact === "function") {
+      let warned = false;
+      wrapped.beforeCompact = async function (...args) {
+        const result = await beforeCompact.apply(this, args);
+        if (!result || typeof result !== "object" || "kind" in result)
+          return result;
+        if (!warned) {
+          warned = true;
+          console.error(
+            `Pi extension ${extension.name} returned an untagged beforeCompact result; update it for Pi 1.6 ({ kind: "decline" } or { kind: "summary", summary })`,
+          );
+        }
+        if (result.decline === true) return { kind: "decline" };
+        if (typeof result.summary === "string")
+          return { kind: "summary", summary: result.summary };
+        return result;
+      };
+    }
+    if (typeof onYield === "function") {
+      let warned = false;
+      wrapped.onYield = async function (...args) {
+        const result = await onYield.apply(this, args);
+        if (!result || typeof result !== "object" || "kind" in result)
+          return result;
+        if (!warned) {
+          warned = true;
+          console.error(
+            `Pi extension ${extension.name} returned an untagged onYield result; update it for Pi 1.6 ({ kind: "continue", continue } or { kind: "tasks", tasks })`,
+          );
+        }
+        if ("continue" in result)
+          return { kind: "continue", continue: result.continue };
+        if (Array.isArray(result.tasks))
+          return { kind: "tasks", tasks: result.tasks };
+        return result;
+      };
+    }
+    return { ...registration, handlers: wrapped };
+  });
+  return changed ? { ...extension, hooks } : extension;
+}
+
+/** An npm package name, optionally scoped, without empty or dot-prefixed parts. */
+const NPM_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
+
+/** The folder `pi install npm:<name>[@version]` installs a package in for
+ * Pi's settings folder `dir`, as `pi` resolves it. It throws when there's
+ * nothing there: Buzz runs no npm. */
+function npmPackageRoot(dir, source) {
+  const spec = source.slice("npm:".length).trim();
+  const name = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@.+)?$/)?.[1] ?? spec;
+  if (!NPM_NAME.test(name))
+    throw new Error(`${source} doesn't name an npm package`);
+  const root = join(dir, "npm", "node_modules", ...name.split("/"));
+  if (!existsSync(join(root, "package.json")))
+    throw new Error(
+      `It isn't installed. Run \`pi install ${source}\`, then restart Buzz`,
+    );
+  return root;
 }
 
 /** Whether a provider has what listing Pi's providers reads, which one made
@@ -1290,6 +1702,7 @@ export function serve({
           bundle: record.bundle,
           revision: admitted.revision,
           root: admitted.root,
+          passThrough: admitted.passThrough,
           profile: admitted.profile,
         };
       };
@@ -1443,6 +1856,64 @@ export function serve({
     return opened;
   }
 
+  /** A conversation's context size: the tokens of its latest model call, as
+   * its newest answer in the transcript records them. Read by the host, not
+   * by a hook, so a protected agent, which takes no extension hooks, has it
+   * too. Undefined when none of its recent entries has one. */
+  async function sizeOf(opened, conversation, context) {
+    const found = await opened.harness.conversation(conversation, context);
+    let cursor;
+    // The answer that asked for the call is the newest one, behind only the
+    // results of its other calls.
+    for (let page = 0; found && page < SIZE_PAGES; page++) {
+      const entries = await found.entries({}, SIZE_PAGE, cursor, context);
+      for (const entry of entries.items)
+        for (const message of (entry.model ?? []).toReversed())
+          if (message.role === "assistant") {
+            const tokens = message.usage?.totalTokens;
+            return Number.isSafeInteger(tokens) && tokens > 0
+              ? tokens
+              : undefined;
+          }
+      cursor = entries.next;
+      if (!cursor) break;
+    }
+    return undefined;
+  }
+
+  /** Starts the agent's MCP servers when their list or values changed
+   * since the last open, one change at a time. The old ones close first,
+   * which ends their calls still running in the agent's other
+   * conversations. Servers that finish connecting after the agent began
+   * closing are closed at once, never installed. */
+  function startMcp(opened, { key, cwd, servers }) {
+    opened.mcpUse = (opened.mcpUse ?? Promise.resolve()).then(async () => {
+      if (opened.closing || (opened.mcp?.key ?? "") === key) return;
+      if (servers.length && protectedAgent)
+        throw new Error("Protected Pi does not run MCP servers");
+      const old = opened.mcp;
+      opened.mcp = undefined;
+      if (old) {
+        opened.registry.uninstall(old.extension);
+        await closeMcp(old.clients, MCP_CLOSE_MS);
+      }
+      if (opened.closing || !servers.length) return;
+      const { clients, extension, failed } = await mcpExtension(servers, cwd);
+      if (opened.closing) {
+        await closeMcp(clients, MCP_CLOSE_MS);
+        return;
+      }
+      opened.install(extension);
+      opened.mcp = { key, clients, extension, failed };
+    });
+    // A change that failed as a whole is tried again at the next open. A
+    // server that fails to start stays down until the list changes or Pi
+    // restarts.
+    const done = opened.mcpUse;
+    opened.mcpUse = done.catch(() => undefined);
+    return done;
+  }
+
   /** The agent's Buzz tools, served by the plugin. Those it lists to load on
    * search are deferred: the model finds them with `tool_search`, which
    * `hint` says what it can find with. */
@@ -1522,6 +1993,11 @@ export function serve({
                   agent: opened.agent,
                   conversation: api.conversationId,
                   context: opened.contexts.get(api.conversationId) ?? {},
+                  contextTokens: await sizeOf(
+                    opened,
+                    api.conversationId,
+                    signalled,
+                  ).catch(() => undefined),
                   name: tool.name,
                   arguments: args,
                 },
@@ -1616,6 +2092,9 @@ export function serve({
         send({
           type: "step",
           tool: name.startsWith(PREFIX) ? name.slice(PREFIX.length) : name,
+          // Only the prefix says a tool is Buzz's: Pi's own tools and its
+          // extensions' are reported bare.
+          ...(name.startsWith(PREFIX) ? { origin: "buzz" } : {}),
           target: targetOf(
             // A nested call shows the arguments it runs with. A call the
             // model made runs with what the hooks left of its arguments.
@@ -1799,7 +2278,7 @@ export function serve({
     if (gatewayTurn && !record) {
       // A model the gateway doesn't take binds nothing; an owner's
       // compaction keeps the model its conversation has.
-      if (!manual) gatewayModel((await choose(turn)).found, "");
+      if (!manual) gatewayTakes((await choose(turn)).found);
       const bound = await call("gateway", {
         op: "bind",
         agent: opened.agent,
@@ -2217,7 +2696,7 @@ export function serve({
         : { ok: true, message: `Connected to ${model.modelId}` };
     },
     /** Opens the agent's storage, once, with its Buzz tools as they are now. */
-    async open({ agent, tools, hint, credential, compactAt }) {
+    async open({ agent, tools, hint, credential, compactAt, mcp }) {
       if (credential) credentials.set(agent, credential);
       const opened = await opening(agent);
       // Before anything resumes a run left unfinished.
@@ -2227,6 +2706,8 @@ export function serve({
         opened.install(buzz(opened, tools, hint));
         opened.tools = listed;
       }
+      if (mcp) await startMcp(opened, mcp);
+      return { mcpFailed: opened.mcp?.failed ?? {} };
     },
     /** The agent's Buzz conversations: each key's Pi conversation, and the
      * newest message it has been shown. Storage opened only to be read runs
@@ -2234,11 +2715,14 @@ export function serve({
     async places({ agent }) {
       const { harness } = await opening(agent);
       const places = (await harness.snapshot(Places, context)) ?? {};
+      const bindings =
+        (await harness.snapshot(GatewayRuns, context))?.places ?? {};
       return {
         places: Object.entries(places).map(([key, place]) => ({
           key,
           conversation: place.conversation,
           seen: place.seen,
+          ...(bindings[key] !== undefined ? { gateway: bindings[key] } : {}),
         })),
       };
     },
@@ -2772,9 +3256,15 @@ export function serve({
     if (!opened) return;
     if (!opened.closing)
       opened.closing = (async () => {
+        // At once, with the storage's close, inside the host's last moments;
+        // a change still connecting closes its own servers when it ends.
+        const servers = Promise.resolve(opened.mcpUse)
+          .catch(() => undefined)
+          .then(() => closeMcp(opened.mcp?.clients ?? [], MCP_CLOSE_MS));
         for (const watched of opened.watched.values())
           (await watched.catch(() => undefined))?.observation.detach();
         await opened.harness.close(context);
+        await servers;
         // A compromised lock may already be released. Native execution has
         // ended above; releasing ownership is cleanup, not its acknowledgement.
         await opened.release().catch(() => undefined);

@@ -29,7 +29,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.pi"}/${TYPE_ID}`;
   const runtime = new PiRuntime(
     host,
-    (key) => ownerReads(agents.relay(key), pubkeyOf(key)),
+    (key) =>
+      agents.conversationReads?.(key) ??
+      ownerReads(agents.relay(key), pubkeyOf(key)),
     (key, signal) => agents.core(key, signal),
     () => agents.tools(),
     repositoriesContext,
@@ -56,7 +58,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // providers, as the runner sends every turn without the gateway.
     upstreamFor(HARNESS) ? GATEWAY_SEAM : undefined,
     (agent, signal, channelId, what) =>
-      readyOwnerReads(agents.relay(agent.key), agent, signal, channelId, what),
+      readyOwnerReads(
+        agents.relay(agent.key),
+        agent,
+        signal,
+        channelId,
+        what,
+        () => agents.conversationReads?.(agent.key),
+      ),
     (key) => agents.relay(key)?.snapshot().scope,
   );
   runtime.usageOn = usageOn(ctx.settingsCards);
@@ -106,6 +115,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     protection: true,
     conversationFolders: true,
     conversationSections: true,
+    conversationAddsAttention: true,
+    skillFolders: ["~/.agents/skills"],
     notes: true,
     title: "Pi",
     icon: PiLogoIcon,
@@ -187,6 +198,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return runtime.workspaceFile(agent, path);
     },
     timeoutMs: HANDOVER_MS,
+    // Pi has no MCP servers of its own: its host runs the agent's, and
+    // starts a changed list as the agent's next turn opens.
+    mcpServers: {
+      transports: ["stdio", "http"],
+      label: "Pi",
+      note: "Pi picks up changes to these servers on its next message.",
+      inherited: async () => ({ servers: [] }),
+    },
     // Memberships whose gateway enables Pi route through it; none do while
     // this build has no gateway descriptor.
     gateway: { harness: HARNESS },

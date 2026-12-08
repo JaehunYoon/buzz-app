@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { PanelPane } from "../../features/panels/opening-pane";
 import type {
   ChannelPanelContext,
   PanelContext,
@@ -14,6 +15,7 @@ import type {
 import { Panel } from "../../shared/design-system/ui/Panel";
 import { PanelDock } from "../../features/panels/PanelDock";
 import { PanelView } from "../../features/panels/PanelView";
+import { isBundledContribution } from "../../plugins/provenance";
 import styles from "./Channels.module.css";
 import { focusDock } from "./useCoveredByDock";
 
@@ -46,10 +48,11 @@ export function useChannelPanels(
   context?: ChannelPanelContext,
   onOpen?: () => void,
   tabs?: ChannelPanelTabs,
-  /** Opens a target as a channel tab; drawer panels and launchers share it. */
+  /** Opens a target as a channel tab; drawer panels and launchers share it.
+   * A panel in the side column opens from the side pane. */
   opener?: Readonly<{
     canOpen(target: string): boolean;
-    open(target: string): boolean;
+    open(target: string, pane?: "side"): boolean;
   }>,
   openMembers?: () => void,
   /** The channel's side-column opening, retained across visits until closed. */
@@ -144,7 +147,10 @@ export function useChannelPanels(
     channelId: opening.context.channelId,
     canOpen: (target) => !!opener?.canOpen(target),
     open: (target) =>
-      activeOpening.current === opening && !!opener?.open(target),
+      activeOpening.current === opening &&
+      !!(opening.panel.channelPlacement === "side"
+        ? opener?.open(target, "side")
+        : opener?.open(target)),
   });
   const bound = (binding: ChannelPanelContext, panel: RegisteredPanel) =>
     mounted.current === binding && panels.snapshot().includes(panel);
@@ -161,7 +167,7 @@ export function useChannelPanels(
             if (!Launcher) return null;
             const tabbed = panel.channelPlacement === "tab";
             if (tabbed && !tabs) return null;
-            return (
+            const launcher = (
               <Launcher
                 key={`${panel.key}:${panel.revision}`}
                 context={context}
@@ -204,12 +210,23 @@ export function useChannelPanels(
                 }}
               />
             );
+            return isBundledContribution(panel) ? (
+              launcher
+            ) : (
+              <span
+                key={`${panel.key}:${panel.revision}`}
+                className={styles.pluginLauncher}
+              >
+                {launcher}
+              </span>
+            );
           })}
       </div>
     ),
     side: selected?.panel.channelPlacement === "side" && (
       // Its own landing, like PanelCard's, for focus handed to a floating dock.
       <Panel
+        flat
         tabIndex={-1}
         aria-label={`${selected.panel.title} panel`}
         onKeyDown={(event) => {
@@ -220,13 +237,16 @@ export function useChannelPanels(
           }
         }}
       >
-        <PanelView
-          panel={selected.panel}
-          target={selected.target}
-          channelContext={context}
-          context={openingContext(selected)}
-          close={() => hide(selected)}
-        />
+        {/* It sits in the side pane, so its links open there. */}
+        <PanelPane.Provider value="side">
+          <PanelView
+            panel={selected.panel}
+            target={selected.target}
+            channelContext={context}
+            context={openingContext(selected)}
+            close={() => hide(selected)}
+          />
+        </PanelPane.Provider>
       </Panel>
     ),
     content: (

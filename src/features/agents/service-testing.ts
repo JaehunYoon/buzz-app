@@ -55,13 +55,18 @@ export function fakeRelay(origin = "https://relay.example.test") {
   const rows: {
     id: string;
     name?: string;
-    channelType?: "dm";
+    channelType?: "dm" | "stream";
     visibility?: "public";
     members: string[];
     cached?: true;
   }[] = [
     { id: lobby, name: "lobby", visibility: "public", members: [viewer] },
-    { id: channel, name: "general", members: [viewer, bot] },
+    {
+      id: channel,
+      name: "general",
+      channelType: "stream",
+      members: [viewer, bot],
+    },
     { id: "private", name: "private", members: [viewer] },
     { id: dm, channelType: "dm", members: [viewer, bot] },
     { id: groupDm, channelType: "dm", members: [viewer, other, bot] },
@@ -108,6 +113,8 @@ export function fakeRelay(origin = "https://relay.example.test") {
     ),
   };
   let status = "connected";
+  /** Where the viewer's channel discovery is. */
+  let listStatus: "loading" | "ready" = "ready";
   /** Channels the session does not know yet, attended or not. */
   const pending = new Set<string>();
   /** Not an event of a channel the session does not know yet. */
@@ -152,8 +159,20 @@ export function fakeRelay(origin = "https://relay.example.test") {
     // Catch-up pages only through this: the relay's own page.
     readRemote: vi.fn(async (filters: readonly ReadFilter[]) => {
       const [filter] = filters;
+      // The session drops a channel's events while it knows its roster only
+      // from disk.
       if (filter?.ids)
-        return history.filter((event) => filter.ids?.includes(event.id));
+        return history.filter(
+          (event) =>
+            filter.ids?.includes(event.id) &&
+            !rows.some(
+              (row) =>
+                row.cached &&
+                event.tags.some(
+                  ([key, value]) => key === "h" && value === row.id,
+                ),
+            ),
+        );
       // As the session's reader refuses it.
       if (!filter?.kinds?.length)
         throw new Error("Relay reads need valid kinds or event IDs");
@@ -169,8 +188,12 @@ export function fakeRelay(origin = "https://relay.example.test") {
     },
     channels: {
       list: () => ({
-        status: "ready",
+        status: listStatus,
         channels: rows.map((row) => ({ ...row })),
+      }),
+      // An exact read confirms a saved roster as it is.
+      resolve: vi.fn(async (ids: readonly string[]) => {
+        for (const row of rows) if (ids.includes(row.id)) delete row.cached;
       }),
       subscribeList(listener: () => void) {
         rosterChanges.add(listener);
@@ -314,6 +337,11 @@ export function fakeRelay(origin = "https://relay.example.test") {
     emit: (batch: LiveBatch) => {
       for (const listener of batch.replay ? replays : [...live, ...replays])
         listener(batch);
+    },
+    /** Sets where channel discovery is, as startup moves it. */
+    listing(next: "loading" | "ready") {
+      listStatus = next;
+      for (const listener of rosterChanges) listener();
     },
     /** The relay confirms channel `id`'s roster, with these members. */
     confirm(id: string, members: string[]) {

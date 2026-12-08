@@ -1,8 +1,13 @@
 name: CI
 
 on:
-  # Manual dispatch runs only Windows; automatic checks include macOS recording.
+  # Manual dispatch runs Windows, with an optional fresh FFmpeg install and conversion check.
   workflow_dispatch:
+    inputs:
+      ffmpeg_acceptance:
+        description: Exercise FFmpeg recovery on a clean Windows host
+        type: boolean
+        default: false
   # Sunday's preview (release.yml) calls this to rebuild main's caches.
   workflow_call:
   pull_request:
@@ -13,7 +18,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Pull requests share a group per branch, so a new push cancels the old run.
+  # Every other run gets a group per event and commit: one group for all of
+  # main would let each merge cancel the run still waiting before it, and a
+  # manual run could replace a commit's push run, leaving commits untested.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -30,7 +39,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Lint and types
         run: ./bin/pnpm check
       # check already ran TypeScript; do not repeat pnpm build's typecheck.
@@ -54,12 +63,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Vitest shard
         env:
           # Bound contention between suites that sign and verify large fixtures.
           BUZZ_TEST_WORKERS: "2"
-        run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/ci/vitest.json evidence=test-results/ci/vitest-timing.json title="Vitest shard ${{ matrix.shard }}/8" -- ./bin/pnpm exec vitest run --shard=${{ matrix.shard }}/8 --reporter=default --reporter=json --outputFile=test-results/ci/vitest.json
+        run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/ci/vitest.json evidence=test-results/ci/vitest-timing.json title="Vitest shard ${{ matrix.shard }}/8" -- ./bin/pnpm exec vitest run --shard=${{ matrix.shard }}/8 --reporter=default --reporter=json --reporter=junit --outputFile.json=test-results/ci/vitest.json --outputFile.junit=test-results/ci/vitest.xml
       - name: Vitest timing evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -67,6 +76,39 @@ jobs:
           name: vitest-timing-${{ matrix.shard }}
           path: test-results/ci
           retention-days: 7
+
+  datadog_tests:
+    name: Report Vitest results to Datadog
+    needs: javascript
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DD_ORG_UUID != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vitest-timing-*
+          path: reports
+      - name: Get Datadog intake key via OIDC
+        id: datadog
+        uses: DataDog/datadog-workload-identity-federation-github-action/intake@08e47f7c6f805efc5eef19953e33c523915acd85
+        with:
+          org_uuid: ${{ vars.DD_ORG_UUID }}
+      - name: Upload JUnit reports
+        env:
+          DATADOG_API_KEY: ${{ steps.datadog.outputs.api_key }}
+        # The container receives public run metadata and the intake key. OIDC stays on the runner.
+        run: |
+          docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/reports,dst=/reports,readonly" \
+            -e DATADOG_API_KEY -e DD_ENV=ci \
+            -e GITHUB_ACTIONS -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY -e GITHUB_REF -e GITHUB_SHA \
+            -e GITHUB_WORKFLOW -e GITHUB_JOB -e GITHUB_RUN_ID -e GITHUB_RUN_NUMBER -e GITHUB_RUN_ATTEMPT \
+            datadog/ci:v5.27.0@sha256:180e7683402a1faabdb134b5132cc46d60e101d619c7ed7df55296345f5cc5e2 \
+            junit upload --auto-discovery --service buzz-app --skip-git-metadata-upload /reports
 
   agent_protection:
     if: github.event_name != 'workflow_dispatch'
@@ -78,7 +120,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Install pinned Pi test dependencies
         run: |
           source bin/activate-hermit
@@ -87,8 +129,8 @@ jobs:
       - name: Real Pi tools, recovery and host
         env:
           PI_DEPS: ${{ github.workspace }}/src/bundled/pi/deps
-        run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/vitest.json evidence=test-results/protection/timing.json title="Protected Pi" -- ./bin/pnpm exec vitest run src/bundled/pi/protection.live.test.ts src/bundled/pi/host.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/vitest.json
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/vitest.json evidence=test-results/protection/timing.json title="Protected Pi" -- ./bin/pnpm exec vitest run src/bundled/pi/protection.live.test.ts src/bundled/pi/host.live.test.ts src/bundled/pi/gateway.live.test.ts src/bundled/pi/mcp.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/vitest.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: agent-protection
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -103,7 +145,7 @@ jobs:
         run: |
           mkdir -p test-results/protection
           set -o pipefail
-          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command window_state::tests 2>&1 | tee test-results/protection/native.log
+          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command managed::tests window_state::tests 2>&1 | tee test-results/protection/native.log
       - name: Protection test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -115,13 +157,19 @@ jobs:
   native:
     if: github.event_name != 'workflow_dispatch'
     name: Rust and tool integration
-    # Use the PR author so a human rerunning a bot PR keeps standard runners.
-    # Fork-owned workflows also retain runners they can access.
-    runs-on: &linux_16core_or_standard >-
+    # Select one runner class, shared by native and browser jobs below.
+    # Use the PR author so rerunning a bot PR keeps standard runners.
+    # Fork-owned workflows retain runners they can access.
+    strategy:
+      matrix:
+        runner_class: &runner_class
+          - >-
+            ${{ github.repository == 'block/buzz-app' &&
+                github.event_name == 'pull_request' &&
+                github.event.pull_request.user.type == 'User' && 'large' || 'standard' }}
+    runs-on: >-
       ${{ fromJSON(
-        github.repository == 'block/buzz-app' &&
-        github.event_name == 'pull_request' &&
-        github.event.pull_request.user.type == 'User' &&
+        matrix.runner_class == 'large' &&
         '{"group":"buzz-runners","labels":"buzz-ubuntu-x64-16core"}' ||
         '"ubuntu-24.04"'
       ) }}
@@ -133,7 +181,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Tauri system libraries
         run: |
           # Azure package downloads can stall until the whole job expires:
@@ -150,23 +198,27 @@ jobs:
           echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
           ./bin/rustup toolchain install
           ./bin/rustup default "$(./bin/rustup show active-toolchain | cut -d ' ' -f1)"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Dependency policy
-        run: ./bin/cargo-deny --locked check
+        run: |
+          ./bin/cargo-deny --locked check
+          ./bin/node scripts/check-vendored-advisories.mjs
       - name: Rust formatting
         run: ./bin/cargo fmt --all --check
       - name: Rust lint
         run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Stage resources and build the workspace tests once, before running them
-      # and before FI variants change build inputs.
-      - name: Bundled buzz CLI
-        run: ./bin/node scripts/test-buzz-cli.mjs
+      # Stage resources before Cargo; verify the executable that the full test
+      # run builds, before FI variants change its configuration.
+      - name: Stage bundled buzz CLI
+        run: ./bin/node scripts/build-buzz-cli.mjs --dev
       # --workspace includes Tauri, unlike the default Cargo member selection.
       - name: All Rust tests and doctests
         run: ./bin/cargo test --workspace --locked
+      - name: Bundled buzz CLI
+        run: ./bin/node scripts/test-buzz-cli.mjs --prebuilt
       - name: FI Builderlab build and grant tests
         env:
           # Fixture authority only; never use a release's real configuration.
@@ -189,11 +241,41 @@ jobs:
       - name: All Node integration tests
         run: ./bin/node --test tests/integration/*.test.mjs
 
+  # Whether a pull request changes what Windows builds natively: the host,
+  # its plugin manifests, or the Claude plugin that runs on it.
+  windows-changes:
+    if: github.event_name == 'pull_request'
+    name: Windows native changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.diff.outputs.native }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --name-only "$BASE...$HEAD" | grep -qE '^(src-tauri|crates/plugin-manager|src/bundled/claude-code)/'; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          else
+            echo native=false >> "$GITHUB_OUTPUT"
+          fi
+
   windows-native:
-    if: github.event_name == 'workflow_dispatch'
+    needs: [windows-changes]
+    # Manual dispatch, and pull requests that change native Windows code.
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      needs.windows-changes.outputs.native == 'true')
     name: Windows native validation
     runs-on: windows-2025
-    timeout-minutes: 20
+    # A cold clippy build takes about 6 minutes and the test build 13.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -208,14 +290,17 @@ jobs:
           rustup toolchain install $version --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Exercise FFmpeg recovery on the Windows host
+        if: inputs.ffmpeg_acceptance
+        run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
-        run: cargo clippy -p Buzz -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
+        run: cargo clippy -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
       - name: All native package tests
-        run: cargo test -p Buzz -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
+        run: cargo test -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
     if: github.event_name != 'workflow_dispatch'
@@ -237,7 +322,7 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
       # Preserve Chromium -> WebKit measurement dependencies; never shard or
@@ -298,7 +383,7 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
           browser-engine: chromium
@@ -316,11 +401,12 @@ jobs:
   browser_fixture:
     if: github.event_name != 'workflow_dispatch'
     name: Native browser fixture
+    strategy:
+      matrix:
+        runner_class: *runner_class
     runs-on: &linux_8core_or_standard >-
       ${{ fromJSON(
-        github.repository == 'block/buzz-app' &&
-        github.event_name == 'pull_request' &&
-        github.event.pull_request.user.type == 'User' &&
+        matrix.runner_class == 'large' &&
         '{"group":"buzz-runners","labels":"buzz-ubuntu-x64-8core"}' ||
         '"ubuntu-24.04"'
       ) }}
@@ -331,8 +417,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: browser-fixture
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -389,6 +475,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        runner_class: *runner_class
         engine: [chromium, webkit]
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
         exclude:
@@ -408,17 +495,27 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
           browser-engine: ${{ matrix.engine }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # A failed request can leave a socket alive after a successful retry.
+      # https://github.com/actions/toolkit/issues/2575
+      # download-path is emitted only after download and digest checks succeed.
+      # The next step requires that signal even when this step times out.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: fixture-download
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           artifact-ids: ${{ needs.browser_fixture.outputs.artifact-id }}
           merge-multiple: true
           path: target/ci-browser-fixture
       - name: Verify native browser fixture
+        env:
+          FIXTURE_DOWNLOAD_PATH: ${{ steps.fixture-download.outputs.download-path }}
         run: |
+          test -n "$FIXTURE_DOWNLOAD_PATH"
           cd target/ci-browser-fixture
           tar -xf browser-fixture.tar
           test "$(cat revision)" = "$(git rev-parse HEAD)"
@@ -429,6 +526,8 @@ jobs:
       # measurements here; the matrix covers both engines on separate runners.
       - name: Functional journeys
         env:
+          # Keep two workers on the standard runners used by main, bots and forks.
+          BUZZ_BROWSER_WORKERS: ${{ matrix.runner_class == 'large' && '3' || '2' }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/browser/ci-report.json
         run: ./bin/node scripts/ci-test-report.mjs kind=playwright report=test-results/browser/ci-report.json evidence=test-results/browser/ci-timing.json title="Browser journeys (${{ matrix.engine }}, ${{ matrix.shard }}/${{ matrix.shards }})" -- ./bin/pnpm test:browser:ci --project ${{ matrix.engine }} --no-deps --shard=${{ matrix.shard }}/${{ matrix.shards }} --reporter=list,json
       - name: Browser evidence
@@ -450,7 +549,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Install pinned WebKit
         run: ./bin/pnpm exec playwright install webkit
       - name: Recording journeys
@@ -485,7 +584,7 @@ jobs:
           # The merge commit's first parent is the base branch tip, so this
           # diff is exactly the pull request's change without a full clone.
           fetch-depth: 2
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Map changed hunks to tests
         id: select
         run: ./bin/node scripts/flake-check.mjs select HEAD^1 HEAD
@@ -504,7 +603,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Repeat changed Vitest tests
         env:
           # Match the JavaScript lane's worker contention.
@@ -549,17 +648,27 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
           browser-engine: ${{ matrix.engine }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # A failed request can leave a socket alive after a successful retry.
+      # https://github.com/actions/toolkit/issues/2575
+      # download-path is emitted only after download and digest checks succeed.
+      # The next step requires that signal even when this step times out.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: fixture-download
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           artifact-ids: ${{ needs.browser_fixture.outputs.artifact-id }}
           merge-multiple: true
           path: target/ci-browser-fixture
       - name: Verify native browser fixture
+        env:
+          FIXTURE_DOWNLOAD_PATH: ${{ steps.fixture-download.outputs.download-path }}
         run: |
+          test -n "$FIXTURE_DOWNLOAD_PATH"
           cd target/ci-browser-fixture
           tar -xf browser-fixture.tar
           test "$(cat revision)" = "$(git rev-parse HEAD)"

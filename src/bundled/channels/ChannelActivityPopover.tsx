@@ -37,14 +37,8 @@ import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { avatarMedia } from "../../shared/avatar-source";
 import { incompletePreview } from "../inbox/InboxRow";
+import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
-const elapsed = (createdAt: number, now = Date.now()) => {
-  const seconds = Math.max(0, Math.floor(now / 1000) - createdAt);
-  if (seconds < 60) return "now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  return `${Math.floor(seconds / 86400)}d`;
-};
 const workingDuration = (startedAt: number, now: number) => {
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -149,7 +143,7 @@ function ActivityRow({
               <span className={activityStyles.activityItemHeading}>
                 <strong>{name}</strong>
                 <span className={activityStyles.activityTimestamp}>
-                  {elapsed(item.createdAt)}
+                  {shortRelativeTimestamp(item.createdAt)}
                 </span>
               </span>
               <span className={styles.activityItemPreview}>{preview}</span>
@@ -228,7 +222,6 @@ export function ChannelActivityPopover({
   const items = snapshot.items ?? [];
   const mentions = snapshot.mentions ?? [];
   const activeAgents = agents ?? [];
-  const agentIds = activeAgents.join(",");
   const [open, setOpen] = useState(false);
   // Re-entry during the row's exit must not resurrect its old popup.
   if (!present && open) setOpen(false);
@@ -244,39 +237,6 @@ export function ChannelActivityPopover({
   const handoff = useRef(false);
   // Hover opens a transient preview. Selecting its row may still take focus.
   const [preview, setPreview] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!open || !activeAgents.length) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [open, activeAgents.length]);
-  const subscribeWork = useChannelActivitySubscription(
-    session.agentActivity,
-    channelId,
-  );
-  const getTargets = useCallback(() => {
-    if (!agentIds) return "[]";
-    const activity = session.agentActivity.snapshot(channelId);
-    return JSON.stringify(
-      agentIds
-        .split(",")
-        .map(
-          (agent) => workingAgentDetails(activity, channelId, agent) ?? null,
-        ),
-    );
-  }, [session, channelId, agentIds]);
-  const details = JSON.parse(
-    useSyncExternalStore(
-      open && activeAgents.length ? subscribeWork : noSubscribe,
-      getTargets,
-      getTargets,
-    ),
-  ) as ({
-    startedAt: number;
-    messageId?: string;
-    label?: string;
-  } | null)[];
-  const keyLabels = publicKeyLabels(activeAgents);
   const unread = items.length + mentions.length;
   const hasActivity = unread > 0 || activeAgents.length > 0;
   useEffect(() => {
@@ -319,10 +279,7 @@ export function ChannelActivityPopover({
         pressedOpen.current = next && details.reason === "trigger-press";
         setPreview(next && details.reason === "trigger-hover");
         setOpen(next);
-        if (next) {
-          handoff.current = false;
-          setNow(Date.now());
-        }
+        if (next) handoff.current = false;
         if (next && unread)
           void session.profiles
             .ensure(
@@ -358,114 +315,207 @@ export function ChannelActivityPopover({
         finalFocus={() => !handoff.current}
       >
         {open && (
-          <div className={activityStyles.activityList}>
-            {stale && (
-              <p className={styles.activityStale}>May be out of date</p>
-            )}
-            {activeAgents.length > 0 && (
-              <section aria-label="Agents working now">
-                <h2 className={activityStyles.activitySectionLabel}>
-                  Working now
-                </h2>
-                {activeAgents.map((agent, index) => {
-                  const profile = agentProfiles?.get(agent);
-                  const name = profile?.name ?? keyLabels.get(agent) ?? "Agent";
-                  const { messageId, startedAt, label } = details[index] ?? {};
-                  return (
-                    <AgentActivityRow
-                      key={agent}
-                      name={name}
-                      picture={avatarMedia(profile?.picture, session.media)}
-                      status={label ?? "Working"}
-                      meta={
-                        startedAt === undefined
-                          ? "—"
-                          : workingDuration(startedAt, now)
-                      }
-                      openLabel={`Open ${messageId ? "thread" : "conversation"} for ${name} in ${channelName}`}
-                      onOpen={() => {
-                        close();
-                        onOpenWorkingAgent?.(channelId, agent, messageId);
-                      }}
-                      onOpenActivity={
-                        onOpenAgentActivity
-                          ? () => {
-                              close();
-                              onOpenAgentActivity(channelId, agent, messageId);
-                            }
-                          : undefined
-                      }
-                    />
-                  );
-                })}
-              </section>
-            )}
-            {mentions.length > 0 && (
-              <section aria-label="Mentions">
-                <h2 className={activityStyles.activitySectionLabel}>
-                  Mentions
-                </h2>
-                {mentions.map((mention) => (
-                  <ActivityRow
-                    key={mention.messageId}
-                    item={mention}
-                    noun="mention"
-                    previewId={mention.messageId}
-                    session={session}
-                    agents={activeAgents}
-                    onOpen={() => {
-                      handoff.current = true;
-                      close();
-                      onOpenMention(mention);
-                    }}
-                    read={() =>
-                      session.unread.markThrough(
-                        {
-                          kind: "message",
-                          channelId: mention.channelId,
-                          messageId: mention.messageId,
-                        },
-                        mention.messageId,
-                      )
-                    }
-                  />
-                ))}
-              </section>
-            )}
-            {items.length > 0 && (
-              <section aria-label="Unread threads">
-                <h2 className={activityStyles.activitySectionLabel}>
-                  Unread threads
-                </h2>
-                {items.map((item) => (
-                  <ActivityRow
-                    key={item.rootId}
-                    item={item}
-                    noun="thread"
-                    session={session}
-                    agents={activeAgents}
-                    onOpen={() => {
-                      handoff.current = true;
-                      close();
-                      onOpenThread(item);
-                    }}
-                    read={() =>
-                      session.unread.markThrough(
-                        {
-                          kind: "thread",
-                          channelId: item.channelId,
-                          rootId: item.rootId,
-                        },
-                        item.latestMessageId,
-                      )
-                    }
-                  />
-                ))}
-              </section>
-            )}
-          </div>
+          <ActivityPopupBody
+            session={session}
+            channelId={channelId}
+            channelName={channelName}
+            activeAgents={activeAgents}
+            agentProfiles={agentProfiles}
+            items={items}
+            mentions={mentions}
+            stale={stale}
+            handoff={handoff}
+            close={close}
+            onOpenWorkingAgent={onOpenWorkingAgent}
+            onOpenAgentActivity={onOpenAgentActivity}
+            onOpenThread={onOpenThread}
+            onOpenMention={onOpenMention}
+          />
         )}
       </PopoverPopup>
     </PopoverRoot>
+  );
+}
+
+/** Mounted only while the popover is open so idle sidebar rows avoid
+ * working-agent subscriptions, JSON serialization, and timer hooks. */
+function ActivityPopupBody({
+  session,
+  channelId,
+  channelName,
+  activeAgents,
+  agentProfiles,
+  items,
+  mentions,
+  stale,
+  handoff,
+  close,
+  onOpenWorkingAgent,
+  onOpenAgentActivity,
+  onOpenThread,
+  onOpenMention,
+}: {
+  session: RelaySession;
+  channelId: string;
+  channelName: string;
+  activeAgents: readonly string[];
+  agentProfiles?: ReadonlyMap<string, Profile> | undefined;
+  items: readonly ThreadActivityItem[];
+  mentions: readonly MentionActivityItem[];
+  stale: boolean;
+  handoff: { current: boolean };
+  close(): void;
+  onOpenWorkingAgent?:
+    | ((
+        channelId: string,
+        agent: string,
+        messageId: string | undefined,
+      ) => void)
+    | undefined;
+  onOpenAgentActivity?:
+    | ((
+        channelId: string,
+        agent: string,
+        messageId: string | undefined,
+      ) => void)
+    | undefined;
+  onOpenThread(item: ThreadActivityItem): void;
+  onOpenMention(item: MentionActivityItem): void;
+}) {
+  const agentIds = activeAgents.join(",");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!activeAgents.length) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeAgents.length]);
+  const subscribeWork = useChannelActivitySubscription(
+    session.agentActivity,
+    channelId,
+  );
+  const getTargets = useCallback(() => {
+    if (!agentIds) return "[]";
+    const activity = session.agentActivity.snapshot(channelId);
+    return JSON.stringify(
+      agentIds
+        .split(",")
+        .map(
+          (agent) => workingAgentDetails(activity, channelId, agent) ?? null,
+        ),
+    );
+  }, [session, channelId, agentIds]);
+  const details = JSON.parse(
+    useSyncExternalStore(
+      activeAgents.length ? subscribeWork : noSubscribe,
+      getTargets,
+      getTargets,
+    ),
+  ) as ({
+    startedAt: number;
+    messageId?: string;
+    label?: string;
+  } | null)[];
+  const keyLabels = publicKeyLabels(activeAgents);
+  return (
+    <div className={activityStyles.activityList}>
+      {stale && <p className={styles.activityStale}>May be out of date</p>}
+      {activeAgents.length > 0 && (
+        <section aria-label="Agents working now">
+          <h2 className={activityStyles.activitySectionLabel}>Working now</h2>
+          {activeAgents.map((agent, index) => {
+            const profile = agentProfiles?.get(agent);
+            const name = profile?.name ?? keyLabels.get(agent) ?? "Agent";
+            const { messageId, startedAt, label } = details[index] ?? {};
+            return (
+              <AgentActivityRow
+                key={agent}
+                name={name}
+                picture={avatarMedia(profile?.picture, session.media)}
+                status={label ?? "Working"}
+                meta={
+                  startedAt === undefined
+                    ? "—"
+                    : workingDuration(startedAt, now)
+                }
+                openLabel={`Open ${messageId ? "thread" : "conversation"} for ${name} in ${channelName}`}
+                onOpen={() => {
+                  close();
+                  onOpenWorkingAgent?.(channelId, agent, messageId);
+                }}
+                onOpenActivity={
+                  onOpenAgentActivity
+                    ? () => {
+                        close();
+                        onOpenAgentActivity(channelId, agent, messageId);
+                      }
+                    : undefined
+                }
+              />
+            );
+          })}
+        </section>
+      )}
+      {mentions.length > 0 && (
+        <section aria-label="Mentions">
+          <h2 className={activityStyles.activitySectionLabel}>Mentions</h2>
+          {mentions.map((mention) => (
+            <ActivityRow
+              key={mention.messageId}
+              item={mention}
+              noun="mention"
+              previewId={mention.messageId}
+              session={session}
+              agents={activeAgents}
+              onOpen={() => {
+                handoff.current = true;
+                close();
+                onOpenMention(mention);
+              }}
+              read={() =>
+                session.unread.markThrough(
+                  {
+                    kind: "message",
+                    channelId: mention.channelId,
+                    messageId: mention.messageId,
+                  },
+                  mention.messageId,
+                )
+              }
+            />
+          ))}
+        </section>
+      )}
+      {items.length > 0 && (
+        <section aria-label="Unread threads">
+          <h2 className={activityStyles.activitySectionLabel}>
+            Unread threads
+          </h2>
+          {items.map((item) => (
+            <ActivityRow
+              key={item.rootId}
+              item={item}
+              noun="thread"
+              session={session}
+              agents={activeAgents}
+              onOpen={() => {
+                handoff.current = true;
+                close();
+                onOpenThread(item);
+              }}
+              read={() =>
+                session.unread.markThrough(
+                  {
+                    kind: "thread",
+                    channelId: item.channelId,
+                    rootId: item.rootId,
+                  },
+                  item.latestMessageId,
+                )
+              }
+            />
+          ))}
+        </section>
+      )}
+    </div>
   );
 }

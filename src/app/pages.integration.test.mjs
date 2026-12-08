@@ -25,6 +25,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
           "buzz.mentions": false,
           "buzz.reminders": false,
           "buzz.workflows": false,
+          "buzz.relay-notes": true,
         },
       }),
     ],
@@ -59,13 +60,61 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     );
     assert.notEqual(services.accountActions.snapshot()[0], firstFeedback);
     await settle();
-    assert.equal(services.pages.snapshot().length, 4);
+    const docsId = "buzz.docs";
+    const docsPage = () =>
+      services.pages.snapshot().find((page) => page.pluginId === docsId);
+    const docsPanel = () =>
+      services.panels.snapshot().find((panel) => panel.pluginId === docsId);
+    const docsTools = () =>
+      services.agents.tools().filter(({ name }) => name.startsWith("doc_"));
+    assert.equal(docsPage(), undefined);
+    assert.equal(docsPanel(), undefined);
+    assert.deepEqual(docsTools(), []);
+    await services.plugins.change("enable", docsId);
+    await vi.waitFor(() => assert.ok(docsPage()));
+    const documents = docsPage();
+    assert.equal(documents.title, "Docs");
+    assert.equal(documents.placement, "dock");
+    assert.match(
+      renderToStaticMarkup(createElement(documents.component)),
+      /Connect to your community to open docs/,
+    );
+    assert.equal(docsPanel()?.key, "buzz.docs/doc");
+    assert.equal(docsPanel()?.addressable, true);
+    assert.ok(docsTools().some(({ name }) => name === "doc_get"));
+    await services.plugins.change("disable", docsId);
+    assert.equal(docsPage(), undefined);
+    assert.equal(docsPanel(), undefined);
+    assert.deepEqual(docsTools(), []);
     const { bundledPlugins } = await vite.ssrLoadModule(
       "/src/bundled/index.ts",
     );
     const { pluginCategoryDefinitions } = await vite.ssrLoadModule(
       "/src/app/plugin-categories.ts",
     );
+    // A previously enabled reader is retired; its built-in agent tools survive.
+    assert.equal(
+      services.plugins
+        .snapshot()
+        .configuration.catalog.plugins.some(
+          (plugin) => plugin.manifest.id === "buzz.relay-notes",
+        ),
+      false,
+    );
+    assert.equal(
+      services.pages
+        .snapshot()
+        .some((page) => page.pluginId === "buzz.relay-notes"),
+      false,
+    );
+    const { sessionTools } = await vite.ssrLoadModule(
+      "/src/buzz-mcp/session-tools.ts",
+    );
+    const toolNames = sessionTools(services.agents.tools()).map(
+      (tool) => tool.name,
+    );
+    for (const name of ["notes_get", "notes_set", "notes_rm"])
+      assert.ok(toolNames.includes(name), name);
     const categories = new Set(pluginCategoryDefinitions.map(({ id }) => id));
     for (const plugin of bundledPlugins) {
       assert.ok(
@@ -84,17 +133,22 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       assert.equal(
         plugin.enabledByDefault,
         ![
+          "buzz.acp",
+          "buzz.docs",
           "buzz.pi",
           "buzz.usage",
-          "buzz.relay-notes",
           "buzz.reminders",
           "buzz.workflows",
           "buzz.mesh-compute",
           "buzz.focus",
+          "buzz.community-marketplace",
+          "buzz.voice-jump",
           "buzz.charts",
           "buzz.drafts-and-sent",
           "buzz.changesets",
           "buzz.performance-diagnostics",
+          "buzz.smart-routing",
+          "buzz.bitties",
         ].includes(plugin.manifest.id),
         plugin.manifest.id,
       );
@@ -147,6 +201,31 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     );
     await services.plugins.change("disable", performancePlugin);
     assert.equal(hasSnapshot(), false);
+
+    // Bitties is bundled but off: a profile that never chose starts without
+    // its picker tab, and turning it on in Settings adds the tab and keeps
+    // that choice.
+    const bittiesId = "buzz.bitties";
+    const hasBitties = () =>
+      services.agents
+        .avatarSources()
+        .some((source) => source.pluginId === bittiesId);
+    const savedBitties = () =>
+      JSON.parse(values.get("buzzodz.plugins.v1")).enabled[bittiesId];
+    assert.equal(hasBitties(), false);
+    assert.equal(savedBitties(), false);
+    await services.plugins.change("enable", bittiesId);
+    await vi.waitFor(() => assert.equal(hasBitties(), true));
+    assert.equal(
+      services.agents
+        .avatarSources()
+        .find((source) => source.pluginId === bittiesId).title,
+      "Bitties",
+    );
+    assert.equal(savedBitties(), true);
+    await services.plugins.change("disable", bittiesId);
+    assert.equal(hasBitties(), false);
+    assert.equal(savedBitties(), false);
 
     await services.plugins.change("enable", "buzz.reminders");
     await vi.waitFor(() =>

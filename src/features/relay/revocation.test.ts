@@ -5,7 +5,6 @@ import { createRelaySession } from "./session";
 import { ReadError } from "./errors";
 import { eventDto, type RelayEvent } from "./events";
 import type { ReadTransport } from "./transport";
-import { USER_STATUS_KIND } from "./user-status-policy";
 import {
   type Key,
   bounds,
@@ -24,15 +23,27 @@ const relay = keypair(),
   viewer = keypair(),
   alice = keypair(),
   bob = keypair();
+/** Outbox storage that restores `records` as this device's own writes. */
+const restoring = (records: readonly OutgoingEvent[]): OutboxStorage => ({
+  load: async () => records,
+  save: () => {},
+});
 const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
   for (const owner of owners.splice(0)) owner.dispose();
 });
 function setup(
-  options: ChannelStoreOptions & { outboxStorage?: OutboxStorage } = {},
+  {
+    statuses = false,
+    ...options
+  }: ChannelStoreOptions & {
+    outboxStorage?: OutboxStorage;
+    /** Script status reads too, instead of answering them empty. */
+    statuses?: boolean;
+  } = {},
   verifyStored?: ReadTransport["verifyStored"],
 ) {
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, { statuses });
   let incoming!: (events: readonly RelayEvent[]) => void;
   const owner = createRelaySession(
     {
@@ -233,6 +244,55 @@ it("a complete roster omitting a generic-only channel purges it; partial live di
   expect(view.snapshot().events).toEqual([]);
 });
 
+it("purges an abandoned chat's observed rows before publishing, while unrelated reads continue", async () => {
+  const h = setup();
+  await readRoster(h);
+  const id = "aabbccdd-0000-4000-8000-000000000000";
+  h.session.channels.start?.({ id, name: "Starting", members: [], labels: [] });
+  const row = message(alice, id, "Pending chat", 11);
+  const view = h.session.observe(filters);
+  h.emit([row]);
+  expect(view.snapshot().events.map((event) => event.id)).toEqual([row.id]);
+  const other = h.session.observe([{ kinds: [9], "#h": ["a"], limit: 20 }]);
+  const refresh = other.refresh();
+  const request = h.next();
+
+  const revoked: string[][] = [];
+  const stopFollowing = h.session.artifacts.follow(
+    [id, "a"],
+    () => {},
+    (ids) => revoked.push([...ids]),
+  );
+  let observedOnRemoval: readonly string[] | undefined;
+  h.session.channels.subscribeList(() => {
+    if (
+      !h.session.channels.list().channels.some((channel) => channel.id === id)
+    )
+      observedOnRemoval = view.snapshot().events.map((event) => event.id);
+  });
+  h.session.channels.abandon?.(id);
+  expect(view.snapshot().events).toEqual([]);
+  expect(observedOnRemoval).toEqual([]);
+  expect(h.session.observe(filters).snapshot().events).toEqual([]);
+  expect(revoked).toEqual([[id]]);
+  stopFollowing();
+  const kept = message(alice, "a", "Other chat", 12);
+  request.respond([kept]);
+  await refresh;
+  expect(other.snapshot()).toMatchObject({
+    status: "ready",
+    events: [{ id: kept.id }],
+  });
+  const fresh = message(alice, id, "New grant", 14);
+  h.emit([roster(relay, id, [viewer.pubkey], 13), fresh]);
+  expect(
+    h.session
+      .observe(filters)
+      .snapshot()
+      .events.map((event) => event.id),
+  ).toEqual([fresh.id, kept.id]);
+});
+
 it("processes access loss before reconciling other events in the same live batch", () => {
   const h = setup();
   h.emit([roster(relay, "a", [viewer.pubkey], 10)]);
@@ -420,6 +480,8 @@ it.each([false, true])(
     h.emit([roster(relay, "a", [], 11)]);
     expect(view.snapshot().events).toEqual([]);
     h.emit([roster(relay, "a", [viewer.pubkey], 12)]);
+    if (!asyncLoad)
+      expect(view.snapshot().events.map((e) => e.id)).toEqual([pending.id]);
     if (asyncLoad) release(records);
     await flush();
     assert.exists(h.session.outbox);
@@ -434,6 +496,53 @@ it.each([false, true])(
     expect(records.map((item) => item.event.id)).toEqual([pending.id]);
   },
 );
+
+it("shows a local reaction once a batch its view does not match brings the target", async () => {
+  const target = message(alice, "a", "hello", 10);
+  const reaction = signed(viewer, {
+    kind: 7,
+    content: "+",
+    tags: [
+      ["h", "a"],
+      ["e", target.id],
+    ],
+  });
+  const h = setup({
+    outboxStorage: restoring([
+      { event: reaction, signed: reaction, delivery: "seen" },
+    ]),
+  });
+  await flush();
+  h.emit([roster(relay, "a", [viewer.pubkey], 10)]);
+  const view = h.session.observe([{ kinds: [7], limit: 20 }]);
+  expect(view.snapshot().events).toEqual([]);
+  h.emit([target]);
+  expect(view.snapshot().events.map((e) => e.id)).toEqual([reaction.id]);
+});
+
+it("removes an observed reaction as soon as its only target evidence is evicted", () => {
+  const h = setup();
+  const target = signed(alice, {
+    kind: 30617,
+    content: "Repository",
+    tags: [["d", "repo"]],
+  });
+  const reaction = signed(bob, {
+    kind: 7,
+    content: "+",
+    tags: [["e", target.id]],
+  });
+  const view = h.session.observe([{ kinds: [7], limit: 20 }]);
+  h.emit([target, reaction]);
+  expect(view.snapshot().events.map((e) => e.id)).toEqual([reaction.id]);
+
+  h.emit(
+    Array.from({ length: 9 }, (_, index) =>
+      message(alice, "other", "x".repeat(1024 * 1024), 100 + index),
+    ),
+  );
+  expect(view.snapshot().events).toEqual([]);
+});
 
 it("global explicit denial purges all channel evidence but a transient error does not", async () => {
   const h = setup();
@@ -637,15 +746,8 @@ it("finishes a profile read that was in flight when another channel's access end
   ]);
   await vi.waitFor(() => expect(h.pending).toHaveLength(1));
   const read = h.next();
-  // Statuses ride with the bylines' profile read.
   expect(read.filters).toEqual([
     { kinds: [0], authors: [alice.pubkey], limit: 500 },
-    {
-      kinds: [USER_STATUS_KIND],
-      "#d": ["general"],
-      authors: [alice.pubkey],
-      limit: 1,
-    },
   ]);
   h.emit([roster(relay, "a", [], 11)]);
   // A profile read does not depend on channel access, so the revoke spares it.
@@ -675,6 +777,8 @@ it("a denied channel list keeps names and finishes a profile read in flight", as
   await vi.waitFor(() =>
     expect(h.session.channels.list().status).toBe("error"),
   );
+  // The relay refused the roster read, not either channel.
+  expect(h.session.channels.revoked?.("a")).toBe(false);
   // Profiles do not depend on channels, so even a denied list leaves them.
   expect(held.signal?.aborted).toBe(false);
   const bobName = profile(bob, { name: "Bob" });
@@ -741,6 +845,12 @@ it("a denied channel read keeps names", async () => {
   await vi.waitFor(() =>
     expect(h.session.channels.window("a").status).toBe("error"),
   );
+  // The denial answers for "a" itself, before any complete roster read.
+  const list = h.session.channels.list();
+  expect(list.channels.map((channel) => channel.id)).toEqual(["b"]);
+  expect(list.rosterAsOf).toBeUndefined();
+  expect(h.session.channels.revoked?.("a")).toBe(true);
+  expect(h.session.channels.revoked?.("b")).toBe(false);
   expect(h.session.profiles.snapshot().get(alice.pubkey)?.name).toBe("b");
   await flush();
   expect(h.pending).toEqual([]);
@@ -753,11 +863,15 @@ it("keeps a name learned only in the revoked channel but purges that channel's c
   await openNamed(h, "a", alice);
   h.emit([roster(relay, "a", [], 13)]);
   expect(h.session.channels.window("a").rows).toEqual([]);
+  expect(h.session.channels.revoked?.("a")).toBe(true);
   // Profiles are global relay events: losing "a" does not make Alice's private.
   expect(h.session.profiles.snapshot().get(alice.pubkey)?.name).toBe("a");
   expect(h.session.profiles.snapshot().get(bob.pubkey)?.name).toBe("b");
   await flush();
   expect(h.pending).toEqual([]);
+  // A later roster that names the viewer again withdraws the answer.
+  h.emit([roster(relay, "a", [viewer.pubkey], 14)]);
+  expect(h.session.channels.revoked?.("a")).toBe(false);
 });
 
 it("an ambiguous multi-channel read failure does not revoke unrelated evidence", async () => {
@@ -1142,7 +1256,7 @@ it.each([
 );
 
 it("keeps statuses shown and reads a retired status again at once when another channel's access ends", async () => {
-  const h = setup();
+  const h = setup({ statuses: true });
   h.emit(["a", "b"].map((id) => roster(relay, id, [viewer.pubkey], 10)));
   const status = (key: Key, content: string) =>
     signed(key, {

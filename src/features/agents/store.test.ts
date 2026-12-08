@@ -65,6 +65,49 @@ it("round-trips records and drops attention objects a reader would ignore", asyn
   expect(fixed.skipped).toEqual({});
 });
 
+it("skips a saved watch whose Interest is skipped, and saves it back as it was", async () => {
+  const storage = memoryStorage();
+  const watch = {
+    slug: "watch/tick",
+    value: {
+      type: "timer",
+      interest_id: "x",
+      prompt: "tick",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 1,
+      max_occurrences: null,
+      expires_at: null,
+    },
+    modifiedAt: 1,
+  };
+  storage.setItem(
+    recordKey(pubkey),
+    JSON.stringify({
+      ...record,
+      attention: {
+        "interest/x": {
+          slug: "interest/x",
+          value: { type: "interest" },
+          modifiedAt: 1,
+        },
+        "watch/tick": watch,
+      },
+    }),
+  );
+  const read = readRecords(storage)[pubkey] as AgentRecord;
+  expect(read.attention).toEqual({});
+  expect(read.skipped?.["watch/tick"]?.problem).toBe(
+    "Its Interest interest/x is skipped",
+  );
+  await writeRecord(storage, read);
+  expect(
+    JSON.parse(storage.getItem(recordKey(pubkey)) as string).attention[
+      "watch/tick"
+    ],
+  ).toEqual(watch);
+});
+
 it("keeps each agent's record under its own key and moves the old shared value", async () => {
   const storage = memoryStorage();
   const other = "b".repeat(64);
@@ -596,6 +639,43 @@ it("stores paused-interest watches fail-closed and restores their exact settings
   );
 });
 
+it("keeps a scheduled timer's used runs when an older build rewrites the record", async () => {
+  const storage = memoryStorage();
+  const timer = {
+    type: "timer",
+    interest_id: "task",
+    prompt: "Daily recap",
+    enabled: true,
+    schedule: { time: "09:00", time_zone: "Australia/Hobart" },
+    armed_at: 1,
+    max_occurrences: 3,
+    expires_at: null,
+  } as const;
+  let saved = setAttention(
+    record,
+    "interest/task",
+    { type: "interest", instructions: "Recap the day." },
+    1,
+  );
+  saved = setAttention(saved, "watch/recap", timer, 1);
+  saved = {
+    ...saved,
+    timers: { "watch/recap": { armedAt: 1, nextDue: 90_000, used: 2 } },
+  };
+  await writeRecord(storage, saved);
+  const raw = JSON.parse(storage.getItem(recordKey(pubkey)) ?? "{}");
+  // An older build skips the timer it cannot read, keeps its value and drops
+  // the record's run state for it.
+  expect(
+    validateObject("watch/recap", raw.attention["watch/recap"].value),
+  ).toMatch(/Unknown field/);
+  delete raw.timers;
+  storage.setItem(recordKey(pubkey), JSON.stringify(raw));
+  const restored = readRecords(storage)[pubkey];
+  expect(restored?.timers).toEqual(saved.timers);
+  expect(restored?.attention["watch/recap"]?.value).toEqual(timer);
+});
+
 it("retains the original pause envelope when a child exceeds the supported object limit", async () => {
   const storage = memoryStorage();
   const value = {
@@ -798,4 +878,38 @@ it("keeps a titled active Interest's watches unreadable to older builds, which w
   const plain = JSON.parse(storage.getItem(recordKey(pubkey)) ?? "{}");
   for (const slug of Object.keys(watches))
     expect(olderApplies(slug, plain.attention[slug].value)).toBe(true);
+});
+
+it("saves a model route beside the config, so older readers run their default", async () => {
+  const storage = memoryStorage();
+  const routed = {
+    ...record,
+    config: { word: "hi", model: "route:auto-fast" },
+  };
+  await writeRecord(storage, routed);
+  const stored = JSON.parse(storage.getItem(recordKey(pubkey)) as string);
+  expect(stored.config).toEqual({ word: "hi", model: "" });
+  expect(stored.modelRoute).toBe("auto-fast");
+  expect(readRecords(storage)[pubkey]?.config).toEqual(routed.config);
+  // A model an older version saved takes the agent off its route, and a
+  // version that dropped `modelRoute` leaves it on its default.
+  storage.setItem(
+    recordKey(pubkey),
+    JSON.stringify({ ...stored, config: { word: "hi", model: "gpt-x" } }),
+  );
+  expect(readRecords(storage)[pubkey]?.config).toEqual({
+    word: "hi",
+    model: "gpt-x",
+  });
+  const { modelRoute: _, ...dropped } = stored;
+  storage.setItem(recordKey(pubkey), JSON.stringify(dropped));
+  expect(readRecords(storage)[pubkey]?.config).toEqual({
+    word: "hi",
+    model: "",
+  });
+  // Without a route, nothing moves.
+  await writeRecord(storage, record);
+  expect(
+    JSON.parse(storage.getItem(recordKey(pubkey)) as string),
+  ).not.toHaveProperty("modelRoute");
 });

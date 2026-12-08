@@ -86,6 +86,7 @@ async function fixture(signedIn = true, openIdentity?: () => void) {
       email,
       canUseRemoteAgents,
       canUseBuilderlabDecisions: false,
+      canUseHostedTranscription: false,
     },
   }));
   const release = vi.fn();
@@ -286,6 +287,7 @@ it.each(["cancel", "timeout"] as const)(
           email: "a@example.com",
           canUseRemoteAgents: true,
           canUseBuilderlabDecisions: false,
+          canUseHostedTranscription: false,
         },
       });
       h.session.dispose();
@@ -711,6 +713,7 @@ it("recovers an unloaded no-access account through logout and normal sign-in, re
             email: "a@example.com",
             canUseRemoteAgents: true,
             canUseBuilderlabDecisions: false,
+            canUseHostedTranscription: false,
           },
         }),
       );
@@ -1103,6 +1106,7 @@ it("shows the remote execution hint only while the shared account is signed in",
           email: "a@example.com",
           canUseRemoteAgents: true,
           canUseBuilderlabDecisions: false,
+          canUseHostedTranscription: false,
         },
       });
       await signIn.mock.results[0]?.value;
@@ -1358,18 +1362,11 @@ it("saves model and instructions together through one footer action", async () =
 
 it("keeps runtime settings available without loading Builderlab configuration", async () => {
   const h = await fixture();
-  render(
-    <h.Tab
-      agent={agent()}
-      save={vi.fn()}
-      settingsSection="runtime"
-      settingsContent={<p>Agent settings</p>}
-    />,
-    { wrapper: StrictMode },
-  );
+  render(<h.Tab agent={agent()} save={vi.fn()} settingsSection="runtime" />, {
+    wrapper: StrictMode,
+  });
   expect(screen.getByText("Workspace")).toBeVisible();
   expect(screen.getByText("One session per thread")).toBeVisible();
-  expect(screen.getByText("Agent settings")).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "Instructions" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
   expect(h.request).not.toHaveBeenCalled();

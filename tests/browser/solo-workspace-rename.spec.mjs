@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { newChat } from "./navigation.mjs";
+import { clickSidebarHeadingAction, newChat } from "./navigation.mjs";
 
 const chat = "33333333-3333-4333-8333-333333333333";
 test.use({
@@ -67,9 +67,9 @@ test("workspace settings rename preserves filing in ordinary and composed headin
         await title().focus();
         await page.keyboard.press("Shift+F10");
       } else {
-        await header
-          .getByRole("button", { name: `More actions for ${name}` })
-          .click();
+        await clickSidebarHeadingAction(
+          header.getByRole("button", { name: `More actions for ${name}` }),
+        );
       }
       const settings = page.getByRole("menuitem", {
         name: "Workspace settings",
@@ -82,10 +82,6 @@ test("workspace settings rename preserves filing in ordinary and composed headin
           exact: true,
         }),
       ).toHaveCount(0);
-      if (!composed)
-        await expect(
-          page.getByRole("menuitem", { name: "Filter", exact: true }),
-        ).toBeVisible();
       await expect(
         page.getByRole("menuitem", { name: "Rename workspace", exact: true }),
       ).toHaveCount(0);
@@ -156,6 +152,8 @@ test("workspace settings rename preserves filing in ordinary and composed headin
     await page.reload();
     if (composed) await show.click();
     await expect(title()).toBeVisible();
+    // The clock now follows the signed 2026 publications, past Alpha's 2023
+    // activity, so show the new card's whole roster rather than its 30 days.
     await expect(
       sidebar
         .locator(`[data-sidebar-section="group:${id}"]`)

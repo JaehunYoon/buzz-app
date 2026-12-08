@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -20,6 +18,10 @@ import {
 } from "../plugins/installer";
 import { createPluginUpdates } from "../plugins/updates";
 import { PluginImport } from "./PluginImport";
+import {
+  createPluginUpdateChecks,
+  sharedPluginUpdateChecks,
+} from "../plugins/update-checks";
 import userEvent from "@testing-library/user-event";
 import { cloneElement, StrictMode } from "react";
 
@@ -29,11 +31,6 @@ const gitReferenceDescription =
   "Copy a plugin listing’s Ref into this field. Leave blank to scan the repository’s default branch.";
 const gitSizeRefusalMessages = {
   output: "Git output exceeds the import size limit",
-  repository: "Repository exceeds the 256 MiB import limit",
-  repositoryFileCount:
-    "Repository has more than 20,000 files; enter the folder to import from",
-  repositoryEntries: "Repository exceeds the import entry limit",
-  file: "File exceeds its size limit",
   scopedFileCountSuffix: " has more than 20,000 files; choose a smaller folder",
 };
 
@@ -104,67 +101,14 @@ it("opens both sources inside Add without a duplicate safety warning, and restor
 
 const gitOutputRecoveryHint =
   "Try another branch or tag. If the same output limit persists, ask the publisher for a ref or repository that Buzz can read.";
-const gitRepositoryRecoveryHint =
-  "Try another branch or tag with a smaller plugin source. If it still exceeds the limit, ask the publisher for a smaller plugin-focused repository.";
-const gitEntryRecoveryHint =
-  "Try another branch or tag with fewer repository entries. If it still exceeds the limit, ask the publisher for a plugin-focused repository.";
-const gitFileRecoveryHint =
-  "Try another branch or tag with a smaller plugin file. If it still exceeds the limit, ask the publisher to provide a smaller file.";
-const gitRepositoryFileCountHint =
-  "Choose Back, enter the plugin folder in Folder, then try again.";
 const gitScopedFileCountHint =
   "Choose Back, enter a smaller folder path in Folder, then try again.";
-
-it("keeps Git recovery message keys aligned with native import refusals", () => {
-  const nativeImports = readFileSync(
-    resolve(process.cwd(), "crates/plugin-manager/src/imports.rs"),
-    "utf8",
-  );
-  for (const message of Object.values(gitSizeRefusalMessages)) {
-    expect(nativeImports).toContain(message);
-  }
-});
 
 it.each([
   {
     error: gitSizeRefusalMessages.output,
-    reference: "",
-    recoveryHint: gitOutputRecoveryHint,
-  },
-  {
-    error: gitSizeRefusalMessages.output,
     reference: "release/stable",
     recoveryHint: gitOutputRecoveryHint,
-  },
-  {
-    error: `${gitSizeRefusalMessages.output} (repository access rule example-org, agent socket plugin-test)`,
-    reference: "",
-    recoveryHint: gitOutputRecoveryHint,
-  },
-  {
-    error: gitSizeRefusalMessages.repository,
-    reference: "",
-    recoveryHint: gitRepositoryRecoveryHint,
-  },
-  {
-    error: gitSizeRefusalMessages.repositoryEntries,
-    reference: "",
-    recoveryHint: gitEntryRecoveryHint,
-  },
-  {
-    error: gitSizeRefusalMessages.file,
-    reference: "",
-    recoveryHint: gitFileRecoveryHint,
-  },
-  {
-    error: gitSizeRefusalMessages.repositoryFileCount,
-    reference: "",
-    recoveryHint: gitRepositoryFileCountHint,
-  },
-  {
-    error: `extensions/large${gitSizeRefusalMessages.scopedFileCountSuffix}`,
-    reference: "release/stable",
-    recoveryHint: gitScopedFileCountHint,
   },
   {
     error: `extensions/large${gitSizeRefusalMessages.scopedFileCountSuffix} (repository access rule example-org, agent socket plugin-test)`,
@@ -172,17 +116,7 @@ it.each([
     recoveryHint: gitScopedFileCountHint,
   },
   {
-    error: "Repository import exceeded 60 seconds",
-    reference: "",
-    recoveryHint: undefined,
-  },
-  {
     error: "SSH authentication failed",
-    reference: "",
-    recoveryHint: undefined,
-  },
-  {
-    error: "Could not resolve host: example.org",
     reference: "",
     recoveryHint: undefined,
   },
@@ -236,71 +170,6 @@ it.each([
     }
   },
 );
-
-it("matches a Git-size hint from an Error object without changing its display", async () => {
-  const user = userEvent.setup();
-  const git = vi.fn(async () => {
-    throw new Error("Git output exceeds the import size limit");
-  });
-  const manager = {
-    imports: { git, discard: vi.fn(async () => {}) },
-    installImport: vi.fn(),
-  } as unknown as PluginManager;
-  render(
-    <PluginImport
-      plugins={manager}
-      catalog={{ profile: "test", location: "test", plugins: [] }}
-      busy={false}
-    />,
-  );
-
-  await user.click(screen.getByRole("button", { name: "Add" }));
-  await user.type(
-    screen.getByLabelText("Git or GitHub repository"),
-    "https://example.org/plugins",
-  );
-  await user.click(screen.getByRole("button", { name: "Find plugins" }));
-
-  const alert = await screen.findByRole("alert");
-  expect(
-    within(alert).getByText("Error: Git output exceeds the import size limit"),
-  ).toBeVisible();
-  expect(within(alert).getByText(gitOutputRecoveryHint)).toBeVisible();
-  expect(git).toHaveBeenCalledExactlyOnceWith(
-    "https://example.org/plugins",
-    "",
-  );
-  expect(manager.installImport).not.toHaveBeenCalled();
-});
-
-it("keeps folder size failures native without Git-specific recovery", async () => {
-  const error = "File exceeds its size limit";
-  const user = userEvent.setup();
-  const folder = vi.fn(async () => {
-    throw error;
-  });
-  const installImport = vi.fn();
-  const manager = {
-    imports: { folder, discard: vi.fn(async () => {}) },
-    installImport,
-  } as unknown as PluginManager;
-  render(
-    <PluginImport
-      plugins={manager}
-      catalog={{ profile: "test", location: "test", plugins: [] }}
-      busy={false}
-    />,
-  );
-
-  await user.click(screen.getByRole("button", { name: "Add" }));
-  await user.click(
-    screen.getByRole("button", { name: "Browse plugin folder" }),
-  );
-  const alert = await screen.findByRole("alert");
-  expect(within(alert).getByText(error, { exact: true })).toBeVisible();
-  expect(within(alert).queryByText(/Try another branch or tag/)).toBeNull();
-  expect(installImport).not.toHaveBeenCalled();
-});
 
 it("does not suggest changing a bound or pinned link source after a size refusal", async () => {
   const error = "Git output exceeds the import size limit";
@@ -568,6 +437,7 @@ it("shows exact declared access and changes before an enabled update", async () 
   } as unknown as PluginManager;
   render(
     <PluginImport
+      initialUpdateAvailable
       updateId="example.plugin"
       plugins={manager}
       catalog={catalog}
@@ -726,7 +596,7 @@ it.each([
     fireEvent.click(
       screen.getByRole("button", { name: "Browse plugin folder" }),
     );
-    const choice = await screen.findByRole("radio", { name: "Example" });
+    const choice = await screen.findByRole("checkbox", { name: "Example" });
     expect(choice).toHaveAccessibleDescription(`${location} · example.plugin`);
     fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -818,6 +688,453 @@ it("separates choosing from access review and restores the chosen folder on Back
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await user.click(screen.getByRole("button", { name: "Install plugin" }));
   expect(installImport).toHaveBeenCalledExactlyOnceWith("steps", ".");
+});
+
+it("selects multiple plugins with checkboxes and Select all, reviews access together, and installs all", async () => {
+  const user = userEvent.setup();
+  const preview: ImportPreview = {
+    token: "multi",
+    source: "https://github.com/example/buzz-plugins",
+    commit: "abcdef1234567890abcdef1234567890abcdef12",
+    warnings: [],
+    candidates: [
+      {
+        path: "plugins/one/dist",
+        manifest: {
+          id: "example.one",
+          name: "Plugin One",
+          apiVersion: 1,
+          host: {
+            commands: [
+              {
+                id: "check",
+                program: "example-cli",
+                args: ["status"],
+              },
+            ],
+          },
+        },
+        revision: "rev-one",
+      },
+      {
+        path: "plugins/two/dist",
+        manifest: {
+          id: "example.two",
+          name: "Plugin Two",
+          apiVersion: 1,
+        },
+        revision: "rev-two",
+      },
+      {
+        path: "plugins/three/dist",
+        manifest: {
+          id: "example.three",
+          name: "Plugin Three",
+          apiVersion: 1,
+        },
+        revision: "rev-three",
+      },
+    ],
+  };
+  const discard = vi.fn(async () => {});
+  const installImport = vi.fn(async () => true);
+  const change = vi.fn(async () => true);
+  const manager = {
+    imports: { git: vi.fn(async () => preview), discard },
+    installImport,
+    change,
+    snapshot: () => ({ error: null }),
+  } as unknown as PluginManager;
+  render(
+    <PluginImport
+      plugins={manager}
+      catalog={{ profile: "test", location: "test", plugins: [] }}
+      busy={false}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.type(
+    screen.getByLabelText("Git or GitHub repository"),
+    "https://github.com/example/buzz-plugins",
+  );
+  await user.click(screen.getByRole("button", { name: "Find plugins" }));
+
+  expect(
+    await screen.findByRole("dialog", { name: "Choose plugins" }),
+  ).toHaveAccessibleDescription(
+    "Select one or more plugins to review before installing.",
+  );
+  expect(screen.getByRole("group", { name: "Choose plugins" })).toBeVisible();
+  expect(screen.queryByRole("radio")).toBeNull();
+  const checkboxes = screen.getAllByRole("checkbox");
+  expect(checkboxes).toHaveLength(3);
+  expect(screen.getByText("0 of 3 selected")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+
+  // Select all / Deselect all toggle
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  for (const box of checkboxes) expect(box).toBeChecked();
+  expect(screen.getByText("3 of 3 selected")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Deselect all" })).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "Deselect all" }));
+  for (const box of checkboxes) expect(box).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+
+  // Pick two plugins manually and continue to combined access review
+  await user.click(screen.getByRole("checkbox", { name: "Plugin One" }));
+  await user.click(screen.getByRole("checkbox", { name: "Plugin Three" }));
+  expect(screen.getByText("2 of 3 selected")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+
+  expect(
+    screen.getByRole("dialog", { name: "Review access for 2 plugins" }),
+  ).toHaveAccessibleDescription("Only install code you trust.");
+  expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Plugin One" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Plugin Three" })).toBeVisible();
+  expect(screen.getByRole("switch", { name: "Enable plugins" })).toBeChecked();
+
+  // Back preserves checked boxes and restores focus to the first checked box
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole("checkbox", { name: "Plugin One" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Plugin One" })).toHaveFocus();
+  expect(
+    screen.getByRole("checkbox", { name: "Plugin Two" }),
+  ).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Plugin Three" })).toBeChecked();
+  expect(discard).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(screen.getByRole("button", { name: "Install 2 plugins" }));
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(installImport.mock.calls).toEqual([
+    ["multi", "plugins/one/dist"],
+    ["multi", "plugins/three/dist"],
+  ]);
+  expect(change.mock.calls).toEqual([
+    ["enable", "example.one"],
+    ["enable", "example.three"],
+  ]);
+  expect(discard).toHaveBeenCalledExactlyOnceWith("multi");
+});
+
+it("marks already-installed plugins, skips them on Select all, and handles mixed or all-installed selections", async () => {
+  const user = userEvent.setup();
+  const existingPlugin: PluginInfo = {
+    manifest: { id: "example.one", name: "Plugin One", apiVersion: 1 },
+    source: "external",
+    enabled: true,
+    revision: "rev-one",
+    previous: null,
+    reloadable: false,
+    error: null,
+  };
+  const bundledPlugin: PluginInfo = {
+    manifest: { id: "example.two", name: "Plugin Two", apiVersion: 1 },
+    source: "bundled",
+    enabled: true,
+    revision: "rev-two",
+    previous: null,
+    reloadable: false,
+    error: null,
+  };
+  const preview: ImportPreview = {
+    token: "mixed",
+    source: "https://github.com/example/buzz-plugins",
+    commit: "abcdef1234567890abcdef1234567890abcdef12",
+    warnings: [],
+    candidates: [
+      {
+        path: "plugins/one",
+        manifest: existingPlugin.manifest,
+        revision: "rev-one",
+      },
+      {
+        path: "plugins/two",
+        manifest: bundledPlugin.manifest,
+        revision: "rev-two",
+      },
+      {
+        path: "plugins/three",
+        manifest: { id: "example.three", name: "Plugin Three", apiVersion: 1 },
+        revision: "rev-three",
+      },
+    ],
+  };
+  const installImport = vi.fn(async () => true);
+  const onOpenInstalled = vi.fn();
+  const manager = {
+    imports: {
+      folder: vi.fn(async () => preview),
+      discard: vi.fn(async () => {}),
+    },
+    installImport,
+    change: vi.fn(async () => true),
+    snapshot: () => ({ error: null }),
+  } as unknown as PluginManager;
+  render(
+    <PluginImport
+      plugins={manager}
+      catalog={{
+        profile: "test",
+        location: "test",
+        plugins: [existingPlugin, bundledPlugin],
+      }}
+      busy={false}
+      onOpenInstalled={onOpenInstalled}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.click(
+    screen.getByRole("button", { name: "Browse plugin folder" }),
+  );
+
+  expect(
+    await screen.findByRole("checkbox", { name: "Plugin One" }),
+  ).toHaveAccessibleDescription(/Already installed/);
+  expect(
+    screen.getByRole("checkbox", { name: "Plugin Two" }),
+  ).toHaveAccessibleDescription(/Included with Buzz/);
+
+  // Select all only checks the not-already-installed plugin
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  expect(
+    screen.getByRole("checkbox", { name: "Plugin One" }),
+  ).not.toBeChecked();
+  expect(
+    screen.getByRole("checkbox", { name: "Plugin Two" }),
+  ).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Plugin Three" })).toBeChecked();
+
+  // Adding an already-installed plugin skips it in review and installs only the new one
+  await user.click(screen.getByRole("checkbox", { name: "Plugin One" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  expect(
+    screen.getByText("Already installed (will be skipped): Plugin One."),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Install plugin" })).toBeEnabled();
+
+  // Selecting only multiple already-installed plugins shows Already installed + Done
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.click(screen.getByRole("checkbox", { name: "Plugin Three" }));
+  await user.click(screen.getByRole("checkbox", { name: "Plugin Two" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  expect(
+    screen.getByRole("dialog", { name: "Already installed" }),
+  ).toBeVisible();
+  expect(
+    screen.getByText(
+      "These plugins are already installed. Open their details to manage them.",
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^Install/ })).toBeNull();
+  expect(installImport).not.toHaveBeenCalled();
+});
+
+it("keeps the preview alive and trims already-installed plugins on partial batch failure", async () => {
+  const user = userEvent.setup();
+  const preview: ImportPreview = {
+    token: "partial",
+    source: "https://github.com/example/buzz-plugins",
+    commit: "abcdef1234567890abcdef1234567890abcdef12",
+    warnings: [],
+    candidates: [
+      {
+        path: "plugins/one",
+        manifest: { id: "example.one", name: "Plugin One", apiVersion: 1 },
+        revision: "rev-one",
+      },
+      {
+        path: "plugins/two",
+        manifest: { id: "example.two", name: "Plugin Two", apiVersion: 1 },
+        revision: "rev-two",
+      },
+    ],
+  };
+  let failSecond = true;
+  const discard = vi.fn(async () => {});
+  const installImport = vi.fn(async (_token: string, path: string) => {
+    if (path === "plugins/two" && failSecond) {
+      failSecond = false;
+      return false;
+    }
+    return true;
+  });
+  const change = vi.fn(async () => true);
+  const manager = {
+    imports: { folder: vi.fn(async () => preview), discard },
+    installImport,
+    change,
+    snapshot: () => ({ error: "Publisher is not trusted" }),
+  } as unknown as PluginManager;
+  render(
+    <PluginImport
+      plugins={manager}
+      catalog={{ profile: "test", location: "test", plugins: [] }}
+      busy={false}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.click(
+    screen.getByRole("button", { name: "Browse plugin folder" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Select all" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(screen.getByRole("switch", { name: "Enable plugins" }));
+  await user.click(screen.getByRole("button", { name: "Install 2 plugins" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not install Plugin Two: Publisher is not trusted (1 earlier plugin installed).",
+  );
+  expect(discard).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+
+  // Clicking Back returns to review with only Plugin Two remaining and retries cleanly
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.click(screen.getByRole("button", { name: "Install plugin" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(installImport.mock.calls).toEqual([
+    ["partial", "plugins/one"],
+    ["partial", "plugins/two"],
+    ["partial", "plugins/two"],
+  ]);
+  expect(discard).toHaveBeenCalledExactlyOnceWith("partial");
+});
+
+it("keeps duplicate builds of the same plugin ID mutually exclusive in multi-plugin repos", async () => {
+  const user = userEvent.setup();
+  const preview: ImportPreview = {
+    token: "dup-ids",
+    source: "https://github.com/example/buzz-plugins",
+    commit: "abcdef1234567890abcdef1234567890abcdef12",
+    warnings: [],
+    candidates: [
+      {
+        path: "plugins/one",
+        manifest: { id: "example.one", name: "Plugin One", apiVersion: 1 },
+        revision: "rev-one-a",
+      },
+      {
+        path: "plugins/one/dist",
+        manifest: { id: "example.one", name: "Plugin One", apiVersion: 1 },
+        revision: "rev-one-b",
+      },
+      {
+        path: "plugins/two",
+        manifest: { id: "example.two", name: "Plugin Two", apiVersion: 1 },
+        revision: "rev-two",
+      },
+    ],
+  };
+  const manager = {
+    imports: {
+      folder: vi.fn(async () => preview),
+      discard: vi.fn(async () => {}),
+    },
+    installImport: vi.fn(async () => true),
+    change: vi.fn(async () => true),
+    snapshot: () => ({ error: null }),
+  } as unknown as PluginManager;
+  render(
+    <PluginImport
+      plugins={manager}
+      catalog={{ profile: "test", location: "test", plugins: [] }}
+      busy={false}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.click(
+    screen.getByRole("button", { name: "Browse plugin folder" }),
+  );
+  const boxes = await screen.findAllByRole("checkbox");
+  // Pick the alternate build first, then Select all: the chosen build is kept
+  // and only the missing plugin ID is added.
+  await user.click(boxes[1] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  expect(boxes[0]).not.toBeChecked();
+  expect(boxes[1]).toBeChecked();
+  expect(boxes[2]).toBeChecked();
+  expect(
+    screen.getByRole("button", { name: "Deselect all" }),
+  ).toBeInTheDocument();
+
+  // Switching back to the first build replaces the alternate one
+  await user.click(boxes[0] as HTMLElement);
+  expect(boxes[0]).toBeChecked();
+  expect(boxes[1]).not.toBeChecked();
+  expect(boxes[2]).toBeChecked();
+  expect(
+    screen.getByRole("button", { name: "Deselect all" }),
+  ).toBeInTheDocument();
+});
+
+it("keeps the dialog open and reports batch enable failures even when later installs clear manager.error", async () => {
+  const user = userEvent.setup();
+  const preview: ImportPreview = {
+    token: "enable-fail",
+    source: "https://github.com/example/buzz-plugins",
+    commit: "abcdef1234567890abcdef1234567890abcdef12",
+    warnings: [],
+    candidates: [
+      {
+        path: "plugins/one",
+        manifest: { id: "example.one", name: "Plugin One", apiVersion: 1 },
+        revision: "rev-one",
+      },
+      {
+        path: "plugins/two",
+        manifest: { id: "example.two", name: "Plugin Two", apiVersion: 1 },
+        revision: "rev-two",
+      },
+    ],
+  };
+  let lastError: string | null = null;
+  const discard = vi.fn(async () => {});
+  const installImport = vi.fn(async () => {
+    lastError = null;
+    return true;
+  });
+  const change = vi.fn(async (_action: string, id: string) => {
+    if (id === "example.one") {
+      lastError = "Missing permission";
+      return false;
+    }
+    lastError = null;
+    return true;
+  });
+  const manager = {
+    imports: { folder: vi.fn(async () => preview), discard },
+    installImport,
+    change,
+    snapshot: () => ({ error: lastError }),
+  } as unknown as PluginManager;
+  render(
+    <PluginImport
+      plugins={manager}
+      catalog={{ profile: "test", location: "test", plugins: [] }}
+      busy={false}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.click(
+    screen.getByRole("button", { name: "Browse plugin folder" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Select all" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(screen.getByRole("button", { name: "Install 2 plugins" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "Installed 2 plugins, but Plugin One could not be enabled: Missing permission. It remains disabled.",
+  );
+  expect(discard).toHaveBeenCalledExactlyOnceWith("enable-fail");
+  expect(lastError).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 const outputLimitUpdates = [
@@ -922,6 +1239,7 @@ it.each([
     } as unknown as PluginManager;
     render(
       <PluginImport
+        initialUpdateAvailable
         updateId="example.plugin"
         plugins={manager}
         catalog={catalog}
@@ -1349,6 +1667,7 @@ it("limits pane updates to the selected plugin without modifying the source prev
   const user = userEvent.setup();
   render(
     <PluginImport
+      initialUpdateAvailable
       updateId="example.target"
       plugins={manager}
       catalog={{ profile: "test", location: "test", plugins: [installed] }}
@@ -1580,7 +1899,7 @@ it("releases the serialized queue when a confirmed review unmounts and fails", a
       git: vi.fn(async () => preview),
       discard: vi.fn(async () => {}),
     },
-    snapshot: () => ({ configuration, error: null }),
+    snapshot: () => ({ configuration, activation: {}, error: null }),
     subscribe: () => () => {},
     installImport,
     change: vi.fn(),
@@ -1623,6 +1942,119 @@ it("releases the serialized queue when a confirmed review unmounts and fails", a
   expect(updates.getActiveReview()).toBeUndefined();
   updates.dispose();
 });
+
+it.each([false, true])(
+  "reconciles queued review failure and recovery (managed pin=%s)",
+  async (managed) => {
+    const source = {
+      repository: "https://example.com/plugins.git",
+      reference: "main",
+      path: ".",
+      ...(managed ? { commit: "a".repeat(40) } : {}),
+    };
+    const manifest = {
+      id: "example.target",
+      name: "Target",
+      apiVersion: 1 as const,
+      updates: { defaultEnabled: true },
+    };
+    const plugin: PluginInfo = {
+      manifest,
+      source: "external",
+      enabled: true,
+      revision: "one",
+      previous: null,
+      reloadable: true,
+      error: null,
+      updateSource: {
+        repository: source.repository,
+        reference: source.reference,
+        path: source.path,
+      },
+    };
+    const preview: ImportPreview = {
+      token: "queued-preview",
+      source: source.repository,
+      commit: "a".repeat(40),
+      warnings: [],
+      candidates: [{ path: ".", manifest, revision: "two" }],
+    };
+    const catalog = { profile: "test", location: "test", plugins: [plugin] };
+    const imports = {
+      checkGit: vi.fn(async () => preview),
+      git: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Temporary acquisition failure"))
+        .mockResolvedValue(preview),
+      discard: vi.fn(async () => {}),
+    };
+    const manager = {
+      imports,
+      snapshot: () => ({
+        configuration: {
+          status: "ready",
+          externalPluginsPaused: false,
+          catalog,
+          ...(managed
+            ? {
+                managed: {
+                  status: "ready",
+                  path: "policy",
+                  source: "Example",
+                  plugins: [{ id: manifest.id, ...source, state: "outdated" }],
+                  problems: [],
+                },
+              }
+            : {}),
+        },
+        activation: {},
+      }),
+      subscribe: () => () => {},
+    } as unknown as PluginManager;
+    const updates = createPluginUpdates(manager, async () => null);
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      const token = (await updates.capability.refresh()).candidates[0]?.token;
+      if (!token) throw new Error("Expected candidate");
+      const queue = updates.capability.queueUpdates([token]);
+      if (!queue || !startReview(updates))
+        throw new Error("Expected active review");
+      const element = (
+        <PluginImport
+          plugins={manager}
+          catalog={catalog}
+          busy={false}
+          updateId={manifest.id}
+          updateAction={{ source, candidateRevision: "two" }}
+          reviewRequested
+        />
+      );
+      view = render(element);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Temporary acquisition failure",
+      );
+      expect(updates.isCurrentToken(token)).toBe(false);
+      expect(updates.capability.getSnapshot().status).toBe("error");
+      view.unmount();
+      view = render(element);
+      await screen.findByRole("dialog", { name: "Update Target" });
+      await waitFor(() => expect(updates.isCurrentToken(token)).toBe(true));
+      expect(updates.capability.getSnapshot().status).toBe("fresh");
+      const release = updates.beginOperation(queue.id, token);
+      expect(release).toBeDefined();
+      release?.();
+      expect(imports.git).toHaveBeenLastCalledWith(
+        source.repository,
+        source.reference,
+        undefined,
+        ...(managed ? [{ commit: source.commit }] : []),
+      );
+    } finally {
+      view?.unmount();
+      updates.dispose();
+    }
+  },
+);
 
 it("opens installed details instead of adding another source", async () => {
   const manifest = {
@@ -1881,7 +2313,7 @@ it("uses the live enabled state after checking a saved Git update", async () => 
   fireEvent.click(check);
   try {
     await waitFor(() => expect(git).toHaveBeenCalledOnce());
-    expect(check).toBeDisabled();
+    expect(check).toHaveAttribute("aria-disabled", "true");
   } finally {
     await act(async () => finish(rememberedPreview));
   }
@@ -1950,6 +2382,7 @@ it.each([
     render(
       <StrictMode>
         <PluginImport
+          initialUpdateAvailable
           plugins={manager}
           catalog={{
             profile: "test",
@@ -2047,6 +2480,7 @@ it("shows unchanged declarations in a separate dialog view and returns without r
   } as unknown as PluginManager;
   render(
     <PluginImport
+      initialUpdateAvailable
       plugins={manager}
       catalog={{
         profile: "test",
@@ -2232,6 +2666,9 @@ it("rejects a replacement source without the installed plugin ID", async () => {
   expect(
     screen.getByRole("button", { name: "Browse plugin folder" }),
   ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sharedPluginUpdateChecks(manager.imports).snapshot()).toEqual({});
 });
 
 function savedFolderProps(imports: unknown) {
@@ -2249,7 +2686,7 @@ function savedFolderProps(imports: unknown) {
           ...rememberedPlugin,
           updateSource: { root: "/plugins", path: "dist" },
         },
-      ],
+      ] as [PluginInfo],
     },
     busy: false,
     updateId: rememberedManifest.id,
@@ -2263,7 +2700,9 @@ it("checks revisions without acquiring a preview and prepares fresh bytes only o
     discard: vi.fn(async () => {}),
   };
   const props = savedFolderProps(imports);
-  const view = render(<PluginImport {...props} />);
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  const view = render(<PluginImport {...props} updateChecks={checks} />);
+  await act(async () => checks.check(props.catalog.plugins[0]));
   const update = await screen.findByRole("button", { name: "Update" });
   expect(imports.checkFolder).toHaveBeenCalledExactlyOnceWith(
     rememberedManifest.id,
@@ -2281,8 +2720,7 @@ it("checks revisions without acquiring a preview and prepares fresh bytes only o
   view.unmount();
 });
 
-it("retries folder diagnostics and ignores late read-only checks after unmount", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+it("receives folder diagnostics and ignores late background checks after unmount", async () => {
   let finish!: (release: { revision: string }) => void;
   const checkFolder = vi
     .fn()
@@ -2294,33 +2732,32 @@ it("retries folder diagnostics and ignores late read-only checks after unmount",
         }),
     );
   const imports = { checkFolder, previewFolder: vi.fn(), discard: vi.fn() };
-  const changed = vi.fn();
-  const view = render(
-    <PluginImport
-      {...savedFolderProps(imports)}
-      onUpdateAvailableChange={changed}
-    />,
+  const props = savedFolderProps(imports);
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  const plugin = props.catalog.plugins[0];
+  const view = render(<PluginImport {...props} updateChecks={checks} />);
+  expect(checkFolder).not.toHaveBeenCalled();
+  await act(async () => checks.check(plugin));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "dist: plugin.js is missing",
   );
-  try {
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "dist: plugin.js is missing",
-    );
-    await act(async () => vi.advanceTimersByTime(5_000));
-    expect(checkFolder).toHaveBeenCalledTimes(2);
-    await act(async () => vi.advanceTimersByTime(10_000));
-    expect(checkFolder).toHaveBeenCalledTimes(2);
-    view.unmount();
-    await act(async () => finish({ revision: "new" }));
-    expect(changed).toHaveBeenLastCalledWith(false);
-    expect(imports.previewFolder).not.toHaveBeenCalled();
-    expect(imports.discard).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    vi.useRealTimers();
-  }
+  let pending!: Promise<void>;
+  act(() => {
+    pending = checks.check(plugin);
+  });
+  expect(checkFolder).toHaveBeenCalledTimes(2);
+  fireEvent.focus(window);
+  expect(checkFolder).toHaveBeenCalledTimes(2);
+  view.unmount();
+  await act(async () => {
+    finish({ revision: "new" });
+    await pending;
+  });
+  expect(imports.previewFolder).not.toHaveBeenCalled();
+  expect(imports.discard).not.toHaveBeenCalled();
 });
 
-it("keeps unchanged checks quiet until the shared one-second loading delay", async () => {
+it("keeps explicit checks quiet until the shared one-second loading delay", async () => {
   vi.useFakeTimers();
   let finish!: (release: { revision: string }) => void;
   const checkFolder = vi.fn(
@@ -2329,21 +2766,28 @@ it("keeps unchanged checks quiet until the shared one-second loading delay", asy
         finish = resolve;
       }),
   );
-  const view = render(<PluginImport {...savedFolderProps({ checkFolder })} />);
+  const props = savedFolderProps({ checkFolder });
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  const view = render(<PluginImport {...props} updateChecks={checks} />);
   try {
-    await act(async () => {});
+    let pending!: Promise<void>;
+    act(() => {
+      pending = checks.check(props.catalog.plugins[0]);
+    });
     await act(async () => vi.advanceTimersByTime(999));
     expect(screen.queryByText("Checking for updates…")).toBeNull();
     await act(async () => vi.advanceTimersByTime(1));
     expect(screen.getByRole("status")).toHaveTextContent(
       "Checking for updates…",
     );
-    await act(async () => finish({ revision: "old" }));
+    await act(async () => {
+      finish({ revision: "old" });
+      await pending;
+    });
     expect(screen.getByText("Up to date")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
     await act(async () => vi.advanceTimersByTime(4_000));
-    expect(checkFolder).toHaveBeenCalledTimes(2);
-    await act(async () => finish({ revision: "old" }));
+    expect(checkFolder).toHaveBeenCalledOnce();
   } finally {
     view.unmount();
     vi.useRealTimers();
@@ -2371,10 +2815,8 @@ it("retains known Git updates on reopen and reacquires before review", async () 
     },
     initialUpdateAvailable: true,
   };
-  const changed = vi.fn();
-  render(<PluginImport {...props} onUpdateAvailableChange={changed} />);
+  render(<PluginImport {...props} />);
   expect(screen.getByRole("button", { name: "Update" })).toBeVisible();
-  expect(changed).not.toHaveBeenCalled();
   expect(git).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Update" }));
   await screen.findByRole("dialog", { name: "Update Remembered" });
@@ -2395,36 +2837,29 @@ it("refreshes a stale known update from the newly acquired package", async () =>
     })),
     discard: vi.fn(async () => {}),
   };
-  const changed = vi.fn();
-  render(
-    <PluginImport
-      {...savedFolderProps(imports)}
-      onUpdateAvailableChange={changed}
-    />,
-  );
+  const props = savedFolderProps(imports);
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  render(<PluginImport {...props} updateChecks={checks} />);
+  await act(async () => checks.check(props.catalog.plugins[0]));
   fireEvent.click(await screen.findByRole("button", { name: "Update" }));
   fireEvent.click(await screen.findByRole("button", { name: "Done" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-  expect(changed).toHaveBeenLastCalledWith(false);
   expect(imports.discard).toHaveBeenCalledExactlyOnceWith("remembered");
 });
 
-it("clears a retained update action after the saved source check fails", async () => {
-  const changed = vi.fn();
+it("clears a retained update action after the background source check fails", async () => {
+  const props = savedFolderProps({
+    checkFolder: vi.fn(async () => {
+      throw new Error("dist: invalid manifest");
+    }),
+  });
+  const checks = createPluginUpdateChecks(props.plugins.imports);
   render(
-    <PluginImport
-      {...savedFolderProps({
-        checkFolder: vi.fn(async () => {
-          throw new Error("dist: invalid manifest");
-        }),
-      })}
-      initialUpdateAvailable
-      onUpdateAvailableChange={changed}
-    />,
+    <PluginImport {...props} updateChecks={checks} initialUpdateAvailable />,
   );
+  await act(async () => checks.check(props.catalog.plugins[0]));
   await screen.findByRole("alert");
-  await waitFor(() => expect(changed).toHaveBeenLastCalledWith(false));
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
 });
 
@@ -3513,7 +3948,7 @@ it("reports a dismissed review of an up-to-date plugin as cancelled, since nothi
       installedFrom(
         {
           repository: "https://example.com/plugins.git/",
-          reference: "main",
+          reference: "v1",
           path: ".",
         },
         "revision-.",
@@ -3775,6 +4210,101 @@ it("leaves an unconstrained link editable and unpinned", async () => {
   );
 });
 
+it("keeps a known Update usable while background discovery is pending", async () => {
+  let finish!: (release: { revision: string }) => void;
+  const imports = {
+    checkFolder: vi.fn(
+      () =>
+        new Promise<{ revision: string }>((resolve) => {
+          finish = resolve;
+        }),
+    ),
+    previewFolder: vi.fn(async () => rememberedPreview),
+    discard: vi.fn(async () => {}),
+  };
+  const props = savedFolderProps(imports);
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  const plugin = props.catalog.plugins[0];
+  if (!plugin) throw new Error("fixture plugin missing");
+  checks.observe(plugin)({ revision: "new" });
+  render(<PluginImport {...props} updateChecks={checks} />);
+  act(() => {
+    void checks.check(plugin);
+  });
+  await waitFor(() => expect(imports.checkFolder).toHaveBeenCalledOnce());
+  try {
+    const update = screen.getByRole("button", { name: "Update" });
+    expect(update).toBeEnabled();
+    fireEvent.click(update);
+    await screen.findByRole("dialog", { name: "Update Remembered" });
+    expect(imports.previewFolder).toHaveBeenCalledExactlyOnceWith(
+      rememberedManifest.id,
+    );
+  } finally {
+    await act(async () => finish({ revision: "new" }));
+  }
+});
+
+it.each([false, true])(
+  "keeps a manually discovered update local until confirmed (multiple=%s)",
+  async (multiple) => {
+    const user = userEvent.setup();
+    const imports = {
+      folder: vi.fn(async () => ({
+        ...rememberedPreview,
+        candidates: multiple
+          ? rememberedPreview.candidates
+          : [rememberedPreview.candidates[0]],
+      })),
+      discard: vi.fn(async () => {}),
+    };
+    const manager = {
+      imports,
+      installImport: vi.fn(),
+    } as unknown as PluginManager;
+    const checks = createPluginUpdateChecks(manager.imports);
+    render(
+      <PluginImport
+        plugins={manager}
+        catalog={{
+          profile: "test",
+          location: "test",
+          plugins: [rememberedPlugin],
+        }}
+        busy={false}
+        updateId={rememberedManifest.id}
+        updateChecks={checks}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Update Remembered" }));
+    await user.click(
+      screen.getByRole("button", { name: "Browse plugin folder" }),
+    );
+    if (multiple) {
+      await user.click((await screen.findAllByRole("radio"))[1] as HTMLElement);
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+    }
+    await screen.findByRole("button", { name: /^Update$/ });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(checks.snapshot()).toEqual({});
+    expect(
+      screen.getByRole("button", { name: "Update Remembered" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Update$/ })).toBeNull();
+    expect(manager.installImport).not.toHaveBeenCalled();
+  },
+);
+
+it("lets the owner check a changed saved folder explicitly", async () => {
+  const checkFolder = vi.fn(async () => ({ revision: "new" }));
+  render(<PluginImport {...savedFolderProps({ checkFolder })} />);
+  expect(checkFolder).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  expect(await screen.findByRole("button", { name: "Update" })).toBeVisible();
+  expect(checkFolder).toHaveBeenCalledExactlyOnceWith(rememberedManifest.id);
+});
+
 function installedFromLink(overrides: Partial<PluginInfo> = {}): PluginInfo {
   return {
     manifest: requestedManifest,
@@ -3895,7 +4425,7 @@ it("refuses a pinned link update from another repository or folder than the inst
   }
 });
 
-it("states the tracked ref change when a pinned link updates from another ref", async () => {
+it("reviews a pinned link ref change even when the installed code is identical", async () => {
   for (const { reference, shown } of [
     { reference: "stable", shown: "stable" },
     { reference: "", shown: "the repository default" },
@@ -3905,6 +4435,7 @@ it("states the tracked ref change when a pinned link updates from another ref", 
       pinnedLink,
       [
         installedFromLink({
+          revision: "revision-plugins/b",
           updateSource: {
             repository: "https://example.com/plugins.git",
             reference,

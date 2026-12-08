@@ -6,6 +6,7 @@ import {
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
+import { EmbeddedNewChat } from "../solo/EmbeddedNewChat";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import {
@@ -13,6 +14,10 @@ import {
   type MessageComposerProps,
 } from "../messages/MessageComposer";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
+import {
+  PluginMessageBody,
+  type MessageBodyProps,
+} from "../messages/PluginMessageBody";
 import { ReplyBranch } from "../messages/ReplyBranch";
 import { ReplySummary } from "../messages/ReplySummary";
 import {
@@ -31,19 +36,26 @@ import type {
   InlineRenderer,
   LinkRenderer,
   LinkPreviewRenderer,
+  LinkPreviewSettings,
   MessageRenderer,
   IdentityMark,
   MessageAction,
   ContributionReader,
   PageTabsProps,
   ConversationWorkspaceProps,
+  NewChatProps,
   SendGate,
+  WorkspaceSlots,
 } from "./contracts";
 import { PluginMarkdown, type MarkdownProps } from "../messages/PluginMarkdown";
 import {
   publishOutgoing,
   type OutgoingMessage,
 } from "../messages/outgoing-message";
+import {
+  RelayImageViewer,
+  type ImageViewerProps,
+} from "../messages/ImageViewer";
 import type { RelaySession } from "../relay/session";
 import {
   ChannelMembersDialog,
@@ -126,12 +138,17 @@ export type Conversation = {
     DocumentEditor: ComponentType<DocumentEditorProps>;
     /** Bounded document Markdown with host-owned link and image trust rules. */
     Markdown: (props: MarkdownProps) => ReactNode;
+    /** Controlled fullscreen viewer for an https image that is not a message attachment. */
+    ImageViewer: (props: ImageViewerProps) => ReactNode;
     Thread: (props: EmbeddedThreadProps) => ReactNode;
     /** One channel's message management, edit target and overlays for a page's
      * own `Message` rows and `Composer`, without visiting the channel. */
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
     Composer: (props: Omit<MessageComposerProps, "extensions">) => ReactNode;
     Message: (props: Omit<MessageRowProps, "extensions">) => ReactNode;
+    /** A message's body without its row: the plugin renderer that claims it,
+     * or host Markdown with inline, link and code block renderers. */
+    MessageBody: (props: MessageBodyProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */
@@ -139,6 +156,8 @@ export type Conversation = {
     /** The page's content as the first tab, beside conversations it opens;
      * absent until a plugin provides the tab workspace, as Channels does. */
     readonly Tabs?: ((props: PageTabsProps) => ReactNode) | undefined;
+    /** Native ordinary Solo New chat, when the host provides it. */
+    readonly NewChat?: ((props: NewChatProps) => ReactNode) | undefined;
     /** A permanent conversation with a side pane; supplied by Channels. */
     readonly Workspace?:
       | ((props: ConversationWorkspaceProps) => ReactNode)
@@ -146,8 +165,16 @@ export type Conversation = {
   };
   /** Provides `ui.Tabs` while the providing plugin runs; the first one wins. */
   registerTabs(component: ComponentType<PageTabsProps>): void;
-  /** Provides `ui.Workspace` while the plugin runs; the first one wins. */
-  registerWorkspace(component: ComponentType<ConversationWorkspaceProps>): void;
+  /** Provides `ui.Workspace` while the plugin runs; the first one wins.
+   * `slots` names the optional props the component renders. */
+  registerWorkspace(
+    component: ComponentType<ConversationWorkspaceProps>,
+    options?: Readonly<{ slots?: WorkspaceSlots }>,
+  ): void;
+  /** The optional props the active `ui.Workspace` provider renders. Absent
+   * when the provider declares none or the host predates slots; a caller
+   * then keeps the controls in its own page. */
+  readonly workspaceSlots?: WorkspaceSlots | undefined;
   /** Solo chat icons; the sidebar shows the first one. */
   chatIcons: ContributionReader<ChatIcon>;
   /** Shows `component` as each Solo chat's sidebar icon while the providing
@@ -198,6 +225,9 @@ function validate(
       "A conversation contribution needs an id, title and component",
     );
 }
+// The navigation target grammar for the card half of a `plugin/card` section.
+const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+
 export class ConversationService extends Service implements Conversation {
   readonly attachments;
   private readonly attachmentEntries;
@@ -308,6 +338,7 @@ export class ConversationService extends Service implements Conversation {
     const workspaces = createContributions<{
       id: string;
       component: ComponentType<ConversationWorkspaceProps>;
+      slots?: WorkspaceSlots | undefined;
     }>(ctx);
     this.workspaceEntries = workspaces;
     const chatMenus = createContributions<ChatMenu>(ctx);
@@ -334,6 +365,9 @@ export class ConversationService extends Service implements Conversation {
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,
+      ImageViewer: (props: ImageViewerProps) => (
+        <RelayImageViewer {...props} relay={this.ctx.reflect.get("relay")} />
+      ),
       Markdown: (props: MarkdownProps) => (
         <PluginMarkdown
           {...props}
@@ -352,8 +386,19 @@ export class ConversationService extends Service implements Conversation {
       Message: (props: Omit<MessageRowProps, "extensions">) => (
         <MessageRow {...props} extensions={this} />
       ),
+      MessageBody: (props: MessageBodyProps) => (
+        <PluginMessageBody {...props} extensions={this} />
+      ),
       ReplyBranch,
       ReplySummary,
+      NewChat: (props: NewChatProps) => (
+        <EmbeddedNewChat
+          {...props}
+          relay={this.ctx.relay}
+          navigation={this.ctx.navigation}
+          extensions={this}
+        />
+      ),
       get Tabs() {
         return tabs.snapshot().length ? Tabs : undefined;
       },
@@ -367,10 +412,21 @@ export class ConversationService extends Service implements Conversation {
       throw new Error("Page tabs need a component");
     this.tabEntries.register(this.ctx, { id: "tabs", component });
   }
-  registerWorkspace(component: ComponentType<ConversationWorkspaceProps>) {
+  registerWorkspace(
+    component: ComponentType<ConversationWorkspaceProps>,
+    options?: Readonly<{ slots?: WorkspaceSlots }>,
+  ) {
     if (typeof component !== "function")
       throw new Error("A conversation workspace needs a component");
-    this.workspaceEntries.register(this.ctx, { id: "workspace", component });
+    const slots = options?.slots && Object.freeze({ ...options.slots });
+    this.workspaceEntries.register(this.ctx, {
+      id: "workspace",
+      component,
+      slots,
+    });
+  }
+  get workspaceSlots() {
+    return this.workspaceEntries.snapshot()[0]?.slots;
   }
   registerChatMenu(component: ComponentType<ChatMenuProps>) {
     if (typeof component !== "function")
@@ -386,10 +442,15 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (
       typeof value.matches !== "function" ||
+      (value.subscribe !== undefined &&
+        typeof value.subscribe !== "function") ||
       (value.icon !== undefined && typeof value.icon !== "function") ||
       (value.marker !== undefined && typeof value.marker !== "function")
     )
       throw new Error("A message action needs a matcher");
+    // An unknown group is not an error: an older host files it under `more`.
+    if (value.order !== undefined && typeof value.order !== "number")
+      throw new Error("A message action order must be a number");
     this.actionEntries.register(this.ctx, value);
   }
   registerIdentityMark(value: IdentityMark) {
@@ -501,7 +562,51 @@ export class ConversationService extends Service implements Conversation {
       throw new Error(
         "A link preview renderer order must be a number or function",
       );
+    if (value.drafts !== undefined && typeof value.drafts !== "boolean")
+      throw new Error("A link preview renderer's drafts must be a boolean");
+    if (value.status !== undefined || value.subscribe !== undefined) {
+      if (
+        typeof value.status !== "function" ||
+        typeof value.subscribe !== "function"
+      )
+        throw new Error(
+          "A link preview renderer status needs both status and subscribe functions",
+        );
+      if (value.settings === undefined)
+        throw new Error(
+          "A link preview renderer status needs a settings card id",
+        );
+    }
+    if (
+      value.settings !== undefined &&
+      (typeof value.settings !== "string" ||
+        !settingsCardId.test(value.settings))
+    )
+      throw new Error(
+        "A link preview renderer settings card id must be a Settings card id",
+      );
     this.linkPreviewEntries.register(this.ctx, value);
+  }
+  readonly settings: LinkPreviewSettings = Object.freeze({
+    has: (section: string) =>
+      this.ctx.reflect.get("settingsCards")?.visibility(section) === true,
+    subscribe: (listener: () => void) =>
+      this.ctx.reflect.get("settingsCards")?.subscribe(listener) ?? (() => {}),
+    open: (section: string) => {
+      void this.ctx.reflect
+        .get("navigation")
+        ?.open({ version: 1, kind: "settings", section });
+    },
+  });
+  get linkPanels() {
+    const panels = this.ctx.reflect.get("panels");
+    return (
+      panels &&
+      Object.freeze({
+        resolve: panels.resolve,
+        subscribe: panels.subscribe,
+      })
+    );
   }
   registerCodeBlock(value: CodeBlockRenderer) {
     validate(value);

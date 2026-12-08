@@ -5,8 +5,9 @@ preview installs automatically. **Stable** releases (and betas) are cut by an
 admin from a tag, and reach installed apps only after a second, approved step
 promotes them to the stable updater feed.
 
-Each build has one updater feed compiled in, and the app keeps no channel
-setting: the build someone installs decides where it updates from.
+Public builds use one compiled updater feed. Distributors can also supply
+[selectable channels](#distributor-channel-selection). Without that setting,
+the installed build decides which feed Buzz uses.
 
 | Feed | URL |
 | --- | --- |
@@ -28,6 +29,49 @@ blocks the whole release; nothing publishes partially.
 - **Leave:** install the release marked **Latest**. This installs an older
   version over a newer one, and a preview may have changed local data in a way
   the older build can't read.
+
+## Distributor channel selection
+
+A distributor can opt into channel selection with the native release-build
+process variable `BUZZ_UPDATER_CHANNELS`. For example:
+
+```json
+[
+  { "id": "stable", "label": "Stable", "endpoint": "https://updates.example.org/stable/latest.json" },
+  { "id": "beta", "label": "Beta", "endpoint": "https://updates.example.org/beta/latest.json" }
+]
+```
+
+Supply the existing `BUZZ_UPDATER_PUBLIC_KEY` and `BUZZ_UPDATER_ENDPOINT` inputs
+and matching `plugins.updater` configuration too. The endpoint must match one
+entry; that entry is the default when no choice has been saved. All channels
+must serve builds with the same app/data identity and updater signing key.
+Keep channel IDs stable across releases. Each destination build must retain the
+channel list to keep offering the choice. No public release workflow enables
+this setting automatically.
+
+Settings → Software updates shows **Update channel** for configured builds.
+The choice is saved in this app's local WebView storage on this device, across
+restarts and updates. It is not an account or community setting. Changing it
+discards an update ready from the previous channel. It does not start a check,
+install, or restart. Use **Check for updates**, or wait for the next hourly check.
+The choice is unavailable during download or installation. Checks already in
+flight cannot offer an update from the old channel after a switch.
+
+An explicit **Check for updates** can offer a different version from the
+selected channel. Buzz identifies an
+older version before the user chooses to install it, and verifies the package
+with the updater signing key. Automatic checks and fixed-feed builds offer
+only newer releases. When publishing a Beta build, follow the
+[Beta → Stable compatibility rule](../AGENTS.md#product-rules) for shared data.
+An unsupported or unreadable saved choice pauses checks until the user selects
+a supported channel. A failed save keeps the previous choice and shows an error.
+
+Older builds that only support interval timers can lose calendar timer wake
+history when they save an agent record. Buzz offers an older release only when
+the feed has a top-level JSON field `"preservesCalendarTimerHistory": true`.
+Set it only for a verified release that preserves this history on ordinary
+saves. Older releases without confirmation stay unavailable for installation.
 
 ## Previews
 
@@ -170,14 +214,17 @@ A repository admin does these before the first release:
    history. One check is known to fail upstream in every version so far: Goose
    saves the MCP server's URL and bearer header in session data.
 
+For a local Goose rig, `GOOSE_ACP_BIN=/abs/path/goose-acp just desktop` stages
+that executable instead, with the same macOS system-library check. Only `--dev`
+runs accept it; a package build refuses it. The next run without it restores the
+pinned bytes.
+
 **buzz CLI.** Every package ships `buzz` at
 `Buzz.app/Contents/Resources/bin/buzz` (`bin\buzz.exe` on Windows). It's built
 from the `buzz-audio-client` revision in `src-tauri/Cargo.toml`, so bumping that
-pin updates both. It isn't on `PATH`; link it yourself:
-
-```sh
-ln -sf /Applications/Buzz.app/Contents/Resources/bin/buzz ~/.local/bin/buzz
-```
+pin updates both. On macOS and Linux (except the AppImage), the app links it to
+`~/.local/bin/buzz` each time it starts; the Windows installer adds it to
+`PATH`.
 
 It updates only with the app, so a newer relay can accept protocol changes the
 bundled CLI doesn't know.

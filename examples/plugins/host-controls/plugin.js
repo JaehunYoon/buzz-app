@@ -17,6 +17,8 @@ export function apply(ctx) {
       const [draft, setDraft] = React.useState("");
       const [attempted, setAttempted] = React.useState(false);
       const [alerts, setAlerts] = React.useState(false);
+      const [order, setOrder] = React.useState("plan");
+      const [secondLine, setSecondLine] = React.useState(true);
       const formId = React.useId();
       const summary = h(
         "p",
@@ -56,13 +58,71 @@ export function apply(ctx) {
         },
         h("h1", null, "Host controls playground"),
         summary,
+        h(
+          "p",
+          null,
+          `${order === "plan" ? "Plan order" : "Attention first"}, ${secondLine ? "two lines" : "one line"}.`,
+        ),
         // A switch applies immediately, so it sits on the page, not behind Save.
         h(ui.Switch, {
           label: "Desktop alerts",
           checked: alerts,
           onCheckedChange: setAlerts,
         }),
-        h(ui.Button, { variant: "prominent", onClick: edit }, "Edit name"),
+        h(
+          "div",
+          { style: { display: "flex", gap: "var(--space-2)" } },
+          h(ui.Button, { variant: "prominent", onClick: edit }, "Edit name"),
+          // Newer hosts only; the Edit button still works without it.
+          ui.Menu &&
+            h(ui.Menu, {
+              "aria-label": "Name actions",
+              items: [
+                { label: "Edit name", onSelect: edit },
+                { label: "Use “Ada”", onSelect: () => setName("Ada") },
+                {
+                  label: "Clear name",
+                  tone: "destructive",
+                  disabled: !name,
+                  onSelect: () => setName(""),
+                },
+                // Newer hosts still: view choices with check marks.
+                ...(ui.menuItemKinds === true
+                  ? [
+                      { kind: "separator" },
+                      {
+                        kind: "submenu",
+                        label: "View",
+                        items: [
+                          {
+                            kind: "radio",
+                            label: "Order",
+                            value: order,
+                            onValueChange: setOrder,
+                            options: [
+                              { value: "plan", label: "Plan order" },
+                              {
+                                value: "attention",
+                                label: "Attention first",
+                                description: "Items waiting on you on top",
+                              },
+                            ],
+                          },
+                          { kind: "separator" },
+                          {
+                            kind: "checkbox",
+                            label: "Show second line",
+                            checked: secondLine,
+                            onCheckedChange: setSecondLine,
+                          },
+                          { kind: "note", text: "Applies to every item." },
+                        ],
+                      },
+                    ]
+                  : []),
+              ],
+            }),
+        ),
         h(
           ui.Dialog,
           {

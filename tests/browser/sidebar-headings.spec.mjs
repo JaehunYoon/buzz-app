@@ -67,7 +67,7 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
       else await resize.press(width === 220 ? "Home" : "End");
       await expect(resize).toHaveAttribute("aria-valuenow", String(width));
       // Measure at rest: the double-click leaves the pointer where a heading
-      // can land, and hovering reveals its actions, which take their width.
+      // can land and reveal its actions.
       await page.mouse.move(0, 0);
       for (const summary of summaries) {
         await summary.scrollIntoViewIfNeeded();
@@ -92,32 +92,42 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
               const gap = Number.parseFloat(
                 getComputedStyle(element).columnGap,
               );
+              // Actions that can't fit beside the label keep their own row
+              // below it, hidden or shown, so revealing them moves nothing.
+              const below = header.hasAttribute("data-actions-row");
+              const labelRow = below ? slot : frame;
+              // Every card's caret follows its title.
+              const caretGap = chevron.left - label.right;
               return {
                 readable: title.clientWidth >= 2 * root,
                 singleLine:
                   title.getBoundingClientRect().height <=
                   Number.parseFloat(getComputedStyle(title).lineHeight) + 1,
                 compact:
-                  Math.abs(frame.height - disclosure.height) < 1 &&
-                  frame.height <= 2.5 * root,
-                adjacent: Math.abs(chevron.left - label.right - gap) < 1,
-                // The trigger fills the label slot; actions follow it.
+                  Math.abs(labelRow.height - disclosure.height) < 1 &&
+                  labelRow.height <= 2.5 * root,
+                adjacent: Math.abs(caretGap - gap) < 1,
                 fullTarget:
                   disclosure.left === slot.left &&
                   disclosure.right === slot.right &&
-                  slot.right <= actions.left + 0.5,
+                  (below
+                    ? actions.top >= slot.bottom - 0.5
+                    : slot.right <= actions.left + 0.5) &&
+                  getComputedStyle(header.lastElementChild).pointerEvents ===
+                    "none",
                 actionsContained:
                   actions.left >= frame.left &&
                   actions.right <= frame.right + 1 &&
                   // Fractional sizes may land half a layout subpixel off;
                   // check the intended center.
-                  Math.abs(
-                    actions.top +
-                      actions.height / 2 -
-                      frame.top -
-                      frame.height / 2,
-                  ) < 0.5 &&
-                  actions.height <= frame.height + 1,
+                  (below
+                    ? actions.bottom <= frame.bottom + 1
+                    : Math.abs(
+                        actions.top +
+                          actions.height / 2 -
+                          frame.top -
+                          frame.height / 2,
+                      ) < 0.5 && actions.height <= frame.height + 1),
               };
             }),
           )
@@ -136,21 +146,28 @@ test("sidebar headings keep readable space and compact disclosure targets at enl
   await resize.press("Home");
   await page.setViewportSize({ width: 1440, height: 1200 });
   const channels = summaries[0];
-  // The trailing edge before the revealed action buttons still toggles the
-  // section. Hover first: revealed actions take their width from the trigger.
-  await channels.hover();
+  // The space immediately before the shown actions toggles the section.
+  await channels.hover({ position: { x: 12, y: 10 } });
   const target = await channels.boundingBox();
+  const firstActionLeft = await channels.evaluate(
+    (summary) =>
+      summary
+        .closest(".navigation-section-heading")
+        .querySelector(".navigation-section-heading-actions button")
+        .getBoundingClientRect().left,
+  );
   await channels.click({
-    position: { x: target.width - 2, y: target.height / 2 },
+    position: { x: firstActionLeft - target.x - 2, y: target.height / 2 },
   });
   await expect(channels.locator("..")).not.toHaveAttribute("open");
   await channels.press("Enter");
   await expect(channels.locator("..")).toHaveAttribute("open", "");
-  await page.keyboard.press("Tab");
   const more = sidebar.getByRole("button", {
     name: "More actions for Team",
     exact: true,
   });
+  await more.press("Tab");
+  await page.keyboard.press("Shift+Tab");
   await expect(more).toBeFocused();
   await expect(more.locator("..")).toHaveCSS("opacity", "1");
   await more.press("Enter");

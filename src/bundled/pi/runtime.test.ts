@@ -1,3 +1,4 @@
+import { TOP_LEVEL_MENTION_PROMPT } from "../../buzz-mcp/prompt";
 import { workspaceCanvas } from "../../features/solo/workspace";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,7 +16,8 @@ import { STANDALONE_PREFIX } from "../../features/agents/standalone-sessions";
 import { type AgentStore, localStore } from "../../features/agents/store";
 import { memoryStorage } from "../../features/agents/test-fakes";
 import { assignConversationFolder } from "../../features/agents/conversation-folders";
-import { type AgentReads, ownerReads } from "../../features/agents/reads";
+import { messageTokenTags } from "../../features/messages/message-tokens";
+import { ownerReads } from "../../features/agents/reads";
 import type { MemoryEntry } from "../../features/agents/memory";
 import type {
   Agent,
@@ -24,13 +26,20 @@ import type {
   StandaloneTurn,
 } from "../../features/agents/service";
 import type { EventData, RelayEvent } from "../../features/relay/events";
-import { eventDto } from "../../features/relay/events";
-import { keypair, signed } from "../../features/relay/testing";
 import type { RelayData } from "../../features/relay/service";
 import { VECTOR_PROFILE } from "../../features/agents/gateway/vectors";
 import { turnContext } from "../../features/agents/gateway/turn";
 import { deferred, fakeHost, type Handler, PI_UPSTREAM } from "./pi-testing";
 import { type Config, DEFAULT_CONFIG, PiRuntime } from "./runtime";
+
+/** The agent's MCP values: none, as outside Tauri, unless a test holds them. */
+const values = vi.hoisted(() => ({
+  read: (): Promise<Readonly<Record<string, string>>> => Promise.resolve({}),
+}));
+vi.mock("../../features/agents/mcp-servers", async (original) => ({
+  ...(await original<typeof import("../../features/agents/mcp-servers")>()),
+  mcpValues: () => values.read(),
+}));
 import type { GatewayRoute, GatewaySeam } from "./gateway";
 
 type MemoryStorage = ReturnType<typeof memoryStorage>;
@@ -270,6 +279,37 @@ const assign = (store: AgentStore, conversation = `${channel}/${root.id}`) =>
     "/repos/worktree",
   );
 
+it("stamps a message with the context size its Pi conversation reported", async () => {
+  const f = setup();
+  try {
+    await f.deliver({ type: "mention", event: reply("2", "@Pi look") }).run;
+    const send = (text: string, contextTokens?: unknown) =>
+      f.runtime.tool({
+        agent: self,
+        conversation: CONVERSATION,
+        context: { channel, root: root.id },
+        ...(contextTokens !== undefined
+          ? { contextTokens: contextTokens as number }
+          : {}),
+        name: "send",
+        arguments: { text, audience: "agents" },
+      });
+    await send("sized", 435_123);
+    await send("unknown");
+    await send("malformed", "lots");
+    const sent = f.published.filter((event) =>
+      ["sized", "unknown", "malformed"].includes(event.content),
+    );
+    expect(
+      sent.map((event) =>
+        event.tags.filter(([name]) => name === "buzz:context"),
+      ),
+    ).toEqual([[["buzz:context", "435123"]], [], []]);
+  } finally {
+    await f.runtime.dispose();
+  }
+});
+
 it("contains delegated file reads with the current Pi handle's policy", async () => {
   const f = setup();
   const spawn = f.desktop.spawn;
@@ -438,7 +478,7 @@ it("hands an owner's mention to its thread's Pi conversation", async () => {
   expect(text).toMatch(/^<thread-context>\n/);
   expect(text).toContain(`"pubkey":"${alice}"`);
   expect(text).toContain("Build is red");
-  expect(text).toContain('Request: "@Pi can you look?"');
+  expect(text).not.toContain("\nRequest: ");
   expect(promptMessage(promptSections(text)).text).toBe("@Pi can you look?");
   expect(String(delivered?.params.steer)).toContain("@Pi can you look?");
   expect(String(delivered?.params.instructions)).toContain(self);
@@ -876,6 +916,128 @@ it("ends a turn's prompt with its conversation's instructions", async () => {
   expect(conversationInstructions).toHaveBeenCalledWith(channel, root.id);
 });
 
+it("includes only the owner-selected skill chip addressed to this Pi agent", async () => {
+  const path = "/home/test/.agents/skills/pr-r-fixture/SKILL.md";
+  const skill = (target: string) => ({
+    kind: "skill" as const,
+    id: path,
+    label: "pr-r-fixture",
+    target,
+  });
+  const promptFor = async (event: RelayEvent) => {
+    const f = setup();
+    try {
+      await f.deliver({ type: "mention", event }).run;
+      return String(f.host.requests("deliver")[0]?.params.text ?? "");
+    } finally {
+      f.runtime.dispose();
+    }
+  };
+  const reference =
+    "<referenced-skills>\nThe owner's message asks you to use these skills on this device.";
+  const selected = await promptFor(
+    message("2", "@Pi use pr-r-fixture", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+        ...messageTokenTags([skill(self)]),
+      ],
+    }),
+  );
+  expect(selected).toContain(reference);
+  expect(selected).toContain(JSON.stringify(path));
+  expect(
+    selected.match(/<referenced-skills>\nThe owner's message asks/g),
+  ).toHaveLength(1);
+
+  const wrongTarget = await promptFor(
+    message("3", "@Pi use pr-r-fixture", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+        ...messageTokenTags([skill(bob)]),
+      ],
+    }),
+  );
+  expect(wrongTarget).not.toContain(reference);
+
+  const plainText = await promptFor(
+    message("4", "@Pi use pr-r-fixture", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    }),
+  );
+  expect(plainText).not.toContain(reference);
+
+  const f = setup();
+  try {
+    await f.deliver({
+      type: "mention",
+      event: message("5", "@Pi use pr-r-fixture", {
+        pubkey: bob,
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+          ["p", self],
+          ...messageTokenTags([skill(self)]),
+        ],
+      }),
+    }).run;
+    expect(
+      String(f.host.requests("deliver")[0]?.params.text ?? ""),
+    ).not.toContain(reference);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("adds a selected skill once to a mid-turn Pi steer", async () => {
+  const path = "/home/test/.agents/skills/pr-r-fixture/SKILL.md";
+  const finished = deferred<unknown>();
+  const f = setup({ wait: () => finished.promise });
+  const reference =
+    "<referenced-skills>\nThe owner's message asks you to use these skills on this device.";
+  try {
+    await f.deliver({ type: "mention", event: reply("2", "start") }).run;
+    expect(
+      String(f.host.requests("deliver")[0]?.params.text ?? ""),
+    ).not.toContain(reference);
+
+    await f.deliver({
+      type: "mention",
+      event: message("3", "@Pi use pr-r-fixture", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+          ["p", self],
+          ...messageTokenTags([
+            {
+              kind: "skill",
+              id: path,
+              label: "pr-r-fixture",
+              target: self,
+            },
+          ]),
+        ],
+      }),
+    }).run;
+    await vi.waitFor(() => expect(f.host.requests("deliver")).toHaveLength(2));
+    const steer = String(f.host.requests("deliver")[1]?.params.steer ?? "");
+    expect(steer).toContain(JSON.stringify(path));
+    expect(
+      steer.match(/<referenced-skills>\nThe owner's message asks/g),
+    ).toHaveLength(1);
+  } finally {
+    finished.resolve(undefined);
+    f.runtime.dispose();
+  }
+});
+
 it("gives a turn the notes plugins left for its conversation, taken when Pi builds its prompt", async () => {
   let refreshed: unknown;
   const { host, deliver, agent } = setup({
@@ -1024,98 +1186,6 @@ it("shows a conversation only the messages it was not shown, nor its own replies
   expect(text).not.toContain("Earlier from Pi");
 });
 
-it("gives the workflow reason for its owner's workflow mention that doesn't name it", async () => {
-  const { host, deliver, session } = setup();
-  const relay = keypair();
-  session.workflowAuthority = relay.pubkey;
-  const turn = deliver({
-    type: "mention",
-    event: eventDto(
-      signed(relay, {
-        kind: 9,
-        content: "@Agent workflow",
-        tags: [
-          ["h", channel],
-          ["p", self],
-          ["buzz:workflow", "true"],
-          ["buzz:workflow-owner", alice],
-        ],
-      }),
-    ),
-  });
-  await turn.run;
-  expect(turn.ignored).toHaveBeenCalledExactlyOnceWith("workflow");
-  expect(host.processes).toEqual([]);
-});
-
-it("waits for a workflow mention's community before its check, and for its owner's before it routes", async () => {
-  const { deliver, runtime } = setup();
-  const relay = keypair();
-  const readyReads = vi.fn(async () => runtime["reads"](self));
-  Object.assign(runtime, { readyReads });
-  const event = eventDto(
-    signed(relay, {
-      kind: 9,
-      content: "@Agent workflow",
-      tags: [
-        ["h", channel],
-        ["p", self],
-        ["buzz:workflow", "true"],
-        ["buzz:workflow-owner", alice],
-      ],
-    }),
-  );
-  await deliver({ type: "mention", event }).run;
-  expect(readyReads).toHaveBeenCalledOnce();
-  await deliver({ type: "mention", event: { ...event, pubkey: alice } }).run;
-  expect(readyReads).toHaveBeenCalledTimes(2);
-  expect(readyReads).toHaveBeenLastCalledWith(
-    expect.anything(),
-    expect.anything(),
-    channel,
-    "This turn",
-  );
-});
-
-it.each([
-  ["checks authority with the reads it waited for", true, "workflow"],
-  ["ignores it when the agent was replaced during the wait", false, undefined],
-])("a waited-for workflow mention %s", async (_name, stays, reason) => {
-  const { host, deliver, runtime } = setup();
-  const relay = keypair();
-  const waited = {
-    workflowAuthority: vi.fn(() => relay.pubkey),
-    profiles: async () => {},
-    profile: () => undefined,
-  } as unknown as AgentReads;
-  let live = true;
-  Object.assign(runtime, {
-    readyReads: async () => {
-      live = stays;
-      return waited;
-    },
-  });
-  const event = eventDto(
-    signed(relay, {
-      kind: 9,
-      content: "@Agent workflow",
-      tags: [
-        ["h", channel],
-        ["p", self],
-        ["buzz:workflow", "true"],
-        ["buzz:workflow-owner", alice],
-      ],
-    }),
-  );
-  const turn = deliver({ type: "mention", event }, { current: () => live });
-  await turn.run;
-  if (reason) expect(waited.workflowAuthority).toHaveBeenCalled();
-  expect(turn.ignored).toHaveBeenCalledExactlyOnceWith(
-    ...(reason ? [reason] : []),
-  );
-  expect(host.processes).toEqual([]);
-});
-
 it("keeps steering a busy run's effort through a follow-up without a pick", async () => {
   const finished = deferred<unknown>();
   const { host, deliver } = setup({ wait: () => finished.promise });
@@ -1193,7 +1263,7 @@ it("shows a conversation's activity on the request Pi took last", async () => {
     },
   });
   await vi.waitFor(() =>
-    expect(second.step).toHaveBeenCalledWith("bash", "npm test"),
+    expect(second.step).toHaveBeenCalledWith("bash", "npm test", undefined),
   );
   expect(first.step).not.toHaveBeenCalled();
 });
@@ -1440,6 +1510,60 @@ const pluginWake = (root?: string, where = channel) => ({
   at: 200_000,
 });
 
+it("answers a placed mention where the matching wake goes, framed as the owner's request", async () => {
+  const mention = message("2", "@Pi back to the build", {
+    created_at: 110,
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  // Pi's tools post from the context each delivery hands it.
+  const turn = async (
+    trigger: Delivery["trigger"],
+    extra: Partial<Delivery<Config>> = {},
+  ) => {
+    const { host, deliver } = setup();
+    await deliver(trigger, extra).run;
+    const params = host.requests("deliver")[0]?.params ?? {};
+    return {
+      key: params.key,
+      context: params.context,
+      block: String(params.text).match(/<context>[\s\S]*?<\/context>/)?.[0],
+    };
+  };
+  for (const [placement, wake] of [
+    [{ topLevel: true }, { ...pluginWake(), topLevel: true }],
+    [{ root: root.id }, pluginWake(root.id)],
+  ] as const) {
+    const placed = await turn(
+      { type: "mention", event: mention },
+      { placement },
+    );
+    const woken = await turn(wake);
+    const where = (context = "") =>
+      context
+        .split("\n")
+        .filter((line) =>
+          /^(Scope|Session scope|Channel|Thread root):/.test(line),
+        );
+    expect(placed.context, JSON.stringify(placement)).toEqual(
+      "topLevel" in placement ? { channel } : { channel, root: root.id },
+    );
+    // The same session and the same context for Pi's tools as the wake.
+    expect(placed.key, JSON.stringify(placement)).toEqual(woken.key);
+    expect(placed.context, JSON.stringify(placement)).toEqual(woken.context);
+    expect(where(placed.block), JSON.stringify(placement)).toEqual(
+      where(woken.block),
+    );
+    // Framed as a mention: no wake or Interest wording at the top level.
+    if ("topLevel" in placement) {
+      expect(placed.block).toContain(TOP_LEVEL_MENTION_PROMPT);
+      expect(placed.block).not.toContain("Interest");
+    } else expect(placed.block).toEqual(woken.block);
+  }
+});
+
 it("keeps a Pi run going until every placed destination has its final reply", async () => {
   const finished = deferred<unknown>();
   const { host, deliver, runtime } = setup({ wait: () => finished.promise });
@@ -1655,29 +1779,6 @@ it("takes a plugin's wake in its thread's conversation as the plugin's, and repo
     ["p", alice],
   ]);
   expect(JSON.stringify(published)).not.toContain(WAKE_ID);
-});
-
-it("takes a wake with no thread only in a Solo chat", async () => {
-  const { host, deliver, solo } = setup();
-  const stream = deliver(pluginWake());
-  await stream.run;
-  expect(stream.ignored).toHaveBeenCalled();
-  expect(host.requests("deliver")).toEqual([]);
-  solo.add("solo-1");
-  const chat = deliver(pluginWake(undefined, "solo-1"), {
-    channelId: "solo-1",
-  });
-  await chat.run;
-  expect(chat.ignored).not.toHaveBeenCalled();
-  const [delivered] = host.requests("deliver");
-  expect(delivered?.params).toMatchObject({
-    key: "solo-1",
-    context: { channel: "solo-1", topLevel: true },
-  });
-  expect(String(delivered?.params.text)).toContain(
-    '<plugin-wake plugin="github">',
-  );
-  expect(String(delivered?.params.text)).not.toContain(WAKE_ID);
 });
 
 it("hands a Solo chat's Canvas to each turn, and no one else's", async () => {
@@ -3145,8 +3246,60 @@ it("reads a standalone turn's conversation as the agent's usage, with no channel
   );
   expect(sessions.map((session) => session.id)).toEqual(["99"]);
   expect(sessions[0]).not.toHaveProperty("channelId");
+  expect(sessions[0]).not.toHaveProperty("launcherSessionId");
   expect(sessions[0]?.wake).toBe("timer/t1");
   expect(sessions[0]?.observations).toHaveLength(1);
+});
+
+it("exposes launcherSessionId on SessionUsage when places has a valid gateway binding", async () => {
+  const launcherId = "11111111-1111-4111-8111-111111111111";
+  const binding = {
+    v: 1,
+    client_session_id: launcherId,
+    identity: {
+      community_id: "22222222-2222-4222-8222-222222222222",
+      human_pubkey: "a".repeat(64),
+      agent_pubkey: "b".repeat(64),
+    },
+  };
+  const answer = (timestamp: number) => ({
+    id: 2,
+    kind: "pi.assistant",
+    model: [
+      {
+        role: "assistant",
+        content: [],
+        timestamp,
+        model: "claude-x",
+        responseId: `resp-${timestamp}`,
+        usage: { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 },
+      },
+    ],
+  });
+  const { runtime } = setup({
+    places: () => ({
+      places: [
+        { key: "chan/bound", conversation: 10, seen: 20, gateway: binding },
+        { key: "chan/plain", conversation: 11, seen: 19 },
+        {
+          key: "chan/malformed",
+          conversation: 12,
+          seen: 18,
+          gateway: { v: 1, client_session_id: "bad" },
+        },
+      ],
+    }),
+    recorded: () => ({ models: {} }),
+    entries: ({ conversation }) => ({
+      entries: [answer(Number(conversation) * 1000)],
+    }),
+  });
+  runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG }] as never);
+  const sessions = await runtime.usage(self, 0, new AbortController().signal);
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  expect(byId.get("10")?.launcherSessionId).toBe(launcherId);
+  expect(byId.get("11")).not.toHaveProperty("launcherSessionId");
+  expect(byId.get("12")).not.toHaveProperty("launcherSessionId");
 });
 
 it("reads a standalone turn run while Usage was off as the agent's, without its timer", async () => {
@@ -3468,10 +3621,12 @@ it("keeps mention activity when a watch joins without presentation callbacks", a
       agent: self,
       conversation: CONVERSATION,
       type: "step",
-      tool: "read",
+      tool: "search",
+      origin: "buzz",
     });
     expect(mention.superseded).not.toHaveBeenCalled();
-    expect(mention.step).toHaveBeenCalledWith("read", undefined);
+    // The host marks a `buzz_` tool; the origin reaches the step with it.
+    expect(mention.step).toHaveBeenCalledWith("search", undefined, "buzz");
   } finally {
     f.runtime.dispose();
   }
@@ -5440,4 +5595,183 @@ it("holds a turn's bind until its reload settles, then binds against the route",
   expect(bound).toMatchObject({ result: { ok: true, binding: { v: 1 } } });
   answered.resolve({ status: "done", answer: 1, text: "" });
   await f.settled(turn);
+});
+
+it("gives Pi the agent's MCP servers, again only when they change", async () => {
+  const f = setup({
+    wait: () => ({ status: "done", answer: 1, text: "Done" }),
+  });
+  const list = {
+    servers: [
+      {
+        name: "docs",
+        enabled: true,
+        slot: "00000000000000a1",
+        transport: "stdio" as const,
+        command: "docs-mcp",
+        args: ["--quiet"],
+        env: ["TOKEN"],
+      },
+      {
+        name: "web",
+        enabled: true,
+        slot: "00000000000000b2",
+        transport: "http" as const,
+        url: "https://example.com/mcp",
+        headers: ["Authorization"],
+      },
+      {
+        name: "off",
+        enabled: false,
+        slot: "00000000000000c3",
+        transport: "http" as const,
+        url: "https://example.com/off",
+        headers: [],
+      },
+    ],
+    enabledInherited: [],
+  };
+  // From the owner, whom the turn answers.
+  const mention = (id: string, text: string) => ({
+    ...reply(id, text),
+    pubkey: f.agent.owner,
+  });
+  const turn = async (id: string, mcpServers: unknown) => {
+    // A saved change reaches the runtime with the agents it runs.
+    f.runtime.sync([
+      { key: self, pubkey: self, config: { ...DEFAULT_CONFIG, mcpServers } },
+    ] as never);
+    const delivered = f.deliver(
+      { type: "mention", event: mention(id, `@Pi ${id}`) },
+      { config: { ...DEFAULT_CONFIG, mcpServers } },
+    );
+    await delivered.run;
+    return f.settled(delivered);
+  };
+  try {
+    const first = list;
+    expect(await turn("2", first)).toEqual({ ok: true });
+    expect(await turn("3", first)).toEqual({ ok: true });
+    const [one, two] = f.host.requests("open");
+    expect(one?.params.mcp).toEqual({
+      key: expect.any(String),
+      // Local servers start where the agent works.
+      cwd: DEFAULT_CONFIG.workspace,
+      servers: [
+        {
+          name: "docs",
+          transport: "stdio",
+          command: "docs-mcp",
+          args: ["--quiet"],
+          env: { TOKEN: "" },
+        },
+        {
+          name: "web",
+          transport: "http",
+          url: "https://example.com/mcp",
+          headers: { Authorization: "" },
+        },
+      ],
+    });
+    // The same list and values keep their key, so Pi keeps its servers.
+    expect(two?.params.mcp).toEqual(one?.params.mcp);
+    // An emptied list has no key, so Pi closes them.
+    const none = { servers: [], enabledInherited: [] };
+    expect(await turn("4", none)).toEqual({ ok: true });
+    expect(f.host.requests("open")[2]?.params.mcp).toEqual({
+      key: "",
+      servers: [],
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    await f.runtime.dispose();
+  }
+});
+
+it("keeps a newer MCP list sent while an older one's values were read", async () => {
+  const f = setup({
+    wait: () => ({ status: "done", answer: 1, text: "Done" }),
+  });
+  const list = {
+    servers: [
+      {
+        name: "old",
+        enabled: true,
+        slot: "00000000000000a1",
+        transport: "stdio" as const,
+        command: "old-mcp",
+        args: [],
+        env: ["TOKEN"],
+      },
+    ],
+    enabledInherited: [],
+  };
+  // Another revision of the list, so a launch's key changes.
+  const next = (command: string) => ({
+    ...list,
+    servers: [{ ...list.servers[0], command }],
+  });
+  const use = (mcpServers: unknown) =>
+    f.runtime.sync([
+      { key: self, pubkey: self, config: { ...DEFAULT_CONFIG, mcpServers } },
+    ] as never);
+  const open = () =>
+    (f.runtime as unknown as { open(agent: string): Promise<void> }).open(self);
+  const read = values.read;
+  try {
+    const first = list;
+    const delivered = f.deliver(
+      {
+        type: "mention",
+        event: { ...reply("2", "@Pi 2"), pubkey: f.agent.owner },
+      },
+      { config: { ...DEFAULT_CONFIG, mcpServers: first } },
+    );
+    use(first);
+    await delivered.run;
+    await f.settled(delivered);
+    // The older open reads its values slowly; the list empties meanwhile.
+    const slow = deferred<Readonly<Record<string, string>>>();
+    const reading = deferred();
+    values.read = () => {
+      reading.resolve();
+      return slow.promise;
+    };
+    use(next("older-mcp"));
+    const older = open();
+    await reading.promise;
+    use({ servers: [], enabledInherited: [] });
+    const newer = open();
+    slow.resolve({});
+    await Promise.all([older, newer]);
+    const opens = f.host.requests("open");
+    expect(opens.at(-1)?.params.mcp).toEqual({ key: "", servers: [] });
+    expect(
+      (opens.at(-2)?.params.mcp as { servers?: unknown[] })?.servers,
+    ).toHaveLength(1);
+    // Retired while its values are read, it is neither kept nor opened.
+    const later = deferred<Readonly<Record<string, string>>>();
+    const waiting = deferred();
+    values.read = () => {
+      waiting.resolve();
+      return later.promise;
+    };
+    use(next("later-mcp"));
+    const sent = opens.length;
+    const retired = open();
+    await waiting.promise;
+    await f.runtime.retire(self);
+    later.resolve({});
+    await retired;
+    expect(f.host.requests("open")).toHaveLength(sent);
+    expect(
+      (f.runtime as unknown as { mcpSent: Map<string, unknown> }).mcpSent.has(
+        self,
+      ),
+    ).toBe(false);
+  } finally {
+    values.read = read;
+    vi.unstubAllGlobals();
+    await f.runtime.dispose();
+  }
 });

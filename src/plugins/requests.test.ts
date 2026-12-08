@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginManifest } from "./api";
 import { createPluginRequests } from "./requests";
 import type {
@@ -58,6 +58,7 @@ function harness(
     { path: "tasks", id: "example.tasks" },
   ),
   managed?: ManagedPlugins,
+  createRequests = createPluginRequests,
 ) {
   let shown = current;
   const checkGit = vi.fn<PluginImports["checkGit"]>(async () => checked);
@@ -68,7 +69,7 @@ function harness(
     revision: "example.local-2",
   }));
   const change = vi.fn(async () => true);
-  const requests = createPluginRequests({
+  const requests = createRequests({
     catalog: () => shown,
     imports: { checkGit, checkPath, checkFolder } as unknown as PluginImports,
     change,
@@ -510,9 +511,13 @@ describe("update, enable and remove requests", () => {
     expect(requests.pending()).toEqual([]);
   });
 
-  it.each([false, true])(
-    "requests a same-revision update only for a new signature (%s)",
-    async (signed) => {
+  it.each([
+    { signed: false, reference: "main", allowed: false },
+    { signed: true, reference: "main", allowed: true },
+    { signed: false, reference: "stable", allowed: true },
+  ])(
+    "requests a same-revision update only for a new signature or ref: %j",
+    async ({ signed, reference, allowed }) => {
       const checked = preview({
         path: "notes",
         id: "example.notes",
@@ -526,14 +531,17 @@ describe("update, enable and remove requests", () => {
       const request = agent.request({
         action: "update",
         id: "example.notes",
+        reference,
         reason,
       });
-      if (signed) {
+      if (allowed) {
         await expect(request).resolves.toMatchObject({
           applied: false,
           action: "update",
         });
-        expect(requests.pending()).toHaveLength(1);
+        expect(requests.pending()).toMatchObject([
+          { source: { reference, commit: COMMIT, path: "notes" } },
+        ]);
         expect(change).not.toHaveBeenCalled();
       } else {
         await expect(request).rejects.toThrow(
@@ -556,7 +564,9 @@ describe("update, enable and remove requests", () => {
 
 describe("owner-held boundaries", () => {
   const reason = "Needed for the board";
-  const policy = (id: string): ManagedPlugins => ({
+  const policy = (
+    id: string,
+  ): Extract<ManagedPlugins, { status: "ready" }> => ({
     status: "ready",
     path: "/data/managed-plugins.json",
     source: "Example Org",
@@ -630,6 +640,72 @@ describe("owner-held boundaries", () => {
       "example.tasks follows Example Org's recommendation; install or update it from the recommendation in Settings",
     );
     expect(checkGit).not.toHaveBeenCalled();
+  });
+
+  describe("install-only recommendations", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    });
+
+    async function configuredRequests() {
+      vi.stubEnv(
+        "VITE_BUZZ_INSTALL_ONLY_RECOMMENDATIONS",
+        JSON.stringify([{ source: "Example Org", id: "example.notes" }]),
+      );
+      vi.resetModules();
+      return (await import("./requests")).createPluginRequests;
+    }
+
+    it("queue an installed bootstrap's update for owner review", async () => {
+      const managed = policy("example.notes");
+      const { agent, requests, change } = harness(
+        undefined,
+        undefined,
+        managed,
+        await configuredRequests(),
+      );
+      const result = await agent.request({
+        action: "update",
+        id: "example.notes",
+        reason,
+      });
+      expect(result.applied).toBe(false);
+      expect(requests.pending()).toMatchObject([
+        {
+          id: result.requestId,
+          action: "update",
+          pluginId: "example.notes",
+          source: { commit: COMMIT },
+        },
+      ]);
+      expect(change).not.toHaveBeenCalled();
+      expect(requests.conflict("example.notes")).toBeUndefined();
+
+      for (const entry of managed.plugins) entry.update = "automatic";
+      expect(requests.conflict("example.notes")).toContain("recommendation");
+    });
+
+    it("still routes a missing bootstrap through the recommendation", async () => {
+      const managed = policy("example.notes");
+      for (const entry of managed.plugins) entry.state = "missing";
+      const { agent, requests } = harness(
+        catalog(),
+        undefined,
+        managed,
+        await configuredRequests(),
+      );
+      await expect(
+        agent.request({
+          action: "install",
+          repository: "owner/plugins",
+          path: "notes",
+          reason,
+        }),
+      ).rejects.toThrow("from the recommendation in Settings");
+      expect(requests.conflict("example.notes")).toContain("recommendation");
+      expect(requests.pending()).toEqual([]);
+    });
   });
 
   it("refuse to enable plugins that need admin access", async () => {

@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+mod update_channel_config;
+mod update_channels;
 use archive::relay_archive;
 mod browser;
 #[cfg(target_os = "macos")]
@@ -16,11 +18,13 @@ mod pairing;
 mod qr;
 #[cfg(unix)]
 mod quit_signal;
+mod seen;
 mod sharing;
 use browser::{
     browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
     browser_set_media_suspended, browser_status,
 };
+mod agent_control;
 mod agent_state;
 mod app_agents;
 mod build_identity;
@@ -39,7 +43,6 @@ mod enterprise_adapter_url;
 #[cfg(test)]
 #[path = "enterprise_auth_build.rs"]
 mod enterprise_auth_build;
-#[cfg(test)]
 mod enterprise_relay_url;
 mod host_command;
 mod host_files;
@@ -47,7 +50,9 @@ mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod managed;
 mod mesh_compute;
+mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod native_mcp;
@@ -60,6 +65,7 @@ use nsec_backup::{
     nsec_restore_install, nsec_restore_wait, NsecBackupHost,
 };
 use nsec_backup_choice::{nsec_backup_choice, nsec_backup_set_choice};
+mod agent_env;
 mod claude_key;
 #[cfg(unix)]
 mod cli_link;
@@ -71,6 +77,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -89,6 +96,7 @@ mod plugin_url;
 mod repositories_folder;
 mod subject_lift;
 mod web_inspector;
+mod webhook_gateway;
 mod window_controls;
 mod window_state;
 mod workspace_folder;
@@ -96,16 +104,21 @@ use legacy_communities::legacy_communities;
 use local_skills::local_skills_list;
 use os_idle::get_os_idle_seconds;
 use repositories_folder::{repositories_folder_list, repositories_folder_validate};
+mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
+mod relay_policy;
+mod saved_downloads;
 mod sign_out;
+mod speech;
 mod system_clock;
 use identity::{
     identity_create, identity_export, identity_import, identity_import_legacy,
     identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
+use relay::relay_agent_control;
 use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
     relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
@@ -150,7 +163,7 @@ use host_process::{
     plugin_host_process_tool_credential, plugin_host_process_write, HostProcesses,
 };
 use host_request::{
-    plugin_host_call_context, plugin_host_read_page, plugin_host_request,
+    plugin_host_call_context, plugin_host_post_bytes, plugin_host_read_page, plugin_host_request,
     plugin_host_request_bytes, plugin_host_upload, plugin_host_upload_bytes_once, HostCalls,
 };
 use notifications::{notification_show, Notifications};
@@ -817,6 +830,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_admin::relay_admin_request,
         relay_admin::attachment::relay_admin_attachment,
         relay_admin::attachment::relay_admin_save_attachment,
+        webhook_gateway::webhook_gateway_discover,
+        webhook_gateway::webhook_gateway_create_integration,
+        webhook_gateway::webhook_gateway_put_integration,
+        webhook_gateway::webhook_gateway_put_integration_secret,
+        webhook_gateway::webhook_gateway_delete_integration,
+        webhook_gateway::webhook_gateway_list_integrations,
         relay_project_git,
         relay_project_git_cancel,
         relay_git_authorization,
@@ -833,7 +852,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_agent_resolve,
         relay_agent_log_proof,
         relay_archive,
+        seen::seen_merge,
         relay_agent_observer,
+        relay_agent_control,
         relay_agent_memories_read,
         relay_agent_library,
         relay_upload_begin,
@@ -845,6 +866,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay::media_cache_clear,
         relay::media_cache_forget,
         relay::media_cache_usage,
+        ffmpeg_install::install_ffmpeg,
+        saved_downloads::media_download_status,
+        saved_downloads::media_download_open,
         media_copy_image,
         media_lift_subject,
         subject_lift::media_lift_subject_supported,
@@ -874,12 +898,33 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_call_context,
         plugin_host_request,
         plugin_host_request_bytes,
+        plugin_host_post_bytes,
         plugin_host_read_page,
         plugin_host_upload_bytes_once,
         plugin_host_save_bytes,
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
+        managed::plugin_host_managed_install,
+        managed::plugin_host_managed_current,
+        managed::plugin_host_managed_use,
+        managed::plugin_host_managed_lock,
+        managed::plugin_host_managed_unlock,
+        host_files::transcripts::plugin_host_list_files,
+        host_files::transcripts::plugin_host_stat,
+        host_files::writes::plugin_host_write_file,
+        host_files::writes::plugin_host_copy_file,
+        host_files::writes::plugin_host_remove_file,
+        host_files::writes::plugin_host_delete_private,
+        host_files::writes::plugin_host_link,
+        host_files::plugin_host_read_link,
+        host_files::plugin_host_list_entries,
+        host_files::transcripts::plugin_host_read_file_page,
+        private_folder::plugin_host_platform,
+        private_folder::plugin_host_private_folder,
+        host_process::plugin_host_env_present,
+        host_process::plugin_host_env_folder,
+        host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
         plugin_host_process_write,
@@ -926,6 +971,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_join,
         app_agents::app_agent_forget,
         app_agents::app_agent_publish,
+        agent_control::app_agent_control_decode,
+        agent_control::app_agent_control_answer,
         app_agents::app_agent_publish_profile,
         app_agents::app_agent_query,
         app_agents::app_agent_search_profiles,
@@ -935,6 +982,11 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_remember,
         app_agents::app_agent_claim,
         app_agents::app_agent_release,
+        agent_env::agent_env_status,
+        agent_env::agent_env_set,
+        agent_env::agent_mcp_env_status,
+        agent_env::agent_mcp_env_values,
+        agent_env::agent_mcp_env_set,
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,
@@ -944,12 +996,15 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         agent_state::app_agent_state_load,
         agent_state::app_agent_state_set,
         decisions::decide,
+        speech::speech_connect,
         title_bar_double_click,
         notification_show,
         #[cfg(target_os = "macos")]
         notifications::macos::notification_permission_state,
         #[cfg(target_os = "macos")]
         notifications::macos::request_notification_access,
+        #[cfg(target_os = "macos")]
+        notifications::macos::open_notification_settings,
         deep_link_take,
         deep_link_watch,
         dock_permission,
@@ -964,6 +1019,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         terminal_close_owner,
         terminal_font_families,
         update_restart,
+        update_channels::update_channels,
+        update_channels::update_channel_check,
         sign_out::sign_out,
         sign_out::sign_out_wipe_refusal
     ]
@@ -985,6 +1042,10 @@ fn register_spellcheck_default() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // One process-wide TLS provider before any client exists. Otherwise the
+    // updater installs ring on its first check, and reqwest clients and
+    // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     credential_service::drop_inherited();
     #[cfg(target_os = "macos")]
     register_spellcheck_default();
@@ -1005,22 +1066,11 @@ pub fn run() {
         sign_out::boot(
             &paths,
             |app_data| {
-                let credentials = buzz_agent_controller::PlatformCredentials::default();
-                let old = app_data.join(sign_out::OLD_AGENTS);
-                if old
-                    .try_exists()
-                    .map_err(|error| format!("check agent registry: {error}"))?
-                {
-                    buzz_agent_controller::delete_local_agent_keys(old, &credentials)?;
-                }
-                // The pending erase runs before the temporary startup migration.
-                for folder in [sign_out::AGENTS, sign_out::migrate_agents::LEGACY] {
-                    buzz_agent_controller::AppAgents::open(
-                        app_data.join(folder).join("identities.json"),
-                    )
-                    .delete_keys(&credentials)?;
-                }
-                Ok(())
+                sign_out::remove_local_agents(
+                    app_data,
+                    &buzz_agent_controller::PlatformCredentials::default(),
+                    &agent_env::os_store,
+                )
             },
             || {
                 host_mcp::pairing::revoke(&paths.app_data)?;
@@ -1038,6 +1088,7 @@ pub fn run() {
         .unwrap_or_else(|message| sign_out::exit_with(&message));
     let identity = IdentityHost::default();
     let identifier = context.config().identifier.clone();
+    let buzz_version = context.package_info().version.to_string();
     let builder = tauri::Builder::default();
     let builder = if !tauri::is_dev() {
         // Single instance comes first, as its documentation requires. Its deep-link
@@ -1152,7 +1203,10 @@ pub fn run() {
                 app.path()
                     .app_cache_dir()
                     .map(|path| path.join("upload-spools"))
-                    .map_err(|_| "Media preparation could not access temporary storage".to_owned()),
+                    .map_err(|error| {
+                        eprintln!("Media preparation could not access temporary storage: {error}");
+                        "Media preparation could not access temporary storage".to_owned()
+                    }),
             ));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1171,6 +1225,12 @@ pub fn run() {
                 app.state::<federated_identity::FederatedIdentity>()
                     .inner()
                     .clone(),
+                // Packaged builds keep `devUrl` in their config but never load it.
+                app.config()
+                    .build
+                    .dev_url
+                    .as_ref()
+                    .filter(|_| tauri::is_dev()),
             ) {
                 Ok(stream) => {
                     app.manage(stream);
@@ -1304,24 +1364,29 @@ pub fn run() {
     };
     builder
         .manage(clipboard::Clipboard::default())
+        .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())
         .manage(keep_awake::KeepAwake::default())
         .manage(identity)
         .manage(archive::ArchiveHost::default())
         .manage(jev::JevHost::new())
+        .manage(agent_env::AgentEnvs::new())
         .manage(claude_key::ClaudeKey::new())
         .manage(decisions::DecisionsHost::new())
         .manage(pairing::Pairing::default())
         .manage(Huddles::default())
         .manage(HuddleWindow::default())
+        .manage(saved_downloads::SavedDownloads::default())
         .manage(relay::Uploads::default())
         .register_asynchronous_uri_scheme_protocol("buzz-media", relay::media_protocol)
         .manage(Imports::default())
         .manage(Terminals::default())
         .manage(HostCalls::default())
         .manage(HostProcesses::default())
+        .manage(managed::ManagedLocks::default())
         .manage(host_files::ManagedFiles::default())
+        .manage(agent_control::ControlFrames::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
         .manage(OAuthCallbackHost::default())
@@ -1330,9 +1395,18 @@ pub fn run() {
         .manage(DeepLinks::default())
         // Plugin storage lives in this identifier's app data, so development
         // builds keep theirs apart from the installed app.
-        .manage(PluginManager(Manager::from_env(
-            dirs::data_dir().map(|dir| dir.join(&identifier)),
-        )))
+        .manage(PluginManager(
+            Manager::from_env(dirs::data_dir().map(|dir| dir.join(&identifier)))
+                // Dev and debug builds report tauri.conf.json's version, not the
+                // release they become, so they check no plugin's minBuzzVersion.
+                .map(|manager| {
+                    if tauri::is_dev() || cfg!(debug_assertions) {
+                        manager
+                    } else {
+                        manager.with_buzz_version(&buzz_version)
+                    }
+                }),
+        ))
         .invoke_handler({
             let application_commands = commands::<tauri::Wry>();
             let browser_commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -1375,6 +1449,8 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<managed::ManagedLocks>().page_load();
+                webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
                 webview.state::<HostForward>().stop_all();
                 webview.state::<app_agents::AppAgentHost>().page_load();
@@ -1387,6 +1463,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            // The plugin updates its cached geometry here, for its next file save.
+            window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1410,6 +1488,8 @@ pub fn run() {
                 deep_links::focus_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                // The window-state plugin has just saved; record the scale it measured at.
+                window_state::save_scale(app);
                 shut_down(app);
                 #[cfg(target_os = "macos")]
                 relaunch::on_exit(app);

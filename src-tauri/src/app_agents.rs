@@ -289,7 +289,12 @@ impl AppAgentHost {
     /// will ever have. The row stays, marked deleted, until the WebView has
     /// cleaned up the community and calls `app_agent_forget`. This copy of the
     /// app stops running the agent once it is in no community.
-    async fn delete(&self, pubkey: String, relay: String) -> Result<(), String> {
+    async fn delete(
+        &self,
+        pubkey: String,
+        relay: String,
+        envs: &crate::agent_env::AgentEnvs,
+    ) -> Result<(), String> {
         let page = self.removals().page;
         let turn = self.profile_turn(&pubkey);
         let _turn = turn.lock().await;
@@ -299,6 +304,15 @@ impl AppAgentHost {
             self.tokens.forget_row(&pubkey, &relay)?;
             if let Some(owner) = self.last_community(&pubkey, &relay).await? {
                 self.tokens.forget(&owner, &pubkey).await?;
+            }
+            // Its own environment variables go with its last community too,
+            // before its row does, so a failure leaves the row and retrying
+            // the removal retries this. Its started Delete already refuses any
+            // further save (`agent_env::eligible`).
+            let agents = self.agents.clone()?;
+            let (key, community) = (pubkey.clone(), relay.clone());
+            if blocking(move || agents.is_last_membership(&key, &community)).await? {
+                envs.forget(&pubkey).await?;
             }
         }
         let host = self.clone();
@@ -357,9 +371,37 @@ impl AppAgentHost {
         })
         .await
     }
+    /// Whether this copy of the app holds the agent's custody, so it is the
+    /// one that runs it.
+    fn custodian(&self, pubkey: &str) -> Result<(), String> {
+        if self.hosting.held().contains_key(pubkey) {
+            Ok(())
+        } else {
+            Err("This copy does not run the agent".into())
+        }
+    }
+    /// As [`Self::caller_key`], only in the copy of the app that runs the agent.
+    pub(crate) async fn custodian_key(
+        &self,
+        pubkey: String,
+        relay: String,
+    ) -> Result<(AppAgent, Arc<Secret>), String> {
+        self.custodian(&pubkey)?;
+        self.key(self.agent(pubkey, relay).await?).await
+    }
+    /// As [`Self::signer`], only in the copy of the app that runs the agent.
+    pub(crate) async fn custodian_signer(
+        &self,
+        pubkey: String,
+        relay: String,
+    ) -> Result<(AppAgent, Arc<Secret>, Admission), String> {
+        self.custodian(&pubkey)?;
+        self.signer(pubkey, relay).await
+    }
     /// The agent in the community at `relay`, if it still has its key there.
     /// One deleted elsewhere loses its cached key.
     async fn agent(&self, pubkey: String, relay: String) -> Result<AppAgent, String> {
+        crate::relay_policy::allowed(&relay)?;
         let host = self.clone();
         blocking(move || {
             let agent = host.agents.clone()?.get(&pubkey, &relay);
@@ -373,6 +415,7 @@ impl AppAgentHost {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 impl AppAgentHost {
     /// A host whose only agent is `agent`, saved at `path`, its key already read.
     pub(crate) fn holding(
@@ -403,6 +446,10 @@ impl AppAgentHost {
     }
     pub(crate) fn reopen_row_for_test(&self, pubkey: &str, relay: &str) {
         self.tokens.reopen_row(pubkey, relay).unwrap();
+    }
+    /// Takes the agent's custody, as running it does.
+    pub(crate) fn claim_for_test(&self, pubkey: &str) {
+        assert!(self.hosting.claim(pubkey).unwrap());
     }
     /// Holds every key read until dropped, pausing work that needs a key.
     pub(crate) fn hold_keys_for_test(
@@ -639,6 +686,7 @@ pub(crate) async fn app_agent_create(
     agent_type: String,
     name: String,
 ) -> Result<AppAgentSummary, String> {
+    crate::relay_policy::allowed(&destination)?;
     let agents = state.agents.clone()?;
     let prepared = AppAgents::prepare(&destination, &owner, &agent_type, &name)?;
     let auth = identity
@@ -751,6 +799,7 @@ pub(crate) async fn app_agent_port(
     agent_type: String,
     converted_picture: Option<ConvertedPicture>,
 ) -> Result<Ported, String> {
+    crate::relay_policy::allowed(&destination)?;
     // Unavailable storage refuses before the old store gives up its key.
     state.agents.clone()?;
     let old = state.old.clone()?;
@@ -858,6 +907,8 @@ pub(crate) async fn app_agent_join(
     destination: String,
     picture: Option<String>,
 ) -> Result<AppAgentSummary, String> {
+    crate::relay_policy::allowed(&from)?;
+    crate::relay_policy::allowed(&destination)?;
     let host = state.inner().clone();
     blocking(move || {
         // Held so no first key read meets this write in the credential store.
@@ -880,10 +931,11 @@ pub(crate) async fn app_agent_join(
 #[tauri::command]
 pub(crate) async fn app_agent_delete(
     state: tauri::State<'_, AppAgentHost>,
+    envs: tauri::State<'_, crate::agent_env::AgentEnvs>,
     pubkey: String,
     relay: String,
 ) -> Result<(), String> {
-    state.delete(pubkey, relay).await
+    state.delete(pubkey, relay, &envs).await
 }
 
 #[tauri::command]
@@ -1035,15 +1087,7 @@ async fn confirmed_post(
     root: Option<PathBuf>,
     managed_attachments: Option<Value>,
 ) -> Result<Value, String> {
-    let event_id = signed
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or("Invalid agent event")?
-        .to_owned();
-    let confirmed = evidence
-        .run(true, post(agent, key, evidence.header(), signed))
-        .await
-        .map_err(|error| publish_error(&event_id, error))?;
+    let confirmed = post_signed(agent, key, evidence, signed).await?;
     if let (Some(root), Some(hints)) = (root, managed_attachments) {
         // App-runtime-owned, not runner-owned: confirmation never waits for byte
         // admission or cleanup. The future captures its deadline before spawning.
@@ -1057,6 +1101,24 @@ async fn confirmed_post(
         ));
     }
     Ok(confirmed)
+}
+
+/// Sends one event the agent signed to its community, as publishing does.
+pub(crate) async fn post_signed(
+    agent: &AppAgent,
+    key: &Secret,
+    evidence: Admission,
+    signed: Value,
+) -> Result<Value, String> {
+    let event_id = signed
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("Invalid agent event")?
+        .to_owned();
+    evidence
+        .run(true, post(agent, key, evidence.header(), signed))
+        .await
+        .map_err(|error| publish_error(&event_id, error))
 }
 
 fn publish_error(event_id: &str, error: String) -> String {
@@ -1859,7 +1921,8 @@ mod tests {
         );
         let turn = host.profile_turn(&agent.pubkey);
         let publishing = turn.lock().await;
-        let mut deleting = Box::pin(host.delete(agent.pubkey.clone(), agent.relay.clone()));
+        let (envs, _) = crate::agent_env::tests::envs();
+        let mut deleting = Box::pin(host.delete(agent.pubkey.clone(), agent.relay.clone(), &envs));
         // Poll through the generation capture into the held publication lock.
         assert!(matches!(
             futures_util::poll!(&mut deleting),
@@ -1880,9 +1943,13 @@ mod tests {
         assert!(host.keys().contains_key(&agent.pubkey));
         assert!(host.removals().held.contains_key(&agent.pubkey));
         // Only the current page may finish cleanup using its own hold.
-        host.delete(agent.pubkey.clone(), agent.relay.clone())
-            .await
-            .unwrap();
+        host.delete(
+            agent.pubkey.clone(),
+            agent.relay.clone(),
+            &crate::agent_env::tests::envs().0,
+        )
+        .await
+        .unwrap();
         assert!(agents.list().unwrap()[0].deleted);
         assert!(agent.read_key(host.credentials.as_ref()).is_err());
         assert!(!host.keys().contains_key(&agent.pubkey));
@@ -2017,7 +2084,10 @@ mod tests {
         let deleting = tokio::spawn({
             let host = host.clone();
             let (pubkey, relay) = (agent.pubkey.clone(), agent.relay.clone());
-            async move { host.delete(pubkey, relay).await }
+            async move {
+                host.delete(pubkey, relay, &crate::agent_env::tests::envs().0)
+                    .await
+            }
         });
         crate::federated_identity::agent::tests::bounded(async {
             while !host.tokens.closed(&agent.pubkey) {
@@ -2058,6 +2128,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removal_deletes_its_own_env_only_when_held_and_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identities.json");
+        let key = Secret::generate().unwrap();
+        let home = agent_at("wss://home.example".into(), &key);
+        let other = agent_at("wss://other.example".into(), &key);
+        std::fs::write(&path, serde_json::to_vec(&[&home, &other]).unwrap()).unwrap();
+        let mut host = AppAgentHost::new(
+            Ok(path),
+            Err("unused".into()),
+            true,
+            AgentTokens::unconfigured(),
+        );
+        host.credentials = Arc::new(Gated::default());
+        let agents = host.agents().unwrap();
+        let (envs, stores) = crate::agent_env::tests::envs();
+        let rows = vec![crate::agent_env::tests::set("FOO", "bar")];
+        envs.set(&home.pubkey, rows, || Ok(true)).await.unwrap();
+        let saved = || {
+            stores.lock().unwrap()[&home.pubkey]
+                .text
+                .lock()
+                .unwrap()
+                .is_some()
+        };
+        // A removal this page doesn't hold is refused and keeps the list.
+        assert!(host
+            .delete(home.pubkey.clone(), home.relay.clone(), &envs)
+            .await
+            .is_err());
+        assert!(saved());
+        // Leaving one of two communities keeps it.
+        agents.begin_leave(&other.pubkey, &other.relay).unwrap();
+        let removal = agents.hold_removal(&other.pubkey, &other.relay).unwrap();
+        host.removals().held.insert(other.pubkey.clone(), removal);
+        host.delete(other.pubkey.clone(), other.relay.clone(), &envs)
+            .await
+            .unwrap();
+        host.removals().held.remove(&other.pubkey);
+        assert!(saved());
+        // The last: a failed cleanup keeps the row, and a retry finishes both.
+        hold_removal(&host, &home);
+        *stores.lock().unwrap()[&home.pubkey]
+            .unwritable
+            .lock()
+            .unwrap() = true;
+        assert!(host
+            .delete(home.pubkey.clone(), home.relay.clone(), &envs)
+            .await
+            .is_err());
+        assert!(saved());
+        assert!(agents
+            .list()
+            .unwrap()
+            .iter()
+            .any(|agent| agent.relay == home.relay && !agent.deleted));
+        *stores.lock().unwrap()[&home.pubkey]
+            .unwritable
+            .lock()
+            .unwrap() = false;
+        host.delete(home.pubkey.clone(), home.relay.clone(), &envs)
+            .await
+            .unwrap();
+        assert!(!saved());
+        assert!(agents.list().unwrap().iter().all(|agent| agent.deleted));
+    }
+
+    #[tokio::test]
     async fn leaving_one_community_keeps_the_grant_until_the_last_goes() {
         let f = crate::federated_identity::agent::tests::fixture("http://unused".into());
         let dir = tempfile::tempdir().unwrap();
@@ -2082,16 +2220,24 @@ mod tests {
         agents.begin_leave(&other.pubkey, &other.relay).unwrap();
         let removal = agents.hold_removal(&other.pubkey, &other.relay).unwrap();
         host.removals().held.insert(other.pubkey.clone(), removal);
-        host.delete(other.pubkey.clone(), other.relay.clone())
-            .await
-            .unwrap();
+        host.delete(
+            other.pubkey.clone(),
+            other.relay.clone(),
+            &crate::agent_env::tests::envs().0,
+        )
+        .await
+        .unwrap();
         assert!(!host.tokens.closed(&home.pubkey), "still in its home");
         host.removals().held.remove(&other.pubkey);
 
         hold_removal(&host, &home);
-        host.delete(home.pubkey.clone(), home.relay.clone())
-            .await
-            .unwrap();
+        host.delete(
+            home.pubkey.clone(),
+            home.relay.clone(),
+            &crate::agent_env::tests::envs().0,
+        )
+        .await
+        .unwrap();
         assert!(host.tokens.closed(&home.pubkey));
     }
 
@@ -2143,9 +2289,13 @@ mod tests {
         // deleted and the same key is imported again as import II.
         let (old_agent, old_key, old_incarnation) = import().await;
         hold_removal(&host, &old_agent);
-        host.delete(old_agent.pubkey.clone(), old_agent.relay.clone())
-            .await
-            .unwrap();
+        host.delete(
+            old_agent.pubkey.clone(),
+            old_agent.relay.clone(),
+            &crate::agent_env::tests::envs().0,
+        )
+        .await
+        .unwrap();
         let (agent, _, _) = import().await;
         let (_, _, evidence) = host
             .signer(agent.pubkey.clone(), agent.relay.clone())
@@ -2639,9 +2789,13 @@ mod tests {
             agents.begin_leave(&old.pubkey, &old.relay).unwrap();
             let removal = agents.hold_removal(&old.pubkey, &old.relay).unwrap();
             host.removals().held.insert(old.pubkey.clone(), removal);
-            host.delete(old.pubkey.clone(), old.relay.clone())
-                .await
-                .unwrap();
+            host.delete(
+                old.pubkey.clone(),
+                old.relay.clone(),
+                &crate::agent_env::tests::envs().0,
+            )
+            .await
+            .unwrap();
             host.removals().held.remove(&old.pubkey);
             let new = host
                 .agents()

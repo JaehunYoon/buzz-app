@@ -1,3 +1,5 @@
+import { GooseVoiceSettings } from "./voice-settings";
+import { openVoice, seatBound, VOICE_STOP_TIMEOUT_MS } from "./voice";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -24,6 +26,7 @@ import {
 // fails.
 import type { Context } from "../../buzz-mcp/client";
 import {
+  coreMemorySection,
   MemoryReads,
   READ_TIMEOUT_MS,
 } from "../../features/agent-harness/core-memory";
@@ -39,12 +42,14 @@ import {
   mentionAuthority,
   type Agent,
   type AgentHandle,
+  type AgentVoiceSeat,
   type Agents,
   type Delivery,
   type StandaloneTurn,
   type TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
+import { launchModel } from "../../features/agents/model-routes";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import {
   agentFolders,
@@ -53,8 +58,15 @@ import {
   startingFolder,
 } from "../../features/agents/conversation-folders";
 import {
+  ownerLabel,
+  ownerRows,
+  ownerTurns,
+} from "../../features/agents/owner-view";
+import type { TranscriptTurn } from "../../features/agents/activity-transcript";
+import {
   ownerReads,
   readyOwnerReads,
+  type AgentReads,
   workflowMarked,
 } from "../../features/agents/reads";
 import {
@@ -73,17 +85,17 @@ import type {
 } from "../../features/agents/service";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { sessionPrompts } from "../../features/agents/session-prompts";
-import { withWakes } from "../../features/agents/session-usage";
+import {
+  withLauncherSessionIds,
+  withWakes,
+} from "../../features/agents/session-usage";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { Host } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
 import { threadReference } from "../../features/relay/thread-reference";
-import {
-  wakeAnchor,
-  wakeLands,
-} from "../../features/agent-harness/plugin-wake";
+import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import {
   CONTEXT_LIMIT,
   type Scope,
@@ -92,12 +104,15 @@ import {
 } from "../claude-code/prompt";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
-  ownerCanvas,
   project,
   readCanvas,
   worksElsewhere,
 } from "../../features/agent-harness/project";
-import type { Exclusive } from "../../features/agent-harness/acp/agent-sessions";
+import { referencedSkills } from "../../features/agent-harness/referenced-folders";
+import {
+  boundSession,
+  type Exclusive,
+} from "../../features/agent-harness/acp/agent-sessions";
 import {
   placeOf,
   sectionsOf,
@@ -105,6 +120,7 @@ import {
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import {
   bindSession,
+  parseBinding,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
 import {
@@ -132,10 +148,22 @@ import { forwardedTurn, type GatewayProvider } from "./forwarded";
 import { marked, sessionTags, unforged } from "./transcript";
 import {
   absolute,
+  abortable,
   AgentProcess,
   AgentSessions,
   localSessions,
 } from "./sessions";
+import type { AcpMcp } from "../../features/agent-harness/acp/types";
+import {
+  acpServers,
+  mcpGeneration,
+  mcpValues,
+  mcpPaused,
+  startList,
+  mcpFingerprint,
+  reportMcpFailures,
+} from "../../features/agents/mcp-servers";
+import { mcpPrint, savePrint, startedOn } from "./mcp-print";
 
 export type Config = Readonly<{
   /** A model the provider offers; empty uses the provider's default, or the
@@ -258,8 +286,39 @@ type Entry = {
   >;
 };
 
+/** The MCP list the agent's sessions start on now, for fingerprints. */
+const mcpId = (entry: Readonly<{ config: unknown; handle?: unknown }>) =>
+  entry.handle ? mcpFingerprint(entry.config) : null;
+
+/** Whether the agent's sessions start only the Buzz tools: protected, or
+ * its list is paused. */
+const strictMcp = (
+  entry: Readonly<{
+    config: unknown;
+    protected?: unknown;
+    handle?: { protection?: unknown };
+  }>,
+) => !!(entry.protected || entry.handle?.protection || mcpPaused(entry.config));
+
 export class GooseRuntime {
   private readonly agents = new Map<string, Entry>();
+  readonly voiceSettings: GooseVoiceSettings;
+  private readonly voiceSeats = new Set<AbortController>();
+  /** Agents whose process still has the previous voice switch, each with
+   * what settles once it is retired. */
+  private readonly refreshVoice = new Map<
+    Entry,
+    { done: Promise<void>; resolve: () => void }
+  >();
+
+  private refreshVoiceProcess(entry: Entry) {
+    const pending = this.refreshVoice.get(entry);
+    if (!pending || !entry.sessions.quiescent) return;
+    this.refreshVoice.delete(entry);
+    entry.goose.refresh();
+    entry.sessions.reconfigure(true);
+    pending.resolve();
+  }
   private readonly memoryReads = new MemoryReads();
   private readonly listeners = new Set<() => void>();
   private readonly views = new Map<
@@ -295,9 +354,221 @@ export class GooseRuntime {
     private readonly defaultProvider: () => Promise<
       string | undefined
     > = async () => undefined,
+    private readonly conversationReads?: (
+      key: AgentKey,
+    ) => AgentReads | undefined,
   ) {
+    const desktop =
+      host.spawn && host.resolveDirectory
+        ? {
+            spawn: host.spawn.bind(host),
+            resolveDirectory: host.resolveDirectory.bind(host),
+          }
+        : undefined;
+    this.voiceSettings = new GooseVoiceSettings(desktop, storage, (enabled) => {
+      if (!enabled) for (const seat of this.voiceSeats) seat.abort();
+      for (const entry of this.agents.values()) {
+        if (!this.refreshVoice.has(entry)) {
+          let resolve!: () => void;
+          const done = new Promise<void>((settle) => (resolve = settle));
+          this.refreshVoice.set(entry, { done, resolve });
+        }
+        this.refreshVoiceProcess(entry);
+      }
+    });
     // Once found, agents on Recommended take it up.
     this.unfollow = recommended?.subscribe(() => this.sync(this.synced));
+  }
+
+  async voice(seat: AgentVoiceSeat, agent: AgentHandle) {
+    seat.signal.throwIfAborted();
+    if (!this.voiceSettings.enabled)
+      throw new Error("Turn on Goose voice in settings first.");
+    if (seat.agent.protection || agent.protection)
+      throw new Error("Voice is unavailable for protected agents");
+    const entry = this.entry(agent.key, config(seat.config));
+    entry.handle = agent;
+    entry.team = seat.team ?? "";
+    const { channelId } = seat.conversation;
+    const abort = new AbortController();
+    const signal = AbortSignal.any([
+      seat.signal,
+      entry.lifetime.signal,
+      abort.signal,
+    ]);
+    // Switching voice off cancels a seat that is still waiting, too.
+    this.voiceSeats.add(abort);
+    let held: Awaited<ReturnType<typeof entry.sessions.retain>>;
+    try {
+      // A process started before the switch changed cannot start voice, and
+      // holding its session would keep it from being replaced.
+      for (;;) {
+        const pending = this.refreshVoice.get(entry);
+        if (!pending) break;
+        await abortable(pending.done, signal);
+      }
+      // Opened untimed, so the seat bounds it: a late one fails only the seat.
+      const late = new AbortController();
+      const timer = setTimeout(
+        () => late.abort(new Error("Goose did not open its session in time")),
+        VOICE_STOP_TIMEOUT_MS,
+      );
+      held = await entry.sessions
+        .retain(
+          channelId,
+          AbortSignal.any([signal, late.signal]),
+          sessionTitle(entry.name, channelId),
+        )
+        .finally(() => clearTimeout(timer));
+    } catch (error) {
+      this.voiceSeats.delete(abort);
+      throw error;
+    }
+    let media: Awaited<ReturnType<typeof openVoice>> | undefined;
+    let preparing: Promise<void> | undefined;
+    let installing: Promise<unknown> | undefined;
+    let openingDone!: () => void;
+    const opened = new Promise<void>((resolve) => {
+      openingDone = resolve;
+    });
+    let closing: Promise<void> | undefined;
+    const close = () => {
+      if (closing) return closing;
+      signal.removeEventListener("abort", onAbort);
+      abort.abort();
+      closing = (async () => {
+        await opened;
+        // A session still on voice's instructions never runs typed work: a
+        // clear that did not finish is owed, and its next turn runs it first.
+        // goose may apply writes out of order, so what is owed waits for each
+        // this seat sent: a late refresh before the next one, an install
+        // before its clear. One that is late is waited for again, never sent
+        // beside a later write.
+        let clearing: Promise<unknown> | undefined;
+        const refresh = preparing;
+        const install = installing;
+        let owed = refresh
+          ? async () => {
+              clearing ??= Promise.allSettled([refresh, install])
+                .then(
+                  () =>
+                    install &&
+                    held.process.request(
+                      "_goose/unstable/session/system-prompt/set",
+                      {
+                        sessionId: held.sessionId,
+                        mode: "append",
+                        key: "buzz-voice",
+                        text: "",
+                      },
+                    ),
+                )
+                .catch((error: unknown) => {
+                  clearing = undefined;
+                  throw error;
+                });
+              // Untimed, as a timed request that ran late would stop the process.
+              await seatBound(
+                clearing,
+                install
+                  ? "Goose did not clear its voice instructions in time"
+                  : "Goose did not update its instructions in time",
+              );
+            }
+          : undefined;
+        try {
+          await media?.close();
+          // Before admission, the busy task belongs to typed work. Canceling
+          // this opening must release its lease without waiting for that task.
+          if (!owed) return;
+          held.interrupt();
+          await held.externalIdle();
+          await owed().then(
+            () => (owed = undefined),
+            () => undefined,
+          );
+        } finally {
+          held.release(owed);
+          this.voiceSeats.delete(abort);
+          for (const pending of this.refreshVoice.keys())
+            this.refreshVoiceProcess(pending);
+        }
+      })();
+      return closing;
+    };
+    const onAbort = () => {
+      void close();
+      if (!seat.signal.aborted) seat.ended(new Error("Goose voice stopped"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      // Who the agent is reaches the voice model too, not just delegated work.
+      const memory = await this.core(agent.key, signal);
+      const instructions = [
+        `You are ${agent.name}.`,
+        entry.config.instructions.trim()
+          ? `<agent-instructions>\n${entry.config.instructions.trim()}\n</agent-instructions>`
+          : "",
+        entry.team.trim(),
+        memory ? coreMemorySection(memory) : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      await abortable(held.idle(), signal);
+      signal.throwIfAborted();
+      held.reserve();
+      await held.select();
+      // Delegated work runs on this session's prompt, which only a typed
+      // turn would otherwise bring up to date.
+      preparing = held.prepare();
+      await seatBound(
+        preparing,
+        "Goose did not update its instructions in time",
+      );
+      signal.throwIfAborted();
+      entry.contexts.set(channelId, { channel: channelId, topLevel: true });
+      installing = held.process.request(
+        "_goose/unstable/session/system-prompt/set",
+        {
+          sessionId: held.sessionId,
+          mode: "append",
+          key: "buzz-voice",
+          text: `Voice work acts for owner ${agent.owner}. Buzz tools default to room ${channelId} at top level. Answer delegated spoken requests in a few plain spoken sentences as your final answer; the voice model speaks it. Do not use send merely to repeat that spoken answer.`,
+        },
+      );
+      await seatBound(
+        installing,
+        "Goose did not install its voice instructions in time",
+      );
+      signal.throwIfAborted();
+      media = await openVoice(
+        held.process,
+        held.sessionId,
+        {
+          ...seat,
+          signal,
+          ended: (error) => {
+            void close();
+            seat.ended(error);
+          },
+        },
+        instructions,
+        (run) => this.voiceSettings.start(signal, run),
+      );
+      signal.throwIfAborted();
+      openingDone();
+      return { input: media.input, close };
+    } catch (error) {
+      openingDone();
+      await close();
+      throw error;
+    }
+  }
+  private reads(key: AgentKey) {
+    return (
+      this.conversationReads?.(key) ??
+      ownerReads(this.relay(key), pubkeyOf(key))
+    );
   }
   private readonly unfollow: (() => void) | undefined;
   private synced: readonly Agent[] = [];
@@ -320,6 +591,19 @@ export class GooseRuntime {
       sessions,
       standaloneSessions(this.agentStore, "goose", agent).list(),
     );
+  }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const [, saved] of localSessions(this.storage, agent).list()) {
+      const bound = boundSession(saved);
+      if (!bound || bound === "malformed") continue;
+      const binding = parseBinding(bound.value);
+      if (binding && !ids.has(bound.session))
+        ids.set(bound.session, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
   }
 
   /** What each of the agent's sessions started with. */
@@ -473,6 +757,11 @@ export class GooseRuntime {
   }
 
   /** Conversations each agent has a session for, for its status view. */
+  /** What each of the agent's running processes loaded of goose's own
+   * extensions when it started. */
+  nativeMcp(agent: AgentKey) {
+    return this.agents.get(agent)?.goose.natives() ?? [];
+  }
   sessions(agent: AgentKey) {
     let view = this.views.get(agent);
     if (!view) {
@@ -522,9 +811,22 @@ export class GooseRuntime {
   }
   /** The community's current name and kind for a channel, if it lists it. */
   channelLabel(agent: AgentKey, channelId: string) {
-    return ownerReads(this.relay(agent), pubkeyOf(agent))?.channelLabel(
-      channelId,
-    );
+    return ownerLabel(this.reads(agent), channelId);
+  }
+  /** The conversations among `rows` its owner can read. */
+  readableRows<T extends Readonly<{ channelId: string; community?: true }>>(
+    agent: AgentKey,
+    rows: readonly T[],
+  ) {
+    return ownerRows(rows, this.reads(agent));
+  }
+  /** The turns of `place` its owner can read. */
+  readableTurns<T extends TranscriptTurn>(
+    agent: AgentKey,
+    place: Readonly<{ channelId: string; community?: true }>,
+    turns: readonly T[],
+  ) {
+    return ownerTurns(turns, this.reads(agent), place);
   }
   subscribe(listener: () => void) {
     this.listeners.add(listener);
@@ -619,6 +921,7 @@ export class GooseRuntime {
       team,
       model,
       effort,
+      route: chooseModel,
       synced,
       workingUntil,
       current,
@@ -626,6 +929,7 @@ export class GooseRuntime {
       ignored,
       signal,
       step,
+      action,
       acknowledged,
       accepted,
       superseded,
@@ -656,8 +960,10 @@ export class GooseRuntime {
             agent,
             signal,
             channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
+            undefined,
+            () => this.reads(agent.key),
           )
-        : ownerReads(this.relay(agent.key), agent.pubkey);
+        : this.reads(agent.key);
       if (ready) {
         signal.throwIfAborted();
         if (current && !current()) return ignored?.();
@@ -687,10 +993,7 @@ export class GooseRuntime {
       entry.handle = agent;
       entry.team = team ?? "";
     }
-    const event =
-      trigger.type !== "mention" ? wakeAnchor(trigger) : trigger.event;
-    const channel =
-      channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1] ?? undefined;
+    const channel = turnChannel(trigger, delivery);
     if (!channel) return;
     // Where it answers needs the channel's kind, which a reconnecting
     // community, or one still listing its channels, does not know yet: it
@@ -702,6 +1005,7 @@ export class GooseRuntime {
       signal,
       channel,
       "This turn",
+      () => this.reads(agent.key),
     );
     signal.throwIfAborted();
     if (current && !current()) return ignored?.();
@@ -712,8 +1016,10 @@ export class GooseRuntime {
       channel,
       signal,
     );
-    const topLevel = solo || wake?.topLevel === true;
-    if (wake && !wakeLands(wake, topLevel)) return ignored?.();
+    // Where the host placed it; this harness has no rules of its own.
+    const turn = turnOf(trigger, delivery, channel, solo);
+    if (!turn) return ignored?.();
+    const { event, topLevel } = turn;
     const gateway = offered && (await this.routed(entry, offered));
     if (offered && !admittedDeferred) signal.throwIfAborted();
     // A wake run without the gateway says so beside its prompt in Activity:
@@ -861,6 +1167,7 @@ export class GooseRuntime {
             ? channel
             : (threadReference(event)?.rootId ?? event.id),
           ...(step ? { step } : {}),
+          ...(action ? { action } : {}),
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
@@ -879,13 +1186,20 @@ export class GooseRuntime {
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {}),
           // A pick runs on its own level; a synced one is checked.
-          ...(synced?.effort && !model && !effort
+          ...(synced?.effort && !model && !effort && !chooseModel
             ? { kept: synced.effort }
             : {}),
         };
         if (gateway) {
+          // A forwarded turn always starts one: its route chooses now.
+          const chosen = chooseModel ? await chooseModel() : {};
+          if (!chosen) {
+            delivered = Promise.resolve({ ok: true, undelivered: true });
+            return;
+          }
           delivered = this.forwarded(entry, agent.key, key, gateway, {
             ...options,
+            ...chosen,
             activity: { ...activity, current: valid },
             prompt: async (fresh) => {
               if (!valid()) return undefined;
@@ -909,6 +1223,7 @@ export class GooseRuntime {
         }
         delivered = entry.sessions.deliver(key, text, shown, {
           ...options,
+          ...(chooseModel ? { route: chooseModel } : {}),
           ...activity,
           ...(wake ? { current } : {}),
           // Built again as it is handed over: a wake, to read what is
@@ -1332,6 +1647,16 @@ export class GooseRuntime {
     // it, as an ordinary message is.
     let shown: number | undefined;
     let systemPrompt = "";
+    // The MCP setup this turn's goose would start a session on.
+    let printed: string | undefined;
+    const print = async (goose: GooseProcess) =>
+      (printed = await mcpPrint(
+        goose,
+        pubkeyOf(agent),
+        mcpId(entry),
+        strictMcp(entry),
+        startList(entry.config).enabledInherited,
+      ));
     const { activity } = turn;
     const done = forwardedTurn(
       {
@@ -1344,18 +1669,24 @@ export class GooseRuntime {
               ? AbortSignal.any([signal, turn.signal])
               : signal,
           ),
-        start: async (env, onProcess) =>
-          GooseProcess.start(desktop.spawn, {
+        start: async (env, onProcess) => {
+          const goose = await GooseProcess.start(desktop.spawn, {
             cwd: await workspace(),
             env,
             // Its Buzz tools' server counts in the pool sessions share.
             serve: entry.sessions.pooled((handler) => this.serve(handler)),
             onProcess,
-            // Acts as the agent, as its ordinary goose does.
+            // Acts as the agent, with its variables, as its ordinary goose
+            // does.
             ...(entry.handle && {
               agent: { pubkey: entry.handle.pubkey, relay: entry.handle.relay },
+              secrets: ["agent-env"],
             }),
-          }),
+          });
+          // Unread, no session resumes and a new one keeps no print.
+          await print(goose).catch(() => undefined);
+          return goose;
+        },
         launch: async () => {
           // A conversation given its own folder runs there.
           const launched = await this.launch(
@@ -1367,6 +1698,7 @@ export class GooseRuntime {
           return {
             cwd: await absolute(desktop.resolveDirectory, launched.workspace),
             systemPrompt,
+            mcp: launched.mcp,
           };
         },
         tools: entry.tools,
@@ -1375,7 +1707,15 @@ export class GooseRuntime {
         conversation: key,
         tags: sessionTags(agent, held ? key : undefined),
         ...(turn.title ? { title: turn.title } : {}),
-        ...(held?.saved ? { load: held.saved } : {}),
+        ...(held?.saved
+          ? {
+              load: held.saved,
+              resumes: async () =>
+                !!printed &&
+                !!held.saved &&
+                startedOn(this.storage, held.saved, printed),
+            }
+          : {}),
         prompt: async (fresh) => {
           const prompt = await turn.prompt(fresh);
           shown = prompt?.shown;
@@ -1385,6 +1725,7 @@ export class GooseRuntime {
         // Kept as an ordinary new session's is, for the Prompts tab.
         started: (id) => {
           running(id);
+          if (printed) savePrint(this.storage, id, printed);
           void this.prompts(agent).save(
             id,
             [{ label: "", text: systemPrompt }],
@@ -1535,12 +1876,9 @@ export class GooseRuntime {
     admitted?: string,
     current = () => true,
   ) {
-    const snapshot = this.relay(agent.key)?.snapshot();
-    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
-    const summary =
-      session?.channels.list().channels.find((item) => item.id === channelId) ??
-      session?.channels.get?.(channelId);
-    const dm = summary?.channelType === "dm";
+    const reads = this.reads(agent.key);
+    const summary = await reads?.channel(channelId);
+    const dm = summary?.dm === true;
     const thread = threadReference(event);
     const rootId = thread?.rootId ?? event.id;
     // A Solo chat is one conversation, as a DM is.
@@ -1564,18 +1902,13 @@ export class GooseRuntime {
     const owner = entry.handle?.owner;
     // Keyed as its session launches: a community session has no folder of
     // its own, whatever folder the chat kept.
-    const folder = session ? this.folder(agent.key, key) : undefined;
+    const folder = reads ? this.folder(agent.key, key) : undefined;
     const chosen = this.installed(entry, channelId, key);
+    const ownerCanvas = reads?.canvas;
     const reading = solo
       ? readCanvas(
-          session && owner
-            ? () =>
-                ownerCanvas(
-                  session.canvas,
-                  owner,
-                  channelId,
-                  session.channelWrites.startingCanvas(channelId),
-                )
+          ownerCanvas && owner
+            ? () => ownerCanvas(channelId, owner)
             : undefined,
         ).then(
           (read) => read && project(read.text, worksElsewhere(folder, chosen)),
@@ -1583,16 +1916,16 @@ export class GooseRuntime {
       : Promise.resolve(undefined);
     const threadRead = (thread || (resumed && !dm)) && !topLevel;
     let earlier: readonly EventData[] = [];
-    if (session && (thread || dm || topLevel || resumed))
+    if (reads && (thread || dm || topLevel || resumed))
       try {
-        const events = await session.read(
+        const events = await reads.read(
           threadRead
             ? [
                 { ids: [rootId], "#h": [channelId], limit: 1 },
                 { kinds: CHAT, "#h": [channelId], "#e": [rootId], limit: 200 },
               ]
             : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-          { signal: AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS) },
+          AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS),
         );
         earlier = events
           .filter(
@@ -1613,7 +1946,6 @@ export class GooseRuntime {
       (item) =>
         item.created_at > seen && (!seen || item.pubkey !== agent.pubkey),
     );
-    const reads = ownerReads(this.relay(agent.key), agent.pubkey);
     const signingAuthority = reads?.workflowAuthority();
     const [names, canvas] = await Promise.all([
       readAuthorNames(
@@ -1628,6 +1960,12 @@ export class GooseRuntime {
       scope === "community" && admitted && current()
         ? entry.project.preview(channelId, solo ? loadedProject : NO_PROJECT)
         : loadedProject;
+    const projectContext = [
+      turnProject?.section,
+      referencedSkills(event, owner, agent.pubkey),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     return {
       key,
       event,
@@ -1652,7 +1990,7 @@ export class GooseRuntime {
       total: earlier.length + 1,
       ...(signingAuthority ? { signingAuthority } : {}),
       names,
-      ...(turnProject ? { project: turnProject.section } : {}),
+      ...(projectContext ? { project: projectContext } : {}),
       ...(scope === "community" && turnProject
         ? { acceptProject: () => entry.project.resolve(channelId, turnProject) }
         : {}),
@@ -1690,6 +2028,7 @@ export class GooseRuntime {
         undefined,
         () => entry.handle,
         () => compactAt(entry.config.compactAt),
+        () => this.voiceSettings.enabled,
       ),
       tools: undefined as unknown as ToolServer,
       retiring: new Set(),
@@ -1701,7 +2040,12 @@ export class GooseRuntime {
     };
     // Every session of the agent shares them, so they read the settings, the
     // handle and the conversation's place as they are when called.
-    const tools: ToolServer = async (conversation, message, workSignal) => {
+    const tools: ToolServer = async (
+      conversation,
+      message,
+      workSignal,
+      contextTokens,
+    ) => {
       const handle = entry.handle;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
@@ -1710,6 +2054,11 @@ export class GooseRuntime {
         conversation &&
         !entry.forwarding.has(conversation) &&
         entry.sessions.current(conversation);
+      const turn =
+        current &&
+        (() => {
+          if (!current()) throw new Error("The Goose turn has ended");
+        });
       const signal = AbortSignal.any([
         entry.lifetime.signal,
         workSignal ?? AbortSignal.abort(new Error("The turn has ended")),
@@ -1719,11 +2068,11 @@ export class GooseRuntime {
         appClient(handle, {
           signal,
           callSignal: signal,
-          ...(current && {
-            check: () => {
-              if (!current()) throw new Error("The Goose turn has ended");
-            },
-          }),
+          // Operation-backed tools need a native call. A forwarded turn's
+          // session runs outside `sessions`, so it gets neither.
+          ...(turn && { check: turn, nativeCall: turn }),
+          // Each message it posts carries its session's context size.
+          contextTokens: () => contextTokens,
           // Its pre-tool check reviews every call, Buzz's extension included.
           nativeToolGate: true,
           // Read from the process hosting the session, which it never starts.
@@ -1743,6 +2092,7 @@ export class GooseRuntime {
           signingAuthority: relayKeyOf(
             ownerReads(this.relay(agent), pubkeyOf(agent)),
           ),
+          searchFrom: this.relay(agent)?.snapshot().session.searchFrom,
           read: (path) => {
             // Relative to where the conversation's session runs. While Buzz
             // reconnects, that is the folder its session started in.
@@ -1761,7 +2111,7 @@ export class GooseRuntime {
                 )
               : this.desktop.readFile(path, { cwd });
           },
-          memories: (slug) => this.memories(agent, slug),
+          memories: (slug, strong) => this.memories(agent, slug, strong),
           remembered: () => this.forget(agent),
         });
       const context = (conversation && entry.contexts.get(conversation)) || {};
@@ -1794,6 +2144,7 @@ export class GooseRuntime {
         protection,
         () => entry.handle,
         () => compactAt(entry.config.compactAt),
+        () => this.voiceSettings.enabled,
       );
       const worker = entry.worker;
       const { stopping } = entry;
@@ -1809,7 +2160,19 @@ export class GooseRuntime {
       tools,
       process: { get },
       store: localSessions(this.storage, agent),
-      started: (session, text, title, conversation, wake) => {
+      started: (session, text, title, conversation, wake, _resumed, goose) => {
+        // What a forwarded turn checks before it resumes this session.
+        if (goose)
+          void mcpPrint(
+            goose,
+            pubkeyOf(agent),
+            mcpId(entry),
+            strictMcp(entry),
+            startList(entry.config).enabledInherited,
+          ).then(
+            (print) => savePrint(this.storage, session, print),
+            () => undefined,
+          );
         void this.prompts(agent).save(session, [{ label: "", text }], {
           at: Date.now(),
           title: title ?? "",
@@ -1824,7 +2187,10 @@ export class GooseRuntime {
           );
       },
       tags: (conversation) => sessionTags(agent, conversation),
-      onChange: () => this.notify(),
+      onChange: () => {
+        this.notify();
+        this.refreshVoiceProcess(entry);
+      },
       // Read as each turn starts, so a change needs no restart.
       choice: () => this.choice(entry),
       // The prompt's other parts, its instructions, team, name, core memory
@@ -1837,6 +2203,9 @@ export class GooseRuntime {
           entry.config.provider.trim() ? 0 : this.defaultsRevision,
           entry.config.workspace,
           entry.config.scope,
+          // A session starts its MCP servers once: a new list needs a new one.
+          mcpId(entry),
+          mcpGeneration(pubkeyOf(agent)),
           addedKey(this.added()),
         ]),
       launch: (conversation) => this.launch(agent, entry, conversation),
@@ -1848,7 +2217,8 @@ export class GooseRuntime {
   private choice(entry: Entry) {
     return {
       provider: entry.config.provider.trim(),
-      model: entry.config.model.trim(),
+      // A saved model route picks per turn; the process starts on the default.
+      model: launchModel(entry.config.model.trim()),
       effort: entry.config.effort,
     };
   }
@@ -1868,6 +2238,7 @@ export class GooseRuntime {
       : workspace;
     return {
       workspace: cwd,
+      mcp: await this.mcp(entry),
       systemPrompt: systemPrompt({
         scope,
         cwd,
@@ -1887,23 +2258,43 @@ export class GooseRuntime {
     };
   }
 
+  /** The agent's MCP servers for a new session, values included. A
+   * protected agent's sessions, and those of one whose list is paused, are
+   * strict: only the Buzz tools. */
+  private async mcp(entry: Entry): Promise<AcpMcp> {
+    const handle = entry.handle;
+    if (strictMcp(entry) || !handle)
+      return { servers: [], enabledInherited: [], strict: true };
+    // goose's own extensions are known only once it runs: the session
+    // matches the names turned on against them.
+    const list = startList(entry.config);
+    const values = list.servers.length ? await mcpValues(handle.pubkey) : {};
+    return {
+      ...list,
+      servers: acpServers(list, values),
+      onFailures: (failed) =>
+        reportMcpFailures(handle.pubkey, list, failed, values),
+    };
+  }
+
   /** The agent's memory, or only entry `slug`, as the owner's reads of its
    * community give it: it is encrypted to the owner, so no agent key is
    * needed. */
-  private memories(agent: AgentKey, slug?: string) {
+  private memories(agent: AgentKey, slug?: string, strong?: boolean) {
     const pubkey = pubkeyOf(agent);
-    const reads = ownerReads(this.relay(agent), pubkey);
+    const reads = this.reads(agent);
     if (!reads) return Promise.reject(new Error("Buzz is not connected"));
     return this.memoryReads.read(
       reads,
       pubkey,
       AbortSignal.timeout(READ_TIMEOUT_MS),
       slug,
+      strong,
     );
   }
   private forget(agent: AgentKey) {
     const pubkey = pubkeyOf(agent);
-    const reads = ownerReads(this.relay(agent), pubkey);
+    const reads = this.reads(agent);
     if (reads) this.memoryReads.forget(reads.connection, pubkey);
   }
 }

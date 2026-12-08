@@ -93,6 +93,7 @@ test("closing a heading's dialog with the mouse leaves its menu button visible",
 }) => {
   await page.goto(app.origin);
   await openPage(page, "Messages");
+  await page.locator('summary[aria-label="Work"]').hover();
   const more = page.getByRole("button", {
     name: "More actions for Work",
     exact: true,
@@ -148,7 +149,13 @@ test.describe("passive channel removal", () => {
     },
   ])
     test(title, async ({ page, app }) => {
-      await page.setViewportSize({ width: 1100, height: 430 });
+      // Cards clip at seven rows, so the Solo chats no longer fill the list.
+      // Without the contributed Solo rows, a shorter window keeps the list
+      // scrolled far enough to move Work's heading out of view.
+      await page.setViewportSize({
+        width: 1100,
+        height: keepViewport ? 430 : 360,
+      });
       const fixture = soloRemoval
         ? "?solo-region-fixture&compose-workspaces"
         : "?solo-region-fixture";

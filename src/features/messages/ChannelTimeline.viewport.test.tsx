@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
 import { ChannelTimeline } from "./ChannelTimeline";
+import { TypingIndicator } from "./TypingIndicator";
 import styles from "./Messages.module.css";
 import { createRelaySession } from "../relay/session";
 import { writeView } from "../../shared/view-state";
@@ -35,7 +36,13 @@ function RecordedTyping({ session }: { session: RelaySession }) {
   return null;
 }
 /** A message's live bubble registers presence in the conversation's store. */
-function LiveBubble({ session }: { session: RelaySession }) {
+function LiveBubble({
+  session,
+  messageId,
+}: {
+  session: RelaySession;
+  messageId: string;
+}) {
   useActivityTypingReplacement(
     {
       session,
@@ -43,6 +50,9 @@ function LiveBubble({ session }: { session: RelaySession }) {
       threadRootId: undefined,
       pubkey: "agent",
       presence: true,
+      messageId,
+      requestId: messageId,
+      liveBubble: true,
     },
     true,
   );
@@ -63,10 +73,14 @@ vi.mock("virtua", async () => {
     Virtualizer: forwardRef(function Virtualizer(
       {
         children,
+        data = [],
         shift,
         cache,
       }: {
-        children: import("react").ReactNode;
+        children:
+          | import("react").ReactNode
+          | ((row: unknown, index: number) => import("react").ReactNode);
+        data?: readonly unknown[];
         shift: boolean;
         cache?: unknown;
       },
@@ -89,7 +103,7 @@ vi.mock("virtua", async () => {
       );
       return (
         <ol aria-label="Virtualized messages" data-shift={shift}>
-          {children}
+          {typeof children === "function" ? data.map(children) : children}
         </ol>
       );
     }),
@@ -351,12 +365,20 @@ it.each([1, 4])(
 );
 
 it.each([
-  [false, false],
-  [true, false],
-  [true, true],
+  ["no row showing the agent", false, undefined, "Reading notes.txt"],
+  // A row that names no message keeps the cue's step to itself, even once the
+  // conversation names its latest message.
+  [
+    "a recorded row showing its steps",
+    true,
+    undefined,
+    "Activity: agent working",
+  ],
+  ["a live bubble on the request", true, "request", "Reading notes.txt"],
+  ["a live bubble on the reply", true, "reply", undefined],
 ])(
-  "keeps ongoing typing in the reply group after completed history (replaced=%s, presented=%s)",
-  (replaced, presented) => {
+  "keeps ongoing typing in the reply group after completed history (%s)",
+  (_case, replaced, presented, cue) => {
     const { owner, updates, content } = activityFixture();
     try {
       const history = updates(2);
@@ -371,10 +393,11 @@ it.each([
             scope: "test",
             agent: reply.authorId,
             channelId: "alpha",
-            messageId: "request",
+            messageId: presented ?? "request",
             threadRootId: "request",
             state: "working" as const,
             startedAt: 1,
+            step: { tool: "Read", target: "notes.txt" },
           },
         ],
       };
@@ -389,31 +412,46 @@ it.each([
         <ActivityIndicatorPresentation>
           <TypingPresentation active>
             {replaced && !presented && <RecordedTyping session={queries} />}
-            {presented && <LiveBubble session={queries} />}
+            {presented && (
+              <LiveBubble session={queries} messageId={presented} />
+            )}
             {content(
               [...history, { ...reply, id: "reply", content: "Main reply" }],
               undefined,
               true,
               queries,
             )}
+            {/* What the composer mounts for its screen-reader status. */}
+            <TypingIndicator
+              audience="humans"
+              session={queries}
+              channelId="alpha"
+            />
           </TypingPresentation>
         </ActivityIndicatorPresentation>,
       );
       expect(screen.queryByText("2 completed steps")).toBeNull();
-      if (presented) {
-        // A live bubble elsewhere shows the agent: no conversation cue, and
-        // the reply does not join one.
+      // The composer's status says what the end of the conversation shows.
+      const status = screen.getByRole("status", {
+        name: "Conversation activity",
+      });
+      if (!cue) {
+        // The latest message's live bubble shows the agent: no conversation
+        // cue, and the reply does not join one. A bubble on an earlier
+        // message leaves the cue at the end, like no bubble at all.
         expect(
-          screen.queryByRole("button", { name: /Activity: .*working/ }),
+          screen.queryByRole("button", {
+            name: /^(Activity: .*working|Reading notes\.txt)$/,
+          }),
         ).toBeNull();
+        expect(status).toBeEmptyDOMElement();
         expect(
           screen.getByText("Main reply").closest("li"),
         ).not.toHaveAttribute("data-stack-next", "true");
         return;
       }
-      expect(
-        screen.getByRole("button", { name: /Activity: .*working/ }),
-      ).toBeVisible();
+      expect(screen.getByRole("button", { name: cue })).toBeVisible();
+      expect(status).toHaveTextContent(/^agent is working$/);
       expect(
         view.container.querySelector(
           "[data-conversation-activity] [data-agent-response-preview]",
@@ -454,6 +492,28 @@ it.each([
     }
   },
 );
+
+// Reading watches the history's scroll; the card scrolls in its own layer.
+it("wakes reading when the trailing card's layer scrolls", () => {
+  const { updates, content } = activityFixture();
+  render(
+    cloneElement(content(updates(3)), {
+      trailing: {
+        restHeight: 124,
+        content: () => <article aria-label="Card" />,
+      },
+    }),
+  );
+  const positioned = vi.fn();
+  screen
+    .getByRole("region", { name: "Channel message history" })
+    .addEventListener("reading-positioned", positioned);
+  const layer = screen
+    .getByRole("article", { name: "Card" })
+    .closest(`.${styles.trailingSheet}`);
+  fireEvent.scroll(layer as Element);
+  expect(positioned).toHaveBeenCalled();
+});
 
 it("starts visible and retained steps with author artwork after a hidden predecessor", () => {
   const { owner, updates, content } = activityFixture();
@@ -1268,6 +1328,7 @@ function fillFixture({
   cachedOnly = false,
   recovering = false,
   intro = undefined as ReactNode,
+  restore = undefined as "latest" | "older" | undefined,
 } = {}) {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -1289,6 +1350,12 @@ function fillFixture({
     return frameId;
   });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  // Idle callbacks run with the frames.
+  vi.stubGlobal("requestIdleCallback", (callback: () => void) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.stubGlobal("cancelIdleCallback", (id: number) => frames.delete(id));
   const flush = () =>
     act(() => {
       for (let round = 0; round < 5 && frames.size; round++)
@@ -1309,7 +1376,17 @@ function fillFixture({
     },
     cachedOnly ? { cachedOnly: true } : undefined,
   );
-  let events = [message(viewer, "alpha", "Latest public message", 100)];
+  const latest = message(viewer, "alpha", "Latest public message", 100);
+  let events = [latest];
+  // A revisit restores its saved reading place: the latest message, or the
+  // first older one, which the head lacks and the first page lands.
+  let older: (typeof events)[number] | undefined =
+    restore === "older" ? message(viewer, "alpha", "Older 1", 99) : undefined;
+  if (restore)
+    writeView("fill", "scroll:alpha", {
+      bottom: false,
+      anchor: { id: (older ?? latest).id, y: 0 },
+    });
   let window: ChannelWindow = {
     channelId: "alpha",
     rows: foldMessages("alpha", relay.pubkey, events),
@@ -1325,9 +1402,15 @@ function fillFixture({
   const loadOlder = vi.fn(() => {
     if (!window.loadingOlder) window = { ...window, loadingOlder: true };
   });
+  const cancelOlder = vi.fn();
   const queries = {
     ...owner.session,
-    channels: { ...owner.session.channels, loadOlder, window: () => window },
+    channels: {
+      ...owner.session.channels,
+      loadOlder,
+      cancelOlder,
+      window: () => window,
+    },
     recovery: {
       snapshot: () => recovery,
       subscribe: () => () => {},
@@ -1348,18 +1431,33 @@ function fillFixture({
   return {
     geometry,
     loadOlder,
+    cancelOlder,
     /** An older page lands, or a read ends with the given patch. */
     land(next: Partial<ChannelWindow> = {}) {
       events = [
-        message(viewer, "alpha", `Older ${events.length}`, 100 - events.length),
+        older ??
+          message(
+            viewer,
+            "alpha",
+            `Older ${events.length}`,
+            100 - events.length,
+          ),
         ...events,
       ];
+      older = undefined;
       window = {
         ...window,
         rows: foldMessages("alpha", relay.pubkey, events),
         loadingOlder: false,
         ...next,
       };
+      view.rerender(content());
+      flush();
+    },
+    /** A live message arrives below. */
+    live() {
+      events = [...events, message(viewer, "alpha", "Live", 101)];
+      window = { ...window, rows: foldMessages("alpha", relay.pubkey, events) };
       view.rerender(content());
       flush();
     },
@@ -1374,7 +1472,11 @@ function fillFixture({
 it("a settled reader at the bottom fills a screen with nothing to scroll", () => {
   const h = fillFixture();
   try {
-    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith("alpha");
+    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+      "alpha",
+      expect.any(Number),
+      true,
+    );
   } finally {
     h.dispose();
   }
@@ -1385,7 +1487,11 @@ it("fills past a pending intro and shows it only when verified history reaches i
     intro: <article aria-label="Local introduction">Welcome</article>,
   });
   try {
-    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith("alpha");
+    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+      "alpha",
+      expect.any(Number),
+      true,
+    );
     expect(
       screen.queryByRole("article", { name: "Local introduction" }),
     ).toBeNull();
@@ -1406,15 +1512,36 @@ it("filling reads at most five pages a visit", () => {
   try {
     for (let page = 0; page < 6; page++) h.land();
     expect(h.loadOlder).toHaveBeenCalledTimes(5);
+    // Pages after the first are full.
+    for (const call of h.loadOlder.mock.calls.slice(1))
+      expect(call).toEqual(["alpha", 200, true]);
   } finally {
     h.dispose();
   }
 });
 
-it("filling stops once the history can scroll", () => {
+it("leaving a channel cancels its read-ahead in flight", () => {
+  const h = fillFixture();
+  expect(h.loadOlder).toHaveBeenCalledOnce();
+  h.dispose();
+  expect(h.cancelOlder).toHaveBeenCalledExactlyOnceWith("alpha");
+});
+
+it("leaving after the read-ahead lands cancels nothing", () => {
+  const h = fillFixture();
+  h.land({ hasMore: false });
+  h.dispose();
+  expect(h.cancelOlder).not.toHaveBeenCalled();
+});
+
+it("filling stops once the reader has the prefetch distance above", () => {
   const h = fillFixture();
   try {
-    h.geometry.scrollHeight = 601;
+    // 6 screens above a reader at the bottom of a 600px viewport.
+    h.geometry.scrollHeight = 4200;
+    screen.getByRole("region", {
+      name: "Channel message history",
+    }).scrollTop = 3600;
     h.land();
     expect(h.loadOlder).toHaveBeenCalledOnce();
   } finally {
@@ -1449,14 +1576,52 @@ it.each([
   }
 });
 
-it("does not fill while a saved reading place is restored", () => {
-  writeView("fill", "scroll:alpha", {
-    bottom: false,
-    anchor: { id: "missing", y: 0 },
-  });
-  const h = fillFixture();
+it("reads ahead past a pending saved row without returning the reader to it", () => {
+  const h = fillFixture({ restore: "older" });
   try {
-    expect(h.loadOlder).not.toHaveBeenCalled();
+    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+      "alpha",
+      expect.any(Number),
+      true,
+    );
+    h.geometry.scrollHeight = 2000;
+    viewport.scrollToIndex.mockClear();
+    h.land();
+    // The saved row landed; the reader still follows the latest message.
+    expect(screen.getByText("Older 1")).toBeVisible();
+    expect(viewport.scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
+    expect(viewport.scrollToIndex).not.toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({ align: "start" }),
+    );
+    // Nor does a later update: the landing retired it.
+    viewport.scrollToIndex.mockClear();
+    h.live();
+    expect(viewport.scrollToIndex).not.toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({ align: "start" }),
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
+it("reads ahead for a revisit restored at the bottom, keeping its place", () => {
+  const h = fillFixture({ restore: "latest" });
+  try {
+    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
+      "alpha",
+      expect.any(Number),
+      true,
+    );
+    viewport.scrollToIndex.mockClear();
+    h.land();
+    // The saved message, now behind the landed row, keeps its place.
+    expect(viewport.scrollToIndex).toHaveBeenCalledExactlyOnceWith(1, {
+      align: "start",
+      offset: 0,
+    });
+    expect(h.loadOlder).toHaveBeenCalledTimes(2);
   } finally {
     h.dispose();
   }

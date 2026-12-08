@@ -563,6 +563,7 @@ it.each(["ack", "lost", "read"])(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       },
       operation: { change, status: "uncertain" },
@@ -605,6 +606,7 @@ it.each(["access", "invalid ID"])(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       },
       error:
@@ -633,6 +635,7 @@ it.each(["clear", "dispose"] as const)(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       },
     });
@@ -822,6 +825,7 @@ it.each(["cache", "access"] as const)(
           canManageSolo: false,
           canRemove: false,
           canRemoveOwnedAgent: false,
+          canRemoveDmAgent: false,
           system: false,
         },
         operation: { change, status: "uncertain" },
@@ -838,6 +842,7 @@ it.each(["cache", "access"] as const)(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       });
       await recoverAccess();
@@ -1034,7 +1039,6 @@ it.each([
   "unknown actor",
   "owner target",
   "unknown target",
-  "dm",
   "archived",
   "solo",
   "role edit",
@@ -1054,11 +1058,11 @@ it.each([
   if (failure === "unknown actor") h.setRoles("unknown", "bot");
   if (failure === "owner target") h.setRoles("member", "owner");
   if (failure === "unknown target") h.setRoles("member", "unknown");
-  if (["dm", "archived", "solo"].includes(failure))
+  if (["archived", "solo"].includes(failure))
     h.setEvents([
       h.record(39000, [
         ["d", id],
-        ["t", failure === "dm" ? "dm" : "stream"],
+        ["t", "stream"],
         ...(failure === "archived" ? [["archived", "true"]] : []),
         ...(failure === "solo" ? [["t", SOLO_LABEL]] : []),
       ]),
@@ -1070,6 +1074,54 @@ it.each([
     failure === "role edit" ? change : removeAgent,
   );
   expect(h.sign).not.toHaveBeenCalled();
+});
+function ownedAgentInDm(actor = "member") {
+  const h = ownedAgent(actor);
+  h.setEvents([
+    h.record(39000, [
+      ["d", id],
+      ["t", "dm"],
+    ]),
+    ...h.events().slice(1),
+  ]);
+  return h;
+}
+it.each(["member", "owner"])(
+  "lets a DM %s remove their own verified agent",
+  async (actor) => {
+    const h = ownedAgentInDm(actor);
+    await h.owner.capability.run(id, removeAgent);
+    expect(h.owner.capability.snapshot(id).operation?.status).toBe("confirmed");
+    expect(h.sign.mock.calls[0]?.[0]).toMatchObject({
+      kind: 9001,
+      tags: [
+        ["h", id],
+        ["p", target],
+      ],
+    });
+  },
+);
+it("lets a DM member remove someone else's verified agent", async () => {
+  const h = ownedAgentInDm();
+  h.setProfiles([agentProfile(new Uint8Array(32).fill(3))]);
+  await h.owner.capability.run(id, removeAgent);
+  expect(h.owner.capability.snapshot(id).operation?.status).toBe("confirmed");
+  expect(h.publish).toHaveBeenCalledOnce();
+});
+it("lets no one remove an unverified agent or a person from a DM", async () => {
+  const unverified = ownedAgentInDm("owner");
+  unverified.setProfiles([]);
+  await unverified.owner.capability.run(id, removeAgent);
+  const person = ownedAgentInDm("owner");
+  person.setRoles("owner", "member");
+  person.setProfiles([]);
+  await person.owner.capability.run(id, {
+    pubkey: target,
+    expectedRole: "member",
+    role: "remove",
+  });
+  expect(unverified.sign).not.toHaveBeenCalled();
+  expect(person.sign).not.toHaveBeenCalled();
 });
 it.each(["actor left", "target promoted", "access lost"])(
   "rechecks %s before publishing an owned-agent removal",
@@ -1382,6 +1434,7 @@ it("never offers a transfer to a co-owner", () => {
     canManageSolo: false,
     canRemove: true,
     canRemoveOwnedAgent: false,
+    canRemoveDmAgent: false,
     system: false,
   };
   expect(canTransferOwnership(state, viewer, target, false)).toBe(false);
@@ -1412,6 +1465,7 @@ it("authorizes a system-channel add only for a non-member other than the viewer 
     canManageSolo: false,
     canRemove: true,
     canRemoveOwnedAgent: false,
+    canRemoveDmAgent: false,
     system: true,
   };
   const add = (change: Partial<MemberChange>) => () =>

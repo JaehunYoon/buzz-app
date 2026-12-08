@@ -127,6 +127,8 @@ function communityRefusal(
   return { error: refusal.error, denied: true, admission: refusal.admission };
 }
 const MAX_ERROR_BYTES = 4096;
+export const LEGACY_ARTIFACT_VIEW_ERROR =
+  'artifact must be "current", "history" or "head"';
 /** Only a correlated relay quota reason becomes a shared API cooldown. Local
  * broker concurrency 429 and arbitrary response text must not impersonate it. */
 export function apiFailure(status: number, value: unknown): ApiFailure {
@@ -135,6 +137,8 @@ export function apiFailure(status: number, value: unknown): ApiFailure {
       ? (value as Record<string, unknown>)
       : {};
   const reason = typeof body.error === "string" ? body.error : "";
+  if (status === 400 && reason === LEGACY_ARTIFACT_VIEW_ERROR)
+    return { error: reason };
   if (status === 429 && /^rate-limited: quota exceeded(?:;|$)/.test(reason)) {
     const hint = /^rate-limited: quota exceeded; retry in (\d+)s$/.exec(reason);
     const seconds = hint ? Number(hint[1]) : 60;
@@ -247,11 +251,13 @@ type Ticket = {
   reject(error: Error): void;
   abort(): void;
 };
-/** One host/principal API lane, bounded like the broker's six-request ceiling.
+/** Requests one API lane runs at once, like the browser broker's ceiling. */
+export const API_ACTIVE_LIMIT = 10;
+/** One host/principal API lane, bounded like the broker's ten-request ceiling.
  * Available capacity dispatches immediately; only server cooldowns pause starts.
  * Cooldowns reject queued work rather than spending a read's 10s deadline. */
 export function createApiAdmission() {
-  const activeLimit = 6;
+  const activeLimit = API_ACTIVE_LIMIT;
   const artifactActiveLimit = 4;
   const queuedLimit = 128;
   const artifactQueuedLimit = 120;
@@ -405,13 +411,20 @@ export async function admittedApiRequest(
     body: unknown,
     status: number,
   ) => string | Pick<ApiFailure, "error" | "code"> | undefined,
+  migrationWrite = false,
 ): Promise<Response> {
   return lane.run(
     async () => {
       const response = await request();
       if (response.ok) return response;
       const failure = await readApiFailure(response, reason);
-      if (failure.quota === "api" && failure.retryAfterMs !== undefined)
+      // The relay adds Retry-After to the migration budget's refusals. The
+      // shared API quota response has no such header, even for a tagged write.
+      if (
+        failure.quota === "api" &&
+        failure.retryAfterMs !== undefined &&
+        !(migrationWrite && response.headers.has("retry-after"))
+      )
         lane.pause(failure.retryAfterMs);
       const headers = new Headers(response.headers);
       headers.delete("content-length");

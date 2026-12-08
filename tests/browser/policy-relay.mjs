@@ -17,8 +17,10 @@ export function policyRelay({
   pending,
   discovery,
   acceptPublication,
+  newChatCreation = false,
   latencyMs = 0,
   holdOlder = true,
+  holdThreadPages = false,
   // Release each held older page after this delay instead of on demand.
   olderPageDelayMs = null,
 }) {
@@ -280,7 +282,9 @@ export function policyRelay({
           filters[1].kinds[0] === 40099
         ) {
           expect(filters[1]["#h"]).toEqual(filters[0]["#h"]);
-          const parts = await Promise.all(
+          // Returned, not awaited: a part held and then cancelled by the app
+          // is consumer cancellation, not a fault (see the presence hold).
+          return Promise.all(
             filters.map((filter) =>
               api.fetch(url, {
                 ...init,
@@ -288,34 +292,15 @@ export function policyRelay({
                 [REQUEST_PART]: true,
               }),
             ),
-          );
-          const failed = parts.find((response) => !response.ok);
-          if (failed) return failed;
-          return Response.json(
-            (
-              await Promise.all(parts.map((response) => response.json()))
-            ).flat(),
-          );
-        }
-        if (filters.length === 2 && filters[1].depth_limit) {
-          const [root, replies] = filters;
-          expect(root).toEqual({
-            ids: replies["#e"],
-            "#h": replies["#h"],
-            limit: 1,
+          ).then(async (parts) => {
+            const failed = parts.find((response) => !response.ok);
+            if (failed) return failed;
+            return Response.json(
+              (
+                await Promise.all(parts.map((response) => response.json()))
+              ).flat(),
+            );
           });
-          expect(replies.kinds.toSorted((a, b) => a - b)).toEqual([
-            9, 40002, 40008,
-          ]);
-          for (const filter of filters)
-            report.queries.push({
-              community: communityOf(url),
-              filter,
-              at: performance.now(),
-            });
-          return Response.json(
-            filters.flatMap((filter) => answer(communityOf(url), filter)),
-          );
         }
         if (filters.length === 2 && filters[1].kinds?.includes(13534)) {
           // Identity archive consent: the target's profile plus the relay roster.
@@ -333,54 +318,46 @@ export function policyRelay({
             filters.flatMap((filter) => answer(communityOf(url), filter)),
           );
         }
-        if (filters.length === 2 && filters[1].kinds?.includes(30315)) {
-          // Byline profiles with the statuses their rows show.
-          const [names, statuses] = filters;
-          expect(names).toEqual({
-            kinds: [0],
-            authors: expect.any(Array),
-            limit: expect.any(Number),
-          });
-          expect(statuses).toEqual({
-            kinds: [30315],
-            "#d": ["general"],
-            authors: expect.any(Array),
-            limit: statuses.authors.length,
-          });
-          expect(statuses.authors.length).toBeLessThanOrEqual(100);
-          expect(
-            statuses.authors.every((id) => names.authors.includes(id)),
-          ).toBe(true);
-          const community = communityOf(url);
-          for (const filter of filters)
-            report.queries.push({ community, filter, at: performance.now() });
-          const result = filters.flatMap((filter) => answer(community, filter));
-          return names.authors.some((id) => heldAuthors.has(id))
-            ? holdProfile(result)
-            : Response.json(result);
-        }
         if (filters.length === 2 && filters[0].kinds?.includes(39000)) {
-          // Exact channel authority lookup, distinct from sidebar preferences.
+          // Exact authority lookup or fresh write preflight, not sidebar preferences.
           const ids = filters[0]["#d"];
           expect(Array.isArray(ids)).toBe(true);
           expect(ids.length).toBeGreaterThan(0);
           expect(ids.length).toBeLessThanOrEqual(128);
           expect(new Set(ids).size).toBe(ids.length);
-          expect(filters).toEqual([
-            {
-              kinds: [39000],
-              authors: [relayAuthor],
-              "#d": ids,
-              limit: ids.length + 1,
-            },
-            {
-              kinds: [39002],
-              authors: [relayAuthor],
-              "#d": ids,
-              "#p": [viewer],
-              limit: ids.length + 1,
-            },
-          ]);
+          if (filters[0].consistency === "strong" && !filters[1]["#p"])
+            expect(filters).toEqual(
+              [39000, 39002].map((kind) => ({
+                kinds: [kind],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: 1,
+                consistency: "strong",
+              })),
+            );
+          else {
+            const consistency =
+              newChatCreation && filters[0].consistency === "strong"
+                ? { consistency: "strong" }
+                : {};
+            expect(filters).toEqual([
+              {
+                kinds: [39000],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: ids.length + 1,
+                ...consistency,
+              },
+              {
+                kinds: [39002],
+                authors: [relayAuthor],
+                "#d": ids,
+                "#p": [viewer],
+                limit: ids.length + 1,
+                ...consistency,
+              },
+            ]);
+          }
           const community = communityOf(url);
           for (const filter of filters)
             report.queries.push({ community, filter, at: performance.now() });
@@ -534,6 +511,12 @@ export function policyRelay({
         }
         const filter = filters[0],
           community = communityOf(url);
+        if (
+          newChatCreation &&
+          filter.artifact === "current" &&
+          filter.kinds?.includes(45010)
+        )
+          return Response.json([]);
         report.queries.push({ community, filter, at: performance.now() });
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([
@@ -587,12 +570,12 @@ export function policyRelay({
         // sidebar preview that happens to contain that channel.
         const scope = filter.kinds?.includes(39002)
           ? "roster"
-          : filter.kinds?.includes(9)
-            ? filter.until === undefined
-              ? filter["#h"]?.length === 1 && filter.top_level === true
+          : filter.kinds?.includes(9) && filter.top_level === true
+            ? filter.until !== undefined
+              ? `older:${channel}`
+              : filter["#h"]?.length === 1
                 ? channel
                 : undefined
-              : `older:${channel}`
             : undefined;
         const quota = scope && `${community}/${scope}`;
         if (quotas.has(quota)) {
@@ -643,19 +626,32 @@ export function policyRelay({
           filter.authors?.some((id) => heldAuthors.has(id))
         )
           return holdProfile(result);
+        // An older page's aux closure, read apart from its rows, is not held.
+        // A thread window page carries aux too, but it is the page itself.
         if (
           filter.search === undefined &&
           filter.until !== undefined &&
-          holdOlder
+          (filter.thread_window
+            ? holdThreadPages || olderPageDelayMs !== null
+            : holdOlder && (!filter.include_aux || filter.include_summaries))
         )
           return new Promise((resolve, reject) => {
-            const abort = () => reject(init.signal.reason);
+            const abort = () => {
+              // A read the app cancels is no longer pending.
+              const index = pending.indexOf(receipt);
+              if (index >= 0) pending.splice(index, 1);
+              reject(init.signal.reason);
+            };
             init.signal.addEventListener("abort", abort, { once: true });
             const receipt = {
               community,
               channel,
               filter,
               events: result.filter((event) => event.kind === 9),
+              // The app abandoned the read, such as a cancelled read-ahead.
+              get closed() {
+                return init.signal.aborted;
+              },
               release() {
                 init.signal.removeEventListener("abort", abort);
                 resolve(Response.json(result));
@@ -792,8 +788,10 @@ export function policyRelay({
                 expect(filter["#p"]).toEqual([viewer]);
                 expect(filter["#h"]).toBeUndefined();
                 expect(filter.limit).toBeUndefined();
+                // Live only, allowing for an agent's clock running behind
+                // (`OBSERVER_SKEW_SECS` in live.ts, which plain Node can't load).
                 expect(filter.since).toBeGreaterThanOrEqual(
-                  Math.floor(Date.now() / 1000) - 1,
+                  Math.floor(Date.now() / 1000) - 300 - 1,
                 );
               }
             }

@@ -39,9 +39,13 @@ while the app runs.
 
 **Treat every specific as unstable.** The API is a preview tied to the host
 version, nothing is promised across versions, and the author types are versioned
-`0.0.0-preview.1`. The code is the reference: the author types in
+`0.0.0-preview.2`. The code is the reference: the author types in
 [`src/plugins/author.ts`](../src/plugins/author.ts) and the bundled plugins in
 `src/bundled/`.
+
+A plugin that needs a newer host can say so: a manifest's `minBuzzVersion` stops
+an older Buzz from installing it or updating to it (see the
+[authoring guide](plugin-authoring-guide.md#contract-rules)).
 
 Some parts change less often than others:
 
@@ -51,7 +55,8 @@ Some parts change less often than others:
   Home and Settings.
 - **In between:** decisions, and renderers for links and code blocks.
 - **Expect breakage:** the relay session read model, conversation contributions,
-  sidebar sections and rows, the Solo region and backdrops, agent hooks and the
+  sidebar sections and rows, the conversation in view (`conversationFocus`),
+  the Solo region and backdrops, agent hooks and the
   harness kit, artifact storage, the plugin installer, federated identity, the
   browser view, and where pages and panels are placed.
 
@@ -65,6 +70,11 @@ relay, and reach your machine through the app. The manifest's access list
 the host can wire it up. It isn't a boundary, and a plugin that wants to get
 around it can. Install only plugins from authors you'd trust with your account
 and your computer.
+
+By default, unsigned plugins can run and supplied signatures are always verified.
+Set `BUZZ_REQUIRE_PLUGIN_SIGNATURES=1` to require signatures, or use a
+[plugin trust file](plugin-trust.md) to allow only signed plugins from specific
+publishers. Manage the file with `buzzodz plugin trust`.
 
 Being in the same process also means a React error boundary can't contain an
 infinite loop or undo a side effect. If a plugin freezes startup, launch with

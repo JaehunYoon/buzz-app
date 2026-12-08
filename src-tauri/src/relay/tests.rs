@@ -834,6 +834,10 @@ fn isolated_agent_ipc_probe() {
             serde_json::json!({"community": "https://relay.test", "event": {"id": "bad"}}),
         ),
         (
+            "relay_agent_control",
+            serde_json::json!({"community": "https://relay.test", "agent": public, "payload": {"type": "cancel_turn", "channelId": "c", "requestId": "bad"}}),
+        ),
+        (
             "relay_agent_log_proof",
             serde_json::json!({"community": "https://relay.test", "target": {"id": "bad", "pubkey": public, "relayUrl": "wss://relay.test", "nonce": "bad"}}),
         ),
@@ -2109,8 +2113,14 @@ fn native_downloads_only_accept_authenticated_media_urls() {
         format!("buzz-media://localhost/{encoded}"),
         format!("http://buzz-media.localhost/{encoded}"),
         format!("buzz-media://localhost/{encoded}?channel=c"),
+        format!("buzz-media://localhost/{encoded}?cache=no-store"),
+        format!("http://buzz-media.localhost/{encoded}?cache=no-store"),
     ] {
-        assert!(download_target(&url).is_some(), "{url}");
+        assert_eq!(
+            download_target(&url).as_ref().map(Url::as_str),
+            Some(target.as_str()),
+            "{url}"
+        );
     }
     for url in [
         format!("buzz-media://evil.test/{encoded}"),
@@ -2119,6 +2129,7 @@ fn native_downloads_only_accept_authenticated_media_urls() {
         format!("buzz-media://localhost:123/{encoded}"),
         format!("buzz-media://localhost/{encoded}?q=1"),
         format!("buzz-media://localhost/{encoded}?channel=c&q=1"),
+        format!("buzz-media://localhost/{encoded}?cache=reload"),
         format!("buzz-media://localhost/{encoded}#fragment"),
         format!("buzz-media://u:p@localhost/{encoded}"),
         format!(
@@ -2492,6 +2503,36 @@ fn media_requests_name_the_channel_that_shows_them() {
     assert_eq!(channel("?channel=a%2Fb").as_deref(), Some("a/b"));
     assert_eq!(channel("?channel="), None);
     assert_eq!(channel(""), None);
+}
+
+#[tokio::test]
+async fn draft_media_requests_bypass_the_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, paths) = thumbnail_server("404 Not Found");
+    let url = base
+        .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
+        .unwrap();
+    cache
+        .put(&url, None, cache.ticket(), "image/webp", b"already cached")
+        .unwrap();
+    let target = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));
+    let encoded =
+        percent_encoding::utf8_percent_encode(&target, percent_encoding::NON_ALPHANUMERIC);
+    let request =
+        tauri::http::Request::get(format!("buzz-media://localhost/{encoded}?cache=no-store"))
+            .body(Vec::new())
+            .unwrap();
+    let mut request = media_request(&request).unwrap();
+    // Use the local server after validating the request against an HTTPS relay URL.
+    request.url = url;
+    let response = serve_media_request(&cache, &host, None, request)
+        .await
+        .unwrap();
+    assert_eq!(response.body(), b"jpeg");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(paths.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -5165,5 +5206,117 @@ fn huddle_end_requires_one_parent_and_a_distinct_room() {
     ] {
         event.content = content;
         assert!(validate_event("https://relay.test", &event).is_err());
+    }
+}
+
+#[test]
+fn pin_commands_name_one_channel_and_one_message() {
+    let pin = |tags: Vec<Vec<&str>>| EventTemplate {
+        kind: 40010,
+        created_at: 1,
+        content: "".into(),
+        tags: tags
+            .into_iter()
+            .map(|tag| tag.into_iter().map(str::to_owned).collect())
+            .collect(),
+    };
+    let target = "a".repeat(64);
+    let valid = vec![
+        vec!["h", "channel"],
+        vec!["e", &target],
+        vec!["client-id", "x"],
+    ];
+    assert!(validate_event("https://relay.test", &pin(valid.clone())).is_ok());
+    let mut unpin = pin(valid.clone());
+    unpin.kind = 40011;
+    assert!(validate_event("https://relay.test", &unpin).is_ok());
+    let mut content = pin(valid.clone());
+    content.content = "x".into();
+    assert!(validate_event("https://relay.test", &content).is_err());
+    let upper = "A".repeat(64);
+    let long = "x".repeat(257);
+    for tags in [
+        vec![vec!["e", &target]],
+        vec![vec!["h", "channel"]],
+        vec![vec!["h", "channel"], vec!["h", "other"], vec!["e", &target]],
+        vec![vec!["h", "channel"], vec!["e", &target], vec!["e", &target]],
+        vec![vec!["h", "channel"], vec!["e", &upper]],
+        vec![vec!["h", ""], vec!["e", &target]],
+        vec![vec!["h", &long], vec!["e", &target]],
+        vec![vec!["h", "channel"], vec!["e", &target, "relay"]],
+        vec![vec!["h", "channel"], vec!["e", &target], vec!["p", &target]],
+        vec![
+            vec!["h", "channel"],
+            vec!["e", &target],
+            vec!["client-id", "x"],
+            vec!["client-id", "y"],
+        ],
+    ] {
+        assert!(validate_event("https://relay.test", &pin(tags)).is_err());
+    }
+}
+
+/// A relay that refuses the assertion it was sent (`403 evidence rejected`)
+/// gets a fresh one on the next try, not the same one again; another 403
+/// keeps it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejected_assertion_is_dropped_so_the_next_try_gets_a_fresh_one() {
+    use crate::federated_identity::assertion::{test_issued, test_live_authorization};
+    let identity = IdentityHost::fixture();
+    let (fi, authorization) =
+        test_live_authorization(&identity, "wss://relay.example", Duration::from_secs(60)).await;
+    for (body, kept) in [
+        ("authorization denied\n", true),
+        ("evidence rejected\n", false),
+    ] {
+        assert!(test_issued(&fi, &authorization, true).await);
+        let (url, task) = fixture_server(format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        let response = send_authorized(
+            &identity,
+            AuthorizationContext {
+                fi: Some(&fi),
+                assertion: Some(&authorization),
+            },
+            url,
+            "POST",
+            Some("[]".into()),
+            true,
+            8192,
+        )
+        .await
+        .unwrap();
+        assert_eq!((response.status, response.body.as_str()), (403, body));
+        task.join().unwrap();
+        assert_eq!(
+            test_issued(&fi, &authorization, false).await,
+            kept,
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
+fn event_kind_refuses_aliases_the_relay_would_narrow_to_a_leave() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+    let leave = EventBuilder::new(Kind::Custom(28936), "")
+        .tags([Tag::parse(["-"]).unwrap()])
+        .finalize(&Keys::generate())
+        .unwrap();
+    let leave = serde_json::to_string(&leave).unwrap();
+    let kind = |json: &str| event_kind(&serde_json::from_str(json).unwrap());
+    assert_eq!(kind(&leave), Ok(28936));
+    for alias in ["94472", "4294996232"] {
+        let aliased = leave.replace(r#""kind":28936"#, &format!(r#""kind":{alias}"#));
+        // A parser that truncates the kind to 16 bits, as nostr 0.44 did, reads
+        // it back as this validly signed leave.
+        assert_eq!(alias.parse::<u64>().unwrap() as u16, 28936);
+        assert!(kind(&aliased).is_err());
+    }
+    for event in [r#"{"kind":-1}"#, r#"{"kind":1.0}"#, r#"{"kind":"1"}"#, "{}"] {
+        assert!(kind(event).is_err(), "{event}");
     }
 }

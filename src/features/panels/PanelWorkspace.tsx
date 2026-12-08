@@ -45,7 +45,11 @@ export type PanelWorkspaceItem = {
   /** Header icon actions for this tab's content, shown while it is selected. */
   toolbar?: ReactNode;
 };
-type Identity = { label: string; icon?: ReactNode };
+type Identity = {
+  label: string;
+  icon?: ReactNode;
+  actions?: readonly TabAction[] | undefined;
+};
 /** `keepOwner`: the owner stays open; only its detail tabs are cleared. */
 type Close = (options?: { keepOwner?: boolean }) => void;
 type Local = { id: string; label: string; owner: string; close: Close };
@@ -60,15 +64,19 @@ export function usePanelTabHost() {
   return useContext(TabHost);
 }
 
-export function usePanelTabTitle(label: string, icon?: ReactNode) {
+export function usePanelTabTitle(
+  label: string,
+  icon?: ReactNode,
+  actions?: readonly TabAction[],
+) {
   const host = usePanelTabHost();
   const title = host?.title;
   const owner = host?.owner;
   useLayoutEffect(() => {
     if (!title || !owner) return;
-    title(owner, { label, icon });
+    title(owner, { label, icon, actions });
     return () => title(owner, undefined);
-  }, [title, owner, label, icon]);
+  }, [title, owner, label, icon, actions]);
 }
 
 // Keyboard opens and reduced motion skip the push. Deciding here, rather than
@@ -214,16 +222,22 @@ export function PanelWorkspace({
     (tab) => tab.id === localSelection && tab.owner === value,
   );
   const selected = selectedLocal?.id ?? value;
-  const tabs = items.flatMap((item) => [
-    {
-      ...item,
-      ...titles[item.id],
-      icon: titles[item.id]?.icon ?? item.icon ?? <BrowserIcon size="1rem" />,
-    },
-    ...owned
-      .filter((tab) => tab.owner === item.id)
-      .map((tab) => ({ ...tab, icon: <TerminalWindowIcon size="1rem" /> })),
-  ]);
+  const tabs = items.flatMap((item) => {
+    const title = titles[item.id];
+    return [
+      {
+        ...item,
+        ...title,
+        icon: title?.icon ?? item.icon ?? <BrowserIcon size="1rem" />,
+        actions: title?.actions
+          ? [...title.actions, ...(item.actions ?? [])]
+          : item.actions,
+      },
+      ...owned
+        .filter((tab) => tab.owner === item.id)
+        .map((tab) => ({ ...tab, icon: <TerminalWindowIcon size="1rem" /> })),
+    ];
+  });
   const active = tabs.find((tab) => tab.id === selected);
   const choose = (id: string) => {
     const local = owned.find((tab) => tab.id === id);
@@ -309,6 +323,10 @@ export function PanelWorkspace({
     };
   });
   const previous = useRef<string>(focusOnMount ? undefined : selected);
+  // A strip the person scrolled since its selected tab was scrolled into view,
+  // and the offset this workspace last left the strip at.
+  const scrolledStrip = useRef<Element | null>(null);
+  const leftAt = useRef<number>(undefined);
   const instance = items.find((item) => item.id === selected)?.instance;
   const previousInstance = useRef<object>(focusOnMount ? undefined : instance);
   const adopted = useRef(adoptSelection);
@@ -355,6 +373,8 @@ export function PanelWorkspace({
         block: "nearest",
         inline: "nearest",
       });
+      scrolledStrip.current = null;
+      leftAt.current = tab?.parentElement?.parentElement?.scrollLeft;
       if (main && previous.current && previous.current !== selected)
         setMotion(
           items.find((item) => item.id === selected)?.close && !suppressPush()
@@ -368,6 +388,39 @@ export function PanelWorkspace({
       closingTab.current = undefined;
     }
   });
+  // A tab can be named after it is scrolled into view (a thread once its first
+  // message loads); a longer name would push its close button past the edge.
+  // A strip the person has scrolled since stays where they left it.
+  const shownLabel = useRef(active?.label);
+  useLayoutEffect(() => {
+    if (shownLabel.current === active?.label) return;
+    shownLabel.current = active?.label;
+    const item = root.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    )?.parentElement;
+    const strip = item?.parentElement;
+    if (strip && strip !== scrolledStrip.current)
+      item?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // A shorter name clamps the offset; that scroll isn't the person's.
+    leftAt.current = strip?.scrollLeft;
+  });
+  useLayoutEffect(() => {
+    const node = root.current;
+    const scrolled = ({ target }: Event) => {
+      if (
+        target instanceof Element &&
+        target.matches('[role="tablist"]') &&
+        target.scrollLeft !== leftAt.current
+      )
+        scrolledStrip.current = target;
+    };
+    node?.addEventListener("scroll", scrolled, {
+      capture: true,
+      passive: true,
+    });
+    return () =>
+      node?.removeEventListener("scroll", scrolled, { capture: true });
+  }, []);
   const identityOnly = !!identity && tabs.length === 1 && !tabs[0]?.close;
   const heading = identity ? (
     <div data-workspace-identity="" className={styles.workspaceIdentity}>

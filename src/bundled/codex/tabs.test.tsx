@@ -1,4 +1,5 @@
 import type { AgentExecutionBinding } from "../../features/agents/execution";
+import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
 import { AgentTabs } from "../agents/AgentTabs";
 import type {
   Agent,
@@ -45,6 +46,7 @@ import { CodexRuntime } from "./runtime";
 import type { Wire } from "./rpc";
 import type { PreviewHost } from "./voice-preview";
 import { CodexSetup } from "./setup";
+import { noAvatarSources } from "../../features/agents/avatar-testing";
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -84,8 +86,11 @@ function fixture({
   signedIn = true,
   requiresOpenaiAuth = true,
   installed = true,
+  startupError,
+  modelsError,
   saved = {},
   turns = () => ({ result: { data: [] } }),
+  rolloutPath,
   threads = [],
   configured = {},
   voices = ["cove", "maple"],
@@ -113,8 +118,12 @@ function fixture({
   /** Whether the configured model provider needs an OpenAI sign-in. */
   requiresOpenaiAuth?: boolean;
   installed?: boolean;
+  startupError?: string;
+  /** model/list's error, as the model provider answered it. */
+  modelsError?: string;
   saved?: Record<string, unknown>;
-  turns?: (threadId: string) => Wire;
+  turns?: (threadId: string) => Wire | Promise<Wire>;
+  rolloutPath?: () => string | null;
   threads?: { id: string; name: string; updatedAt: number }[] | string;
   configured?: {
     model?: string;
@@ -131,18 +140,32 @@ function fixture({
 } = {}) {
   const processes: { end: ReturnType<typeof vi.fn> }[] = [];
   const items = new Map<string, unknown[]>();
-  // Buzz's copy, as its launcher answers: its `login` step runs until it ends.
-  const disk = { signedIn, installed };
+  // Buzz's copy, as its launcher answers: its sign-in runs until it ends,
+  // or until it is stopped.
+  const disk = { signedIn, installed, startupError };
   const logins: ReturnType<typeof deferred<number | null>>[] = [];
+  const login = vi.fn(
+    async (
+      _output: (text: string) => void,
+      signal?: AbortSignal,
+      _version?: string,
+    ) => {
+      const exit = deferred<number | null>();
+      logins.push(exit);
+      signal?.addEventListener("abort", () => exit.resolve(null));
+      return exit.promise;
+    },
+  );
   const spawn = vi.fn(async (id: string, options?: HostProcessOptions) => {
     const exit = deferred<number | null>();
-    if (id === "codex" || id === "login") {
+    if (id === "codex") {
       const args = options?.args?.join(" ");
-      if (id === "login") logins.push(exit);
-      else if (!disk.installed) exit.resolve(127);
+      if (!disk.installed && !options?.version) exit.resolve(127);
       else if (args === "login status") exit.resolve(disk.signedIn ? 0 : 1);
       else {
-        queueMicrotask(() => options?.onStdout?.("codex-cli 0.162.1\n"));
+        queueMicrotask(() =>
+          options?.onStdout?.(`codex-cli ${options?.version ?? "0.162.1"}\n`),
+        );
         exit.resolve(0);
       }
       return {
@@ -160,8 +183,15 @@ function fixture({
       write: async (text: string) => {
         const wire: Wire = JSON.parse(text);
         if (wire.id == null) return;
+        if (id === "app-server" && disk.startupError) {
+          options?.onStderr?.(disk.startupError);
+          exit.resolve(1);
+          return;
+        }
         if (wire.method === "thread/turns/list") {
-          const reply = turns((wire.params as { threadId: string }).threadId);
+          const reply = await turns(
+            (wire.params as { threadId: string }).threadId,
+          );
           // Kept for `thread/items/list`, which Buzz reads them through.
           const listed = reply.result as { data?: Record<string, unknown>[] };
           for (const turn of listed?.data ?? [])
@@ -177,6 +207,8 @@ function fixture({
             nextCursor: null,
           };
         }
+        if (wire.method === "thread/read")
+          result = { thread: { path: rolloutPath?.() ?? null } };
         if (wire.method === "config/read") {
           await configGate;
           result = { config: configured };
@@ -224,6 +256,12 @@ function fixture({
             },
           };
         }
+        if (wire.method === "model/list" && modelsError) {
+          options?.onStdout?.(
+            `${JSON.stringify({ id: wire.id, error: { code: -32603, message: modelsError } })}\n`,
+          );
+          return;
+        }
         if (wire.method === "model/list")
           result = {
             data: [
@@ -264,7 +302,7 @@ function fixture({
     processes.push(process);
     return process;
   });
-  const setup = new CodexSetup(spawn);
+  const setup = new CodexSetup(spawn, undefined, undefined, login);
   const provider = new CodexProvider(spawn, storage, setup, previewHost);
   const relay = {
     snapshot: () => ({
@@ -300,6 +338,7 @@ function fixture({
     provider,
     runtime,
     spawn,
+    noFiles,
     setup,
     async () => inspection ?? binding,
   );
@@ -322,6 +361,7 @@ function fixture({
     tabs,
     props,
     disk,
+    login,
     logins,
   };
 }
@@ -401,6 +441,275 @@ it("lists saved conversations and shows one's Codex thread, or that Codex no lon
   expect(screen.queryByRole("alert")).toBeNull();
   expect(save).not.toHaveBeenCalled();
 });
+
+/** An empty rollout, so transcripts show app-server history only. */
+const noFiles = {
+  stat: async () => ({ size: 0, mtimeMs: 1, ctimeMs: 1, fileId: "1:1" }),
+  readFilePage: async () => {
+    throw new Error("No rollout in these tests");
+  },
+};
+
+function recordedTurn(id: string, count: number, startedAt = 1, live = false) {
+  return {
+    id,
+    startedAt,
+    completedAt: live ? null : startedAt + 1,
+    status: live ? "inProgress" : "completed",
+    items: Array.from({ length: count }, (_, i) => ({
+      type: "agentMessage",
+      id: `${id}-${i}`,
+      text: `Message ${id}-${i}`,
+    })),
+  };
+}
+
+const savedKey = JSON.stringify(["channel", "channel"]);
+function previewFixture(
+  turns: (thread: string) => Wire | Promise<Wire>,
+  rolloutPath: () => string | null = () => "/sessions/thread.jsonl",
+) {
+  return fixture({
+    saved: { [savedKey]: { threadId: "thread", workspace: "/w", at: 1 } },
+    turns,
+    rolloutPath,
+  });
+}
+
+const loadedEntries = () =>
+  Array.from(
+    document.querySelectorAll("[data-transcript] [data-entry^='item:']"),
+    (row) => row.getAttribute("data-entry"),
+  );
+
+it("expands the clipped session opener without rereading it, and Refresh reads new rows in full", async () => {
+  let count = 130;
+  const f = previewFixture(() => ({
+    result: { data: [recordedTurn("first", count)] },
+  }));
+  const props = f.props();
+  render(<f.tabs.ActivityTab {...props} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^View transcript/ }),
+  );
+  const expand = await screen.findByRole("button", {
+    name: "Load earlier activity",
+  });
+  expect(loadedEntries()).toEqual(
+    Array.from({ length: 128 }, (_, i) => `item:first-${i + 2}`),
+  );
+  expect(
+    screen.getByText("The start of this turn isn't loaded."),
+  ).toBeVisible();
+  expect(screen.queryByText("New session")).toBeNull();
+  const reads = f.spawn.mock.calls.length;
+  const user = userEvent.setup();
+  const refresh = screen.getByRole("button", { name: "Refresh transcript" });
+  refresh.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(expand);
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("New session")).toBeVisible();
+  expect(loadedEntries()).toEqual(
+    Array.from({ length: 130 }, (_, i) => `item:first-${i}`),
+  );
+  expect(document.activeElement).toBe(refresh);
+  expect(f.spawn.mock.calls).toHaveLength(reads);
+  count++;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh transcript" }));
+  await screen.findByText("Message first-130", { selector: "summary span" });
+  expect(f.spawn.mock.calls.filter(([id]) => id === "app-server")).toHaveLength(
+    2,
+  );
+  expect(loadedEntries()).toHaveLength(131);
+});
+
+it("keeps the first preview row when a send starts a new Codex thread for the same conversation", async () => {
+  const binding = { threadId: "missing", workspace: "/w" };
+  const previous = recordedTurn("previous", 130);
+  const live = recordedTurn("live", 3, 3, true);
+  const started = deferred<void>();
+  const pending = deferred<Wire>();
+  const tag = sessionTag("a".repeat(64), { channelId: "channel" });
+  const f = fixture({
+    saved: { [savedKey]: binding },
+    threads: [{ id: "archive", name: `Sol · ${tag}`, updatedAt: 1 }],
+    turns: (thread) => {
+      if (thread === "new") {
+        started.resolve();
+        return pending.promise;
+      }
+      return { result: { data: thread === "archive" ? [previous] : [] } };
+    },
+    rolloutPath: () => "/sessions/test.jsonl",
+  });
+  const sessions = vi.spyOn(f.runtime, "sessions").mockReturnValue([]);
+  const mounted = render(<f.tabs.ActivityTab {...f.props()} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^View transcript/ }),
+  );
+  await screen.findByRole("button", { name: "Load earlier activity" });
+  const prior = loadedEntries();
+  expect(prior[0]).toBe("item:previous-2");
+
+  binding.threadId = "new";
+  sessions.mockReturnValue([{ key: savedKey, status: "Working", detail: "" }]);
+  mounted.rerender(<f.tabs.ActivityTab {...f.props()} />);
+  await started.promise;
+  const whileReading = loadedEntries();
+  await act(async () => pending.resolve({ result: { data: [live] } }));
+  await screen.findByText("Message live-2", { selector: "summary span" });
+  expect.soft(whileReading).toEqual(prior);
+  expect(loadedEntries()).toEqual([
+    ...prior,
+    ...live.items.map((item) => `item:${item.id}`),
+  ]);
+});
+
+it.each(["Load earlier activity", "Refresh transcript", "linked message"])(
+  "keeps the prior turn and all live rows, and honors %s during a stop read",
+  async (action) => {
+    const event = "d".repeat(64);
+    const history = recordedTurn("previous", 130);
+    const previous = {
+      ...history,
+      items: [
+        {
+          type: "dynamicToolCall",
+          id: "sent",
+          namespace: "buzz",
+          tool: "send",
+          arguments: { text: "Linked reply" },
+          status: "completed",
+          contentItems: [{ type: "inputText", text: `sent ${event}` }],
+          success: true,
+        },
+        ...history.items.slice(1),
+      ],
+    };
+    const live = recordedTurn("live", 135, 3, true);
+    const stopped = deferred<Wire>();
+    const started = deferred<void>();
+    let served: Wire | Promise<Wire> = { result: { data: [previous] } };
+    const f = previewFixture(() => {
+      if (served === stopped.promise) started.resolve();
+      return served;
+    });
+    const sessions = vi.spyOn(f.runtime, "sessions").mockReturnValue([]);
+    const focus = { events: [event], inputs: 0, done() {} };
+    const panel = (opening?: typeof focus) => (
+      <TranscriptFocus.Provider value={opening}>
+        <f.tabs.ActivityTab {...f.props()} />
+      </TranscriptFocus.Provider>
+    );
+    const mounted = render(panel());
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^View transcript/ }),
+    );
+    await screen.findByRole("button", { name: "Load earlier activity" });
+    const prior = loadedEntries();
+    served = { result: { data: [live, previous] } };
+    sessions.mockReturnValue([
+      { key: savedKey, status: "Working", detail: "" },
+    ]);
+    mounted.rerender(panel());
+    await screen.findByText("Message live-134", { selector: "summary span" });
+    expect(loadedEntries()).toEqual([
+      ...prior,
+      ...live.items.map((item) => `item:${item.id}`),
+    ]);
+    served = stopped.promise;
+    sessions.mockReturnValue([]);
+    mounted.rerender(panel());
+    await started.promise;
+    const full = { result: { data: [recordedTurn("live", 136, 3), previous] } };
+    if (action === "linked message") {
+      served = full;
+      const original = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        "scrollIntoView",
+      );
+      Element.prototype.scrollIntoView = () => {};
+      try {
+        mounted.rerender(panel(focus));
+        await act(async () =>
+          stopped.resolve({
+            error: { code: -32603, message: "Stop read failed" },
+          }),
+        );
+        await waitFor(() =>
+          expect(
+            document.querySelector('[data-entry="item:sent"] [data-arrived]'),
+          ).toBeVisible(),
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        if (original)
+          Object.defineProperty(Element.prototype, "scrollIntoView", original);
+        else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      }
+    } else {
+      const user = userEvent.setup();
+      const control = screen.getByRole("button", { name: action });
+      control.focus();
+      await user.keyboard("{Enter}");
+      expect(document.activeElement).toBe(control);
+      await act(async () => stopped.resolve(full));
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Refresh transcript" }),
+      );
+    }
+    await screen.findByText("Message live-135", { selector: "summary span" });
+    expect(loadedEntries()).toHaveLength(266);
+    expect(
+      screen.queryByRole("button", { name: "Load earlier activity" }),
+    ).toBeNull();
+    expect(
+      f.spawn.mock.calls.filter(([id]) => id === "app-server"),
+    ).toHaveLength(action === "Load earlier activity" ? 3 : 4);
+  },
+);
+
+it.each(["linked message", "unavailable tools", "working turn"])(
+  "opens a large transcript for a %s",
+  async (mode) => {
+    const old = recordedTurn("old", 1);
+    const newest = recordedTurn("latest", 130, 3, mode === "working turn");
+    const f = previewFixture(
+      () => ({ result: { data: [newest, old] } }),
+      () => (mode === "unavailable tools" ? null : "/sessions/thread.jsonl"),
+    );
+    const focus =
+      mode === "linked message"
+        ? { events: ["message"], inputs: 0, done() {} }
+        : undefined;
+    render(
+      <TranscriptFocus.Provider value={focus}>
+        <f.tabs.ActivityTab {...f.props()} />
+      </TranscriptFocus.Provider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^View transcript/ }),
+    );
+    await screen.findByText("Message latest-129", { selector: "summary span" });
+    expect(loadedEntries()).toContain("item:latest-0");
+    if (mode === "working turn") {
+      expect(loadedEntries()).not.toContain("item:old-0");
+      expect(
+        screen.getByRole("button", { name: "Load earlier activity" }),
+      ).toBeVisible();
+    } else {
+      expect(loadedEntries()).toContain("item:old-0");
+      expect(
+        screen.queryByRole("button", { name: "Load earlier activity" }),
+      ).toBeNull();
+      if (mode === "unavailable tools")
+        expect(loadedEntries()).toContain(
+          "item:thread:recorded-tools-unavailable",
+        );
+    }
+  },
+);
 
 it("sets the conversation the profile was opened from apart from recent conversations", async () => {
   const root = "e".repeat(64);
@@ -1498,7 +1807,7 @@ it.each(["unrelated", "thinking", "model"])(
     const onSave = vi.fn(async (_input: NewAgent) => undefined);
     render(
       <AgentCreateDialog
-        agents={{} as Agents}
+        agents={noAvatarSources as unknown as Agents}
         types={[registeredType]}
         onCreated={vi.fn()}
         onClose={vi.fn()}
@@ -1578,7 +1887,7 @@ it("passes the real Codex Thinking choice through Create agent", async () => {
   });
   const view = render(
     <AgentCreateDialog
-      agents={{ create } as unknown as Agents}
+      agents={{ ...noAvatarSources, create } as unknown as Agents}
       types={[registeredType]}
       onCreated={vi.fn()}
       onClose={vi.fn()}
@@ -1639,7 +1948,7 @@ it("returns an unsupported Codex effort to Default after a successful catalog re
   });
   const view = render(
     <AgentCreateDialog
-      agents={{ create } as unknown as Agents}
+      agents={{ ...noAvatarSources, create } as unknown as Agents}
       types={[registeredType]}
       onCreated={vi.fn()}
       onClose={vi.fn()}
@@ -1993,7 +2302,7 @@ it("replaces sign-in with available models after Codex login succeeds", async ()
   fireEvent.click(buttons[0]);
   if (!buttons[1]) throw new Error("Missing second sign-in");
   fireEvent.click(buttons[1]);
-  expect(f.spawn.mock.calls.filter(([id]) => id === "login")).toHaveLength(1);
+  expect(f.login).toHaveBeenCalledOnce();
   expect(
     screen.queryByRole("combobox", { name: "Model" }),
   ).not.toBeInTheDocument();
@@ -2102,6 +2411,104 @@ it("offers to install Codex from its card when Buzz has no copy", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+const REFRESH_ERROR =
+  "failed to load configuration: Your access token could not be refreshed. Please log out and sign in again.";
+
+it("offers sign-in when model discovery rejects stored credentials", async () => {
+  const f = fixture({ startupError: REFRESH_ERROR });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Codex needs you to sign in.",
+  );
+  expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Install integration" }),
+  ).toBeNull();
+});
+
+it("does not mistake an MCP refresh failure for the Codex account", async () => {
+  const error =
+    "MCP OAuth refresh token was rejected; reauthorization required.";
+  const f = fixture({ startupError: error });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("keeps a key error from a provider that needs no OpenAI account", async () => {
+  const error = "Incorrect API key provided: sk-test";
+  const f = fixture({ requiresOpenaiAuth: false, modelsError: error });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("recovers the first install through the open dialog without a second download", async () => {
+  const f = fixture({ installed: false, startupError: REFRESH_ERROR });
+  let downloads = 0;
+  const spawn = f.spawn;
+  const store = {
+    platform: async () => ({ os: "macos", arch: "aarch64" }),
+    install: async () => {
+      downloads++;
+    },
+    use: async () => {
+      f.disk.installed = true;
+    },
+  };
+  const setup = new CodexSetup(
+    spawn,
+    async () => ({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({
+        tag_name: "rust-v0.169.0",
+        assets: [
+          {
+            name: "codex-package-aarch64-apple-darwin.tar.gz",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+        ],
+      }),
+    }),
+    store,
+    f.login,
+  );
+  const provider = new CodexProvider(spawn, localStore(), setup);
+  const { CreateModel } = createTabs(
+    provider,
+    f.runtime,
+    spawn,
+    noFiles,
+    setup,
+  );
+  render(<CreateModel config={defaults} disabled={false} onChange={vi.fn()} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Install integration" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Sign in to Codex",
+  });
+  expect(
+    within(dialog).getByText(
+      "Codex 0.169.0 was downloaded. Sign in again to finish setup.",
+    ),
+  ).toBeVisible();
+  const signIn = within(dialog).getByRole("button", { name: "Sign in" });
+  await waitFor(() => expect(signIn).toBeEnabled());
+  expect(f.disk.installed).toBe(false);
+  fireEvent.click(signIn);
+  await waitFor(() => expect(f.logins).toHaveLength(1));
+  expect(f.login.mock.calls[0]?.[2]).toBe("0.169.0");
+  f.disk.startupError = undefined;
+  f.logins[0]?.resolve(0);
+  expect(await screen.findByRole("combobox", { name: "Model" })).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(f.disk.installed).toBe(true);
+  expect(downloads).toBe(1);
+  provider.dispose();
+});
+
 it("moves the card from Install integration to Sign in once the install succeeds", async () => {
   const f = fixture({ installed: false, signedIn: false });
   // Stands in for the download, which setup.test.ts covers.
@@ -2186,6 +2593,7 @@ it("installs and signs in Buzz's copy of Codex from its provider settings", asyn
     provider,
     f.runtime,
     f.spawn,
+    noFiles,
     f.setup,
   );
   render(<ProviderDialogBody onClose={vi.fn()} />);
@@ -2257,7 +2665,7 @@ it("separates identity fields from runtime settings without changing the stored 
   expect(props.save).not.toHaveBeenCalled();
 });
 
-it("cancels a Codex login from its card and kills the process", async () => {
+it("cancels a Codex login from its card and stops it", async () => {
   const f = fixture({ signedIn: false });
   render(
     <f.tabs.CreateModel
@@ -2268,10 +2676,9 @@ it("cancels a Codex login from its card and kills the process", async () => {
   );
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
   const cancel = await screen.findByRole("button", { name: "Cancel" });
-  const index = f.spawn.mock.calls.findIndex(([id]) => id === "login");
-  const process = await f.spawn.mock.results[index]?.value;
+  const signal = f.login.mock.calls[0]?.[1];
   fireEvent.click(cancel);
-  await waitFor(() => expect(process.kill).toHaveBeenCalledOnce());
+  await waitFor(() => expect(signal?.aborted).toBe(true));
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
 });
 
@@ -2288,10 +2695,9 @@ it("cancels a Codex login when its setup dialog closes", async () => {
   const dialog = await screen.findByRole("dialog", {
     name: "Sign in to Codex",
   });
-  const index = f.spawn.mock.calls.findIndex(([id]) => id === "login");
-  const process = await f.spawn.mock.results[index]?.value;
+  const signal = f.login.mock.calls[0]?.[1];
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(process.kill).toHaveBeenCalledOnce());
+  await waitFor(() => expect(signal?.aborted).toBe(true));
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
@@ -2318,6 +2724,7 @@ it.each(["Identity", "Settings"])(
       controlAttention: () => {},
       memberships: () => [],
       subscribe: () => () => {},
+      avatarSources: noAvatarSources.avatarSources,
     } as unknown as Agents;
     const type = {
       tabs: [
@@ -2410,7 +2817,11 @@ it.each(["Needs attention", "Session could not be saved"])(
   async (status) => {
     const f = fixture();
     vi.spyOn(f.runtime, "sessions").mockReturnValue([
-      { key: "unbound", status, detail: "First line\nSecond line" },
+      {
+        key: JSON.stringify(["channel", "channel"]),
+        status,
+        detail: "First line\nSecond line",
+      },
     ]);
     render(<f.tabs.ActivityTab {...f.props()} />);
     const diagnostic = await screen.findByText("First line Second line");
@@ -2423,13 +2834,43 @@ it.each(["Needs attention", "Session could not be saved"])(
 it("collapses Working command details", async () => {
   const f = fixture();
   vi.spyOn(f.runtime, "sessions").mockReturnValue([
-    { key: "unbound", status: "Working", detail: "git status" },
+    {
+      key: JSON.stringify(["channel", "channel"]),
+      status: "Working",
+      detail: "git status",
+    },
   ]);
   render(<f.tabs.ActivityTab {...f.props()} />);
   expect(
     (await screen.findByText("git status")).closest("details"),
   ).not.toHaveAttribute("open");
   expect(screen.getByText("Latest activity")).toBeVisible();
+});
+
+it("keeps a failed standalone watch run visible", async () => {
+  const f = fixture();
+  vi.spyOn(f.runtime, "sessions").mockReturnValue([
+    { key: "watch/deploys", status: "Needs attention", detail: "Watch failed" },
+  ]);
+  render(<f.tabs.ActivityTab {...f.props()} />);
+  expect(await screen.findByText("watch/deploys")).toBeInTheDocument();
+  expect(screen.getByText("Watch failed")).toBeInTheDocument();
+});
+
+it("hides a live session's details while it serves a channel its owner cannot read", async () => {
+  const f = fixture();
+  const key = JSON.stringify(["@community", "@community"]);
+  vi.spyOn(f.runtime, "sessions").mockReturnValue([
+    { key, status: "Working", detail: "cat private-dm-notes" },
+  ]);
+  const readable = vi.spyOn(f.runtime, "readableDetail").mockReturnValue(false);
+  const { rerender } = render(<f.tabs.ActivityTab {...f.props()} />);
+  await screen.findByText(key);
+  expect(screen.queryByText("cat private-dm-notes")).toBeNull();
+  expect(readable).toHaveBeenCalledWith(expect.anything(), key);
+  readable.mockReturnValue(true);
+  rerender(<f.tabs.ActivityTab {...f.props()} />);
+  expect(await screen.findByText("cat private-dm-notes")).toBeInTheDocument();
 });
 
 it("shows why the conversation it was opened from failed, as plain text", async () => {
@@ -2510,8 +2951,13 @@ it("refreshes a mounted card after its agent receives an execution binding", asy
   const f = fixture({ installed: false });
   let binding: AgentExecutionBinding | undefined;
   const pending = deferred<AgentExecutionBinding | undefined>();
-  const tabs = createTabs(f.provider, f.runtime, f.spawn, f.setup, async () =>
-    binding ? pending.promise : undefined,
+  const tabs = createTabs(
+    f.provider,
+    f.runtime,
+    f.spawn,
+    noFiles,
+    f.setup,
+    async () => (binding ? pending.promise : undefined),
   );
   const agent = f.props().agent;
   const openSettings = vi.fn();
@@ -2551,7 +2997,14 @@ it("keeps a bound card focused through unrelated agent updates", async () => {
   const f = fixture();
   const binding = { provider: "test/guest" };
   const inspect = vi.fn(async () => binding);
-  const tabs = createTabs(f.provider, f.runtime, f.spawn, f.setup, inspect);
+  const tabs = createTabs(
+    f.provider,
+    f.runtime,
+    f.spawn,
+    noFiles,
+    f.setup,
+    inspect,
+  );
   const agent = { ...f.props().agent, executionBinding: binding };
   const props = {
     config: defaults,
@@ -2666,7 +3119,7 @@ it.each([true, false])(
     const agent = "a".repeat(64);
     const root = "e".repeat(64);
     const place = JSON.stringify(["channel", root]);
-    const prefix = `buzz.codex.sessions.v19:test:${agent}`;
+    const prefix = `buzz.codex.sessions.v21:test:${agent}`;
     const items = new Map([
       [
         prefix,
@@ -2754,7 +3207,7 @@ it.each([false, true])(
       JSON.stringify({ key: "old-session", intent: "existing" }),
     );
     await storage.set(
-      `buzz.codex.sessions.v19:test:${agent}:session:old-session`,
+      `buzz.codex.sessions.v21:test:${agent}:session:old-session`,
       JSON.stringify({
         [place]: { threadId: "old-thread", workspace: "/guest" },
       }),

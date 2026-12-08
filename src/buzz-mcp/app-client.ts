@@ -2,7 +2,7 @@
 // reads through its Agents handle, files are read as its plugin reads them, and
 // memory is read back through the owner's own session, to whom it is
 // encrypted.
-import type { BuzzClient, Memories } from "./client";
+import type { BuzzClient, Memories, PublishOptions, Template } from "./client";
 import { nativeToolClient } from "../features/agents/tool-operation";
 import { prepareAttachment } from "../features/messages/prepare-attachment";
 import { imageType } from "../features/relay/attachment-limits";
@@ -40,7 +40,9 @@ export function appClient(
     relayAuthor?: string | undefined;
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
-    memories(slug?: string): Promise<Memories>;
+    /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
+    searchFrom?: boolean | undefined;
+    memories(slug?: string, strong?: boolean): Promise<Memories>;
     /** Forget a read that may have started before a successful memory write. */
     remembered?(): void;
     /** Reject operations after the owning turn or community has ended. */
@@ -61,11 +63,26 @@ export function appClient(
     localAttachments?: boolean;
     /** Set only by the native runtime for an active tool request. */
     nativeCall?: () => void;
+    /** The calling session's context size, as `BuzzClient.contextTokens`. */
+    contextTokens?: () => number | undefined;
   }>,
 ): BuzzClient {
   const check = () => {
     options.signal?.throwIfAborted();
     options.check?.();
+  };
+  const publish = (
+    event: Template,
+    publishOptions?: PublishOptions,
+    checkPublish: () => void = check,
+  ) => {
+    checkPublish();
+    // A remote source cannot trigger local managed cleanup.
+    const forwarded =
+      options.localAttachments === false ? undefined : publishOptions;
+    return forwarded
+      ? agent.publish(event, checkPublish, forwarded)
+      : agent.publish(event, checkPublish);
   };
   const tabs = () => {
     check();
@@ -85,8 +102,10 @@ export function appClient(
   const plugins = agent.plugins;
   const { settings, workspaces } = agent;
   const signal = options.callSignal ?? options.signal;
+  const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
+    ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
     ...(agent.settle
       ? {
           settle: async () => {
@@ -148,6 +167,22 @@ export function appClient(
           check();
           return result;
         },
+        conversations: async (workspace: string, includeArchived: boolean) => {
+          check();
+          const result = await workspaces.conversations(
+            workspace,
+            includeArchived,
+            signal,
+          );
+          check();
+          return result;
+        },
+        locate: async (channel: string) => {
+          check();
+          const result = await workspaces.locate(channel, signal);
+          check();
+          return result;
+        },
         defaults: async (workspace: string, chat: WorkspaceChat) => {
           check();
           const result = await workspaces.defaults(
@@ -194,6 +229,9 @@ export function appClient(
     ...(options.signingAuthority !== undefined
       ? { signingAuthority: options.signingAuthority }
       : {}),
+    ...(options.searchFrom !== undefined
+      ? { searchFrom: options.searchFrom }
+      : {}),
     attention: agent.attention && {
       enabled: () => {
         check();
@@ -224,6 +262,20 @@ export function appClient(
         return result;
       },
     },
+    ...(readArtifactSummaries
+      ? {
+          artifactSummaries: async (filter, signal, priority) => {
+            check();
+            const summaries = await readArtifactSummaries(
+              filter,
+              signal,
+              priority,
+            );
+            check();
+            return summaries;
+          },
+        }
+      : {}),
     query: async (filters) => {
       check();
       const events = await agent.query(filters);
@@ -240,15 +292,18 @@ export function appClient(
       check();
       return agent.searchProfiles(query, limit);
     },
-    publish: (event, publishOptions) => {
-      check();
-      // A remote source cannot trigger local managed cleanup.
-      const forwarded =
-        options.localAttachments === false ? undefined : publishOptions;
-      return forwarded
-        ? agent.publish(event, check, forwarded)
-        : agent.publish(event, check);
-    },
+    publish: (event, publishOptions) => publish(event, publishOptions),
+    publishChecked: async (event, isCurrent, publishOptions) =>
+      publish(event, publishOptions, () => {
+        check();
+        const current = isCurrent();
+        if (current !== true) {
+          // Observe accidental async failures without accepting an async approval.
+          void Promise.resolve(current).catch(() => undefined);
+          throw new Error("Publication is no longer current");
+        }
+        check();
+      }),
     upload: async (data, mime) => {
       check();
       // An image loses its metadata as the composer's attachments do.
@@ -299,9 +354,9 @@ export function appClient(
       agent.protection?.assertAvailable();
       return bytes;
     },
-    memories: async (slug) => {
+    memories: async (slug, strong) => {
       check();
-      const result = await options.memories(slug);
+      const result = await options.memories(slug, strong);
       check();
       return result;
     },

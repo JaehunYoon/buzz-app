@@ -14,9 +14,16 @@ import {
   signed,
 } from "./testing";
 import type { LiveCallbacks } from "./live";
-import type { ReadFilter, RelayEvent } from "./events";
+import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import type { HeadPersistence, SavedHead } from "./persistence";
-import { diffPreview, rowProfileIds } from "./membership";
+import {
+  channelRowChannel,
+  diffPreview,
+  hasMember,
+  rowProfileIds,
+  rowsProfileKey,
+  viewerMember,
+} from "./membership";
 
 const relay = keypair(),
   viewer = keypair(),
@@ -33,6 +40,15 @@ const addition = (target = pinky.pubkey, time = 20) =>
   activity({ type: "member_joined", actor: viewer.pubkey, target }, time);
 const end = () =>
   bounds(relay, "a", "head", { has_more: false, next_cursor: null });
+
+it("shows no row for a relay-signed pin notice", () => {
+  const pin = activity({
+    type: "message_pinned",
+    actor: viewer.pubkey,
+    target_event_id: "d".repeat(64),
+  });
+  expect(foldMessages("a", relay.pubkey, [pin])).toEqual([]);
+});
 
 it("admits only recognized, channel-scoped relay-authored membership payloads", () => {
   const joined = addition();
@@ -355,8 +371,10 @@ it("live activity obeys the same retained row budget as messages", async () => {
       addition(pinky.pubkey, 2),
       addition(brain.pubkey, 3),
     ]);
+    // The oldest goes, and an older page can read it again.
     expect(owner.session.channels.window("a")).toMatchObject({
-      historyLimited: true,
+      historyLimited: false,
+      hasMore: true,
     });
     expect(
       owner.session.channels.window("a").rows.map((r) => r.createdAt),
@@ -812,4 +830,85 @@ it("a catch-up head rereads the newest notices, and restarts the descent only wh
   } finally {
     owner.dispose();
   }
+});
+
+it("uses viewer membership without a peer roster and rejects stale or foreign viewer evidence", () => {
+  const membership = { pubkey: viewer.pubkey, joined: true };
+  expect(viewerMember({ viewerMembership: membership }, viewer.pubkey)).toBe(
+    true,
+  );
+  expect(viewerMember({ viewerMembership: membership }, pinky.pubkey)).toBe(
+    false,
+  );
+  expect(viewerMember({ viewerMembership: membership }, undefined)).toBe(false);
+  expect(viewerMember(undefined, viewer.pubkey)).toBe(false);
+  const retained = { members: [viewer.pubkey] };
+  expect(viewerMember(retained, viewer.pubkey)).toBe(true);
+  expect(
+    viewerMember(
+      { ...retained, viewerMembership: { ...membership, joined: false } },
+      viewer.pubkey,
+    ),
+  ).toBe(false);
+  expect(
+    viewerMember(
+      { ...retained, viewerMembership: { pubkey: pinky.pubkey, joined: true } },
+      viewer.pubkey,
+    ),
+  ).toBe(false);
+});
+
+it("keys the loaded rows by their profile demand, again after a row is replaced or trimmed", () => {
+  const [first, second] = foldMessages("a", relay.pubkey, [
+    message(viewer, "a", "hi", 10),
+    message(brain, "a", "yo", 11),
+  ]);
+  assert.exists(first);
+  assert.exists(second);
+  const key = (rows: Parameters<typeof rowsProfileKey>[0]) =>
+    [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
+  expect(rowsProfileKey([first, second])).toBe(key([first, second]));
+  expect(rowsProfileKey([first, second])).toBe(key([first, second]));
+  expect(rowsProfileKey([second])).toBe(brain.pubkey);
+  const replaced = { ...first, participants: [pinky.pubkey] };
+  expect(rowsProfileKey([replaced, second])).toBe(key([replaced, second]));
+  expect(rowsProfileKey([replaced, second])).not.toBe(
+    rowsProfileKey([first, second]),
+  );
+});
+
+it("finds roster members in frozen and still-changing arrays alike", () => {
+  const keys = Array.from({ length: 64 }, (_, index) => `key${index}`);
+  const frozen = Object.freeze([...keys]);
+  expect(hasMember(frozen, "key63")).toBe(true);
+  expect(hasMember(frozen, "key63")).toBe(true);
+  expect(hasMember(frozen, "missing")).toBe(false);
+  const changing = [...keys];
+  expect(hasMember(changing, "late")).toBe(false);
+  changing.push("late");
+  expect(hasMember(changing, "late")).toBe(true);
+  expect(hasMember(["a", "b"], "b")).toBe(true);
+  expect(hasMember(undefined, "a")).toBe(false);
+});
+
+it("reads a channel home from tags, and rereads tags that are not from an admitted event", () => {
+  const sent = message(viewer, "a", "hi", 10);
+  const admitted = eventDto(sent);
+  expect(channelRowChannel(admitted)).toBe("a");
+  expect(channelRowChannel(admitted)).toBe("a");
+  const loose = { ...sent, tags: [["h", "a"]] };
+  expect(channelRowChannel(loose)).toBe("a");
+  loose.tags = [["h", "b"]];
+  expect(channelRowChannel(loose)).toBe("b");
+  const ambiguous = eventDto(
+    signed(viewer, {
+      kind: 9,
+      content: "hi",
+      tags: [
+        ["h", "a"],
+        ["h", "b"],
+      ],
+    }),
+  );
+  expect(channelRowChannel(ambiguous)).toBeUndefined();
 });

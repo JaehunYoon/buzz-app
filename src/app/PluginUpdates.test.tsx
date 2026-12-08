@@ -15,6 +15,11 @@ import "../../tests/sonner-dom";
 import type { ReactNode } from "react";
 import { Context as CordisContext } from "@deepseek-ai/cordis";
 import {
+  sharedPluginUpdateChecks,
+  pluginUpdateAvailable,
+} from "../plugins/update-checks";
+import {
+  PluginUpdateAction,
   PluginUpdateFailure,
   PluginUpdates,
   PluginUpdatesMenu,
@@ -86,6 +91,7 @@ function fixture() {
       externalPluginsPaused: false,
       catalog: { profile: "test", location: "test", plugins: [plugin] },
     },
+    hostOwned: [],
     busy: false,
     activation: {},
     error: null,
@@ -127,6 +133,7 @@ function fixture() {
         relay={relay}
         installRequests={installRequests}
       >
+        <PluginUpdateAction />
         <button type="button">View Notes details</button>
         <PluginUpdateFailure
           pluginId="example.notes"
@@ -237,7 +244,10 @@ it("leaves an update queued during an unrelated manager edit, then opens a usabl
   const view = f.mount();
   let mutation: Promise<boolean> | undefined;
   try {
-    await screen.findByRole("button", { name: "Update and reload" });
+    // A disabled plugin has nothing to reload.
+    await screen.findByRole("button", {
+      name: "Update Notes. You confirm before it installs.",
+    });
     const capability = f.installRequests.updates;
     const token = capability?.getSnapshot().candidates[0]?.token;
     if (!capability || !token) throw new Error("Expected a retained candidate");
@@ -284,7 +294,10 @@ it("keeps a confirmed native install reviewing after its watchdog and cancellati
   );
   const view = f.mount();
   try {
-    await screen.findByRole("button", { name: "Update and reload" });
+    // A disabled plugin has nothing to reload.
+    await screen.findByRole("button", {
+      name: "Update Notes. You confirm before it installs.",
+    });
     const capability = f.installRequests.updates;
     if (!capability) throw new Error("Expected a queue capability");
     const token = capability.getSnapshot().candidates[0]?.token;
@@ -434,7 +447,9 @@ it.each(["checks disabled", "signature repaired"] as const)(
     f.mount();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: repair ? "Review permissions" : "Update and reload",
+        name: repair
+          ? "Review permissions to update Notes"
+          : "Update Notes. Notes reloads after you confirm.",
       }),
     );
     await waitFor(() => expect(f.imports.git).toHaveBeenCalled());
@@ -457,26 +472,100 @@ it.each(["checks disabled", "signature repaired"] as const)(
     );
     expect(
       screen.queryByRole("button", {
-        name: /^(Review permissions|Update and reload)$/,
+        name: /^(Review permissions to update Notes|Update Notes\. Notes reloads after you confirm\.)$/,
       }),
     ).toBeNull();
     expect(f.installImport).not.toHaveBeenCalled();
   },
 );
 
-it("opens the plugin's update settings from the notice body", async () => {
+it("offers several plugin updates from one top-bar menu", async () => {
+  const user = userEvent.setup();
   const f = fixture();
-  f.mount();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Manage Notes update checks" }),
+  const configuration = f.state().configuration;
+  if (configuration.status !== "ready") throw new Error("Expected catalog");
+  const otherSource = {
+    repository: "https://example.com/other.git",
+    reference: "main",
+    path: "other",
+  };
+  const other: PluginInfo = {
+    ...f.plugin,
+    manifest: { ...f.plugin.manifest, id: "example.other", name: "Other" },
+    updateSource: otherSource,
+  };
+  f.imports.checkGit.mockImplementation(async (...args: unknown[]) =>
+    args[0] === otherSource.repository
+      ? {
+          ...f.discovered,
+          token: "other-metadata",
+          source: otherSource.repository,
+          candidates: [
+            {
+              path: otherSource.path,
+              manifest: other.manifest,
+              revision: "new",
+              publisher: null,
+            },
+          ],
+        }
+      : f.discovered,
   );
-  expect(f.navigation.open).toHaveBeenCalledWith({
+  f.emit({
+    configuration: {
+      ...configuration,
+      catalog: { ...configuration.catalog, plugins: [f.plugin, other] },
+    },
+  });
+  f.mount();
+  const action = await screen.findByRole("button", {
+    name: "Update 2 plugins",
+  });
+  expect(
+    screen.queryByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
+  ).toBeNull();
+
+  await user.click(action);
+  const menu = await screen.findByRole("menu");
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Update Notes", "Update Other", "Manage plugins"]);
+  await user.click(
+    within(menu).getByRole("menuitem", { name: "Manage plugins" }),
+  );
+  expect(f.navigation.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
     kind: "settings",
     section: "plugins",
-    pluginId: "example.notes",
   });
+
+  await user.click(action);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Update Notes" }),
+  );
+  const review = await screen.findByRole("dialog", { name: "Update Notes" });
   expect(f.installImport).not.toHaveBeenCalled();
+  await user.click(within(review).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(action).toHaveFocus());
+
+  // Dismissing hides every offered update and keeps focus in the top bar.
+  await user.click(
+    screen.getByRole("button", { name: "Dismiss plugin updates" }),
+  );
+  expect(screen.queryByRole("button", { name: "Update 2 plugins" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "View Notes details" }),
+  ).toHaveFocus();
+  expect(screen.queryByRole("button", { name: /^Update Notes\b/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Profile" }));
+  await user.click(await screen.findByRole("menuitem", { name: /Plugins/ }));
+  expect(
+    await screen.findByRole("menuitem", { name: "Update Other" }),
+  ).toBeVisible();
 });
 
 it("requires explicit update confirmation before showing installation progress", async () => {
@@ -492,7 +581,9 @@ it("requires explicit update confirmation before showing installation progress",
   );
   f.mount();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Update and reload" }),
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
   );
   const review = await screen.findByRole("dialog", { name: "Update Notes" });
   const confirm = within(review).getByRole("button", { name: "Update" });
@@ -538,7 +629,9 @@ it("routes a caller's fresh update queue through the existing confirmation dialo
       }),
   );
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updatesFor("example.market");
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -575,7 +668,9 @@ it("does not install when a queued review is cancelled before its confirmation h
   f.freshCandidate.revision = "newer";
   f.candidate.revision = "newer";
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -663,7 +758,7 @@ it.each([
     f.freshCandidate.path = path;
     f.mount();
     const update = await screen.findByRole("button", {
-      name: "Update and reload",
+      name: "Update Notes. Notes reloads after you confirm.",
     });
     await waitFor(() =>
       expect(f.installRequests.updates?.getSnapshot().status).toBe("fresh"),
@@ -713,7 +808,7 @@ it.each([
     f.freshCandidate.path = path;
     f.mount();
     const update = await screen.findByRole("button", {
-      name: "Update and reload",
+      name: "Update Notes. Notes reloads after you confirm.",
     });
     await waitFor(() =>
       expect(f.installRequests.updates?.getSnapshot().status).toBe("fresh"),
@@ -781,25 +876,24 @@ it.each([
   },
 );
 
-it("keeps one notification click queued while another review owns the lease", async () => {
+it("keeps one top-bar click queued while another review owns the lease, then returns focus to it", async () => {
   const user = userEvent.setup();
   const f = fixture();
   const releaseReview = f.installRequests.tryHoldReview();
   if (!releaseReview) throw new Error("Expected to hold the review lease");
   f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
 
   try {
     update.focus();
     await user.keyboard("{Enter}");
     expect(
-      await screen.findByRole("button", { name: "Preparing update…" }),
+      await screen.findByRole("button", { name: "Preparing Notes update" }),
     ).toHaveAttribute("aria-disabled", "true");
     expect(update).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(screen.getByRole("button", { name: "Later" })).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Update$/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Profile" }));
     await user.click(await screen.findByRole("menuitem", { name: /Plugins/ }));
@@ -825,9 +919,8 @@ it("keeps one notification click queued while another review owns the lease", as
   expect(f.installImport).not.toHaveBeenCalled();
   const review = screen.getByRole("dialog", { name: "Update Notes" });
   await user.click(within(review).getByRole("button", { name: "Close" }));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Profile" })).toHaveFocus(),
-  );
+  // Like a Profile-menu request, the review returns to the control that asked.
+  await waitFor(() => expect(update).toHaveFocus());
 });
 
 it.each(["queued", "refreshing"])(
@@ -839,7 +932,7 @@ it.each(["queued", "refreshing"])(
     if (!releaseReview) throw new Error("Expected to hold the review lease");
     const view = f.mount();
     const update = await screen.findByRole("button", {
-      name: "Update and reload",
+      name: "Update Notes. Notes reloads after you confirm.",
     });
     const capability = f.installRequests.updates;
     if (!capability) throw new Error("Expected an update capability");
@@ -858,7 +951,7 @@ it.each(["queued", "refreshing"])(
 
     try {
       fireEvent.click(update);
-      await screen.findByRole("button", { name: "Preparing update…" });
+      await screen.findByRole("button", { name: "Preparing Notes update" });
       view.rerender(f.tree(replacement.manager));
 
       await waitFor(() =>
@@ -870,7 +963,9 @@ it.each(["queued", "refreshing"])(
         }),
       );
       expect(
-        await screen.findByRole("button", { name: "Update and reload" }),
+        await screen.findByRole("button", {
+          name: "Update Notes. Notes reloads after you confirm.",
+        }),
       ).toBeEnabled();
       expect(screen.queryByRole("button", { name: /^Update$/ })).toBeNull();
     } finally {
@@ -892,7 +987,7 @@ it("does not navigate when a pending notification refresh finishes after unmount
   const f = fixture();
   const view = f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
   const capability = f.installRequests.updates;
   if (!capability) throw new Error("Expected an update capability");
@@ -907,7 +1002,7 @@ it("does not navigate when a pending notification refresh finishes after unmount
   try {
     await waitFor(() => expect(releaseCheck).toBeTypeOf("function"));
     fireEvent.click(update);
-    await screen.findByRole("button", { name: "Preparing update…" });
+    await screen.findByRole("button", { name: "Preparing Notes update" });
     view.unmount();
   } finally {
     await act(async () => {
@@ -920,14 +1015,18 @@ it("does not navigate when a pending notification refresh finishes after unmount
   expect(f.installImport).not.toHaveBeenCalled();
 });
 
-it("keeps a menu-started update cancellable after Later and returns focus to Profile", async () => {
+it("keeps a menu-started update cancellable after dismissal and returns focus to Profile", async () => {
   const user = userEvent.setup();
   const f = fixture();
   const releaseReview = f.installRequests.tryHoldReview();
   if (!releaseReview) throw new Error("Expected to hold the review lease");
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
-  await user.click(screen.getByRole("button", { name: "Later" }));
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
+  await user.click(
+    screen.getByRole("button", { name: "Dismiss Notes update" }),
+  );
   const profile = screen.getByRole("button", { name: "Profile" });
 
   try {
@@ -943,9 +1042,12 @@ it("keeps a menu-started update cancellable after Later and returns focus to Pro
     await user.keyboard("{Enter}");
 
     expect(
-      await screen.findByRole("button", { name: "Preparing update…" }),
+      await screen.findByRole("button", { name: "Preparing Notes update" }),
     ).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("button", { name: "Later" })).toBeVisible();
+    // The preparing update returns to the top bar, where it can be dismissed.
+    expect(
+      screen.getByRole("button", { name: "Dismiss Notes update" }),
+    ).toBeInTheDocument();
     expect(f.imports.git).not.toHaveBeenCalled();
     expect(f.installImport).not.toHaveBeenCalled();
   } finally {
@@ -965,7 +1067,7 @@ it("keeps a menu-started update cancellable after Later and returns focus to Pro
   expect(f.installImport).not.toHaveBeenCalled();
 });
 
-it("cancels a queued notification action and restores keyboard updating in Plugins", async () => {
+it("cancels a queued top-bar update when dismissed and keeps it in Plugins", async () => {
   const user = userEvent.setup();
   const f = fixture();
   const releaseReview = f.installRequests.tryHoldReview();
@@ -973,7 +1075,7 @@ it("cancels a queued notification action and restores keyboard updating in Plugi
   const registerUpdates = vi.spyOn(f.installRequests, "registerUpdates");
   f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
   const capability = registerUpdates.mock.calls[0]?.[0]?.capability;
   if (!capability) throw new Error("Expected an update capability");
@@ -981,11 +1083,13 @@ it("cancels a queued notification action and restores keyboard updating in Plugi
 
   try {
     fireEvent.click(update);
-    await screen.findByRole("button", { name: "Preparing update…" });
+    await screen.findByRole("button", { name: "Preparing Notes update" });
     const queued = queueUpdates.mock.results[0]?.value;
     if (!queued)
       throw new Error("Expected the host to accept the notification queue");
-    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss Notes update" }),
+    );
     await waitFor(() =>
       expect(capability.getQueue(queued.id)?.status).toBe("cancelled"),
     );
@@ -994,6 +1098,7 @@ it("cancels a queued notification action and restores keyboard updating in Plugi
   }
 
   expect(screen.queryByRole("dialog", { name: "Update Notes" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Update Notes\b/ })).toBeNull();
   expect(f.navigation.open).not.toHaveBeenCalled();
   expect(f.installImport).not.toHaveBeenCalled();
   screen.getByRole("button", { name: "Profile" }).focus();
@@ -1018,7 +1123,7 @@ it("opens plugin settings when the update queue has reached its capacity", async
   const f = fixture();
   f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
@@ -1066,12 +1171,12 @@ it("opens plugin settings if a queued notification update becomes stale", async 
   if (!releaseReview) throw new Error("Expected to hold the review lease");
   f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
 
   try {
     fireEvent.click(update);
-    await screen.findByRole("button", { name: "Preparing update…" });
+    await screen.findByRole("button", { name: "Preparing Notes update" });
     f.plugin.revision = "changed while queued";
   } finally {
     act(() => releaseReview());
@@ -1088,44 +1193,41 @@ it("opens plugin settings if a queued notification update becomes stale", async 
   expect(f.installImport).not.toHaveBeenCalled();
 });
 
-it.each(["Later", "Dismiss plugin update notice"])(
-  "does not open a review after %s cancels a pending notification click",
-  async (dismissLabel) => {
-    const f = fixture();
-    f.mount();
-    const update = await screen.findByRole("button", {
-      name: "Update and reload",
-    });
-    const capability = f.installRequests.updates;
-    if (!capability) throw new Error("Expected an update capability");
+it("does not open a review after dismissing a pending top-bar click", async () => {
+  const f = fixture();
+  f.mount();
+  const update = await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
+  const capability = f.installRequests.updates;
+  if (!capability) throw new Error("Expected an update capability");
 
-    let releaseCheck!: () => void;
-    f.imports.checkGit.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          releaseCheck = () => resolve(f.discovered);
-        }),
-    );
-    const refresh = capability.refresh();
-    await waitFor(() => expect(f.imports.checkGit).toHaveBeenCalledTimes(2));
-    fireEvent.click(update);
-    fireEvent.click(screen.getByRole("button", { name: dismissLabel }));
+  let releaseCheck!: () => void;
+  f.imports.checkGit.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseCheck = () => resolve(f.discovered);
+      }),
+  );
+  const refresh = capability.refresh();
+  await waitFor(() => expect(f.imports.checkGit).toHaveBeenCalledTimes(2));
+  fireEvent.click(update);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss Notes update" }));
 
-    await act(async () => {
-      releaseCheck();
-      await refresh;
-    });
+  await act(async () => {
+    releaseCheck();
+    await refresh;
+  });
 
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Update Notes" })).toBeNull(),
-    );
-    expect(f.navigation.open).not.toHaveBeenCalled();
-    expect(f.installImport).not.toHaveBeenCalled();
-  },
-);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Update Notes" })).toBeNull(),
+  );
+  expect(f.navigation.open).not.toHaveBeenCalled();
+  expect(f.installImport).not.toHaveBeenCalled();
+});
 
 it.each(["error", "up to date"] as const)(
-  "keeps a pending notice cancellable when its candidate disappears (%s) before a later check finishes",
+  "keeps a pending top-bar update dismissible when its candidate disappears (%s) before a later check finishes",
   async (outcome) => {
     const f = fixture();
     const configuration = f.state().configuration;
@@ -1165,7 +1267,7 @@ it.each(["error", "up to date"] as const)(
       .mockResolvedValueOnce(otherDiscovered);
     f.mount();
     const update = await screen.findByRole("button", {
-      name: "Update and reload",
+      name: "Update Notes. Notes reloads after you confirm.",
     });
     const capability = f.installRequests.updates;
     if (!capability) throw new Error("Expected an update capability");
@@ -1199,7 +1301,7 @@ it.each(["error", "up to date"] as const)(
       await waitFor(() => expect(releaseNotes).toBeTypeOf("function"));
       fireEvent.click(update);
       expect(
-        await screen.findByRole("button", { name: "Preparing update…" }),
+        await screen.findByRole("button", { name: "Preparing Notes update" }),
       ).toHaveAttribute("aria-disabled", "true");
 
       await act(async () => {
@@ -1210,17 +1312,10 @@ it.each(["error", "up to date"] as const)(
         expect(capability.getSnapshot().candidates).toEqual([]),
       );
       expect(
-        screen.getByRole("button", { name: "Preparing update…" }),
+        screen.getByRole("button", { name: "Preparing Notes update" }),
       ).toBeVisible();
-      expect(screen.getByRole("button", { name: "Later" })).toBeVisible();
-      expect(
-        screen.getByRole("button", { name: "Dismiss plugin update notice" }),
-      ).toBeVisible();
-
       fireEvent.click(
-        screen.getByRole("button", {
-          name: outcome === "error" ? "Later" : "Dismiss plugin update notice",
-        }),
+        screen.getByRole("button", { name: "Dismiss Notes update" }),
       );
     } finally {
       await act(async () => {
@@ -1314,7 +1409,7 @@ it("keeps Profile focus tied to its own request when another queued review runs 
     menuUpdate.focus();
     await user.keyboard("{Enter}");
     expect(
-      await screen.findByRole("button", { name: "Preparing update…" }),
+      await screen.findByRole("button", { name: "Preparing Notes update" }),
     ).toHaveAttribute("aria-disabled", "true");
 
     details.focus();
@@ -1339,7 +1434,7 @@ it("reviews a newer candidate discovered during a stale notice refresh without a
   const f = fixture();
   f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
   await waitFor(() =>
     expect(f.installRequests.updates?.getSnapshot().status).toBe("fresh"),
@@ -1379,7 +1474,7 @@ it("opens actionable plugin settings when a clicked update disappears", async ()
   const f = fixture();
   f.mount();
   const update = await screen.findByRole("button", {
-    name: "Update and reload",
+    name: "Update Notes. Notes reloads after you confirm.",
   });
   await waitFor(() =>
     expect(f.installRequests.updates?.getSnapshot().status).toBe("fresh"),
@@ -1414,7 +1509,7 @@ it.each([
     const f = fixture();
     f.mount();
     const update = await screen.findByRole("button", {
-      name: "Update and reload",
+      name: "Update Notes. Notes reloads after you confirm.",
     });
     await waitFor(() =>
       expect(f.installRequests.updates?.getSnapshot().status).toBe("fresh"),
@@ -1456,7 +1551,12 @@ it.each([
     );
     if (drift !== "disabled checks")
       expect(
-        await screen.findByRole("button", { name: "Update and reload" }),
+        await screen.findByRole("button", {
+          name:
+            drift === "enabled state"
+              ? "Update Notes. You confirm before it installs."
+              : "Update Notes. Notes reloads after you confirm.",
+        }),
       ).toBeEnabled();
     expect(screen.queryByRole("button", { name: /^Update$/ })).toBeNull();
     expect(f.imports.git).not.toHaveBeenCalled();
@@ -1499,7 +1599,11 @@ it("opens a known update when an unrelated plugin check fails", async () => {
   ]);
   if (!token) throw new Error("Expected the unaffected update token");
 
-  fireEvent.click(screen.getByRole("button", { name: "Update and reload" }));
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
+  );
 
   expect(
     await screen.findByRole("dialog", { name: "Update Notes" }),
@@ -1512,7 +1616,9 @@ it("refuses a queued update when the installed revision changes after review ope
   f.freshCandidate.revision = "newer";
   f.candidate.revision = "newer";
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1543,7 +1649,9 @@ it("refuses a queued update when the installed revision changes after review ope
 it("keeps a stale queued review mounted to show its confirmation refusal", async () => {
   const f = fixture();
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1581,7 +1689,9 @@ it("keeps a stale queued review mounted to show its confirmation refusal", async
 it("waits for another plugin review to release the shared review slot", async () => {
   const f = fixture();
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1614,7 +1724,9 @@ it("waits for another plugin review to release the shared review slot", async ()
 it("ends a queued review when another plugin review opens before confirmation", async () => {
   const f = fixture();
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1655,7 +1767,9 @@ it("ends a queued review when another plugin review opens before confirmation", 
 it("keeps an update queued while a claimed install request acquires and releases its review hold", async () => {
   const f = fixture();
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1718,7 +1832,9 @@ it.each(["drift", "missing"] as const)(
     if (kind === "drift") f.freshCandidate.revision = "newer";
     else f.fresh.candidates = [];
     f.mount();
-    await screen.findByRole("button", { name: "Update and reload" });
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    });
     const capability = f.installRequests.updates;
     const token = capability?.getSnapshot().candidates[0]?.token;
     if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1732,9 +1848,9 @@ it.each(["drift", "missing"] as const)(
       kind === "drift"
         ? "The update candidate changed after it was checked. Check for updates again before reviewing it."
         : "The saved folder or repository no longer contains this plugin at its installed path.";
-    const refusal = await screen.findByText(failure, { exact: false });
+    const review = await screen.findByRole("dialog");
+    const refusal = await within(review).findByText(failure, { exact: false });
     expect(refusal).toBeVisible();
-    const review = screen.getByRole("dialog");
     expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe(
       "reviewing",
     );
@@ -1753,7 +1869,9 @@ it.each(["drift", "missing"] as const)(
       expect(capability.getSnapshot().candidates[0]?.token).not.toBe(token);
     });
     fireEvent.click(
-      await screen.findByRole("button", { name: "Update and reload" }),
+      await screen.findByRole("button", {
+        name: "Update Notes. Notes reloads after you confirm.",
+      }),
     );
     const nextReview = await screen.findByRole("dialog", {
       name: "Update Notes",
@@ -1769,7 +1887,9 @@ it("keeps a queued update retryable after its fresh preview cannot be loaded", a
   const f = fixture();
   f.imports.git.mockRejectedValueOnce(new Error("SSH authentication failed"));
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1793,12 +1913,21 @@ it("keeps a queued update retryable after its fresh preview cannot be loaded", a
   expect(within(review).getByRole("button", { name: "Update" })).toBeEnabled();
   expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe("reviewing");
   expect(f.installImport).not.toHaveBeenCalled();
+  fireEvent.click(within(review).getByRole("button", { name: "Update" }));
+  await waitFor(() => expect(f.installImport).toHaveBeenCalledOnce());
+  await waitFor(() =>
+    expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe(
+      "installed",
+    ),
+  );
 });
 
 it("ends a queued review when the host invalidates its action before confirmation", async () => {
   const f = fixture();
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
@@ -1849,7 +1978,10 @@ it.each(["discovered", "fresh", "publisher"] as const)(
     f.mount();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: kind === "fresh" ? "Update and reload" : "Review permissions",
+        name:
+          kind === "fresh"
+            ? "Update Notes. Notes reloads after you confirm."
+            : "Review permissions to update Notes",
       }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Update Notes" });
@@ -1874,20 +2006,20 @@ it.each(["discovered", "fresh", "publisher"] as const)(
   },
 );
 
-it("keeps Later updates in the Plugins menu and cancellation leaves the plugin running", async () => {
+it("keeps dismissed updates in the Plugins menu and cancellation leaves the plugin running", async () => {
   const f = fixture();
   f.freshCandidate.manifest = {
     ...f.plugin.manifest,
     host: { files: true },
   };
   f.mount();
-  const later = await screen.findByRole("button", {
-    name: "Later",
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
   });
-  fireEvent.click(later);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss Notes update" }));
   await waitFor(() =>
     expect(
-      screen.queryByRole("button", { name: "Update and reload" }),
+      screen.queryByRole("button", { name: /^Update Notes\b/ }),
     ).toBeNull(),
   );
   fireEvent.click(screen.getByRole("button", { name: "Profile" }));
@@ -1918,7 +2050,9 @@ it("can cancel while a fresh preview loads, then discards the late preview", asy
   );
   f.mount();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Update and reload" }),
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
   );
   await waitFor(() => expect(f.imports.git).toHaveBeenCalledOnce());
   try {
@@ -1942,7 +2076,9 @@ it("shows an install failure in the review and permits a retry", async () => {
   f.installImport.mockResolvedValueOnce(false);
   f.mount();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Update and reload" }),
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
   );
   const review = await screen.findByRole("dialog", { name: "Update Notes" });
   fireEvent.click(within(review).getByRole("button", { name: "Update" }));
@@ -1960,7 +2096,9 @@ it("offers activation retry and the existing rollback confirmation outside Setti
   const f = fixture();
   f.mount();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Update and reload" }),
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
   );
   const review = await screen.findByRole("dialog", { name: "Update Notes" });
   fireEvent.click(within(review).getByRole("button", { name: "Update" }));
@@ -2021,7 +2159,9 @@ it.each([true, false])(
     if (!matches) f.fresh.commit = "b".repeat(40);
     f.mount();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Update and reload" }),
+      await screen.findByRole("button", {
+        name: "Update Notes. Notes reloads after you confirm.",
+      }),
     );
     await waitFor(() =>
       expect(f.imports.git).toHaveBeenCalledWith(
@@ -2058,7 +2198,9 @@ it("retires a pending preview when the saved source changes", async () => {
   );
   f.mount();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Update and reload" }),
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
   );
   await waitFor(() => expect(f.imports.git).toHaveBeenCalledOnce());
   try {
@@ -2111,7 +2253,9 @@ it("requires review when a fresh update removes a process artifact constraint", 
   };
   f.mount();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Update and reload" }),
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
   );
   const dialog = await screen.findByRole("dialog", { name: "Update Notes" });
   const confirm = await within(dialog).findByRole("button", { name: "Update" });
@@ -2124,6 +2268,31 @@ it("requires review when a fresh update removes a process artifact constraint", 
   fireEvent.click(confirm);
   await waitFor(() => expect(f.installImport).toHaveBeenCalledOnce());
 });
+
+it.each(["unchanged", "failed"])(
+  "shares a notification review's fresh %s result with Manage plugins",
+  async (outcome) => {
+    const f = fixture();
+    f.freshCandidate.revision = f.plugin.revision;
+    if (outcome === "failed")
+      f.imports.git.mockRejectedValueOnce(new Error("source unavailable"));
+    f.mount();
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    });
+    const checks = sharedPluginUpdateChecks(f.manager.imports);
+    expect(pluginUpdateAvailable(checks.snapshot(), f.plugin)).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Update Notes. Notes reloads after you confirm.",
+      }),
+    );
+    await waitFor(() =>
+      expect(pluginUpdateAvailable(checks.snapshot(), f.plugin)).toBe(false),
+    );
+    expect(f.installImport).not.toHaveBeenCalled();
+  },
+);
 
 const OFFLINE =
   "Git could not read this repository: fatal: unable to access 'https://example.com/plugins.git/': Could not resolve host: example.com";
@@ -2168,7 +2337,9 @@ function holdCheck(f: ReturnType<typeof fixture>) {
 it("refuses confirmation during discovery without turning a dismissed review into a failure", async () => {
   const f = fixture();
   f.mount();
-  await screen.findByRole("button", { name: "Update and reload" });
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a retained candidate");
@@ -2340,6 +2511,31 @@ it("keeps Check again and the generic sentence when an authorized HTTPS check is
   expect(screen.queryByText(/Git needs a sign-in/)).toBeNull();
 });
 
+it("opens an offline explicit-check notification on its first click without another discovery", async () => {
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  try {
+    const f = fixture();
+    f.mount();
+    await act(async () => {
+      await sharedPluginUpdateChecks(f.manager.imports).check(f.plugin);
+    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Update Notes. Notes reloads after you confirm.",
+      }),
+    );
+    const review = await screen.findByRole("dialog", { name: "Update Notes" });
+    expect(
+      await within(review).findByRole("button", { name: "Update" }),
+    ).toBeEnabled();
+    expect(f.imports.checkGit).toHaveBeenCalledOnce();
+    expect(f.imports.git).toHaveBeenCalledOnce();
+    expect(f.installImport).not.toHaveBeenCalled();
+  } finally {
+    online.mockRestore();
+  }
+});
+
 it("doesn’t check in the background while offline, and checks when the connection returns", async () => {
   const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   try {
@@ -2356,7 +2552,9 @@ it("doesn’t check in the background while offline, and checks when the connect
     });
     expect(f.imports.checkGit).toHaveBeenCalledOnce();
     expect(
-      await screen.findByRole("button", { name: "Update and reload" }),
+      await screen.findByRole("button", {
+        name: "Update Notes. Notes reloads after you confirm.",
+      }),
     ).toBeVisible();
   } finally {
     online.mockRestore();
@@ -2441,33 +2639,157 @@ it("checks again when the connection returns before the check it dropped has fai
   expect(f.imports.checkGit).toHaveBeenCalledTimes(2);
 });
 
-it("keeps the connection's return for a hidden window, and checks again once it is shown", async () => {
-  const visibility = vi
-    .spyOn(document, "visibilityState", "get")
-    .mockReturnValue("visible");
+it.each([true, false])(
+  "retries a hidden reconnect only when visible and online (still connected=%s)",
+  async (stillConnected) => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("visible");
+    try {
+      const f = fixture();
+      f.candidate.revision = f.plugin.revision;
+      f.imports.checkGit.mockRejectedValueOnce(OFFLINE);
+      f.mount();
+      expect(
+        await screen.findByText("Couldn’t check for updates."),
+      ).toBeVisible();
+      visibility.mockReturnValue("hidden");
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(f.imports.checkGit).toHaveBeenCalledOnce();
+      online.mockReturnValue(stillConnected);
+      visibility.mockReturnValue("visible");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      if (!stillConnected) {
+        expect(f.imports.checkGit).toHaveBeenCalledOnce();
+        expect(screen.getByText("Couldn’t check for updates.")).toBeVisible();
+        online.mockReturnValue(true);
+        await act(async () => {
+          window.dispatchEvent(new Event("online"));
+        });
+      }
+      await waitFor(() => expect(f.imports.checkGit).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(screen.queryByText("Couldn’t check for updates.")).toBeNull(),
+      );
+    } finally {
+      visibility.mockRestore();
+      online.mockRestore();
+    }
+  },
+);
+
+it("discovers saved-folder updates on its hourly cadence while offline without reading Git", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(0);
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   try {
     const f = fixture();
-    f.candidate.revision = f.plugin.revision;
-    f.imports.checkGit.mockRejectedValueOnce(OFFLINE);
+    const configuration = f.state().configuration;
+    if (configuration.status !== "ready") throw new Error("Expected catalog");
+    const folder = {
+      ...f.plugin,
+      manifest: { ...f.plugin.manifest, id: "example.folder" },
+      updateSource: { root: "/plugins/folder", path: "." },
+    };
+    const checkFolder = vi.fn(async () => ({ revision: "folder-new" }));
+    Object.assign(f.imports, { checkFolder });
+    f.emit({
+      configuration: {
+        ...configuration,
+        catalog: { ...configuration.catalog, plugins: [f.plugin, folder] },
+      },
+    });
     f.mount();
-    expect(
-      await screen.findByText("Couldn’t check for updates."),
-    ).toBeVisible();
-    visibility.mockReturnValue("hidden");
+    await waitFor(() =>
+      expect(
+        pluginUpdateAvailable(
+          sharedPluginUpdateChecks(f.manager.imports).snapshot(),
+          folder,
+        ),
+      ).toBe(true),
+    );
+    expect(checkFolder).toHaveBeenCalledExactlyOnceWith(folder.manifest.id);
+    expect(f.imports.checkGit).not.toHaveBeenCalled();
+    vi.setSystemTime(3_600_000);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(checkFolder).toHaveBeenCalledTimes(2);
+    expect(f.imports.checkGit).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
     await act(async () => {
       window.dispatchEvent(new Event("online"));
     });
     expect(f.imports.checkGit).toHaveBeenCalledOnce();
-    visibility.mockReturnValue("visible");
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    expect(checkFolder).toHaveBeenCalledTimes(2);
+  } finally {
+    online.mockRestore();
+  }
+});
+
+it("lets an explicit Check again try Git even when the browser reports offline", async () => {
+  const f = fixture();
+  f.imports.checkGit.mockRejectedValueOnce(OFFLINE);
+  f.mount();
+  const again = await screen.findByRole("button", { name: "Check again" });
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  try {
+    fireEvent.click(again);
     await waitFor(() => expect(f.imports.checkGit).toHaveBeenCalledTimes(2));
     await waitFor(() =>
       expect(screen.queryByText("Couldn’t check for updates.")).toBeNull(),
     );
   } finally {
-    visibility.mockRestore();
+    online.mockRestore();
+  }
+});
+
+it("keeps the folder cadence running while background Git is pending", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const configuration = f.state().configuration;
+  if (configuration.status !== "ready") throw new Error("Expected catalog");
+  const folder = {
+    ...f.plugin,
+    manifest: { ...f.plugin.manifest, id: "example.folder" },
+    updateSource: { root: "/plugins/folder", path: "." },
+  };
+  const checkFolder = vi.fn(async () => ({ revision: "folder-new" }));
+  Object.assign(f.imports, { checkFolder });
+  f.emit({
+    configuration: {
+      ...configuration,
+      catalog: { ...configuration.catalog, plugins: [f.plugin, folder] },
+    },
+  });
+  let release!: () => void;
+  f.imports.checkGit.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(f.discovered);
+      }),
+  );
+  f.mount();
+  try {
+    await act(async () => {});
+    expect(f.imports.checkGit).toHaveBeenCalledOnce();
+    expect(checkFolder).toHaveBeenCalledOnce();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_600_000);
+    });
+    expect(checkFolder).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_600_000);
+    });
+    expect(checkFolder).toHaveBeenCalledTimes(3);
+    expect(f.imports.checkGit).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => release());
   }
 });
 

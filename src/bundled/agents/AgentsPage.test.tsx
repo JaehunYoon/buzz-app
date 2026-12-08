@@ -11,7 +11,10 @@ import {
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import closeRequest from "../../../src-tauri/src/close-request.js?raw";
-import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
+import {
+  noAvatarSources,
+  stubAvatarBrowserApis,
+} from "../../features/agents/avatar-testing";
 stubAvatarBrowserApis();
 import {
   act,
@@ -181,6 +184,7 @@ function setup(
     status = "ready" as AgentsSnapshot["status"],
     more = [] as RegisteredAgentType[],
     dirtySettings = false,
+    busyRun = undefined as (() => Promise<void>) | undefined,
     found = portable as readonly PortableAgent[],
     warnings = [] as readonly string[],
     discover = async (): Promise<FoundAgents> => ({
@@ -250,16 +254,49 @@ function setup(
       <p>Provider settings</p>
     );
   };
-  const tabs = dirtySettings
+  // Runs work as Restart agent does, holding the panel while it runs.
+  const BusySettings = () => {
+    const [running, setRunning] = useState(false);
+    const [error, setError] = useState("");
+    useAgentSaveState(false, running);
+    return (
+      <>
+        {error && <p role="alert">{error}</p>}
+        <button
+          type="button"
+          disabled={running}
+          onClick={() => {
+            setError("");
+            setRunning(true);
+            busyRun?.()
+              .catch((reason: unknown) => setError(String(reason)))
+              .finally(() => setRunning(false));
+          }}
+        >
+          Run
+        </button>
+      </>
+    );
+  };
+  const tabs = busyRun
     ? [
         {
           id: "settings",
           title: "Settings",
           role: "settings" as const,
-          component: DirtySettings,
+          component: BusySettings,
         },
       ]
-    : [{ id: "reply", title: "Reply", component: () => <p>Reply tab</p> }];
+    : dirtySettings
+      ? [
+          {
+            id: "settings",
+            title: "Settings",
+            role: "settings" as const,
+            component: DirtySettings,
+          },
+        ]
+      : [{ id: "reply", title: "Reply", component: () => <p>Reply tab</p> }];
   const type = {
     key: "test/echo",
     pluginId: "test",
@@ -444,8 +481,10 @@ function setup(
       (_pubkey: string): ReturnType<Agents["memberships"]> => [],
     ),
     forget: vi.fn(),
+    removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
+    ensure: vi.fn(),
     leave: vi.fn(),
     creationRequests: () => [],
     dismissCreation: vi.fn(),
@@ -460,6 +499,8 @@ function setup(
     teamUpdateRequests: () => [],
     dismissTeamUpdate: vi.fn(),
     approveTeamUpdate: vi.fn(async () => {}),
+    registerAvatarSource: vi.fn(),
+    avatarSources: noAvatarSources.avatarSources,
     addedTabs: () =>
       linkTab
         ? [
@@ -492,11 +533,13 @@ function setup(
     controlAttention: () => {},
     recommend: () => {},
     gatewayHarnesses: () => {},
+    registerModelRouter: () => {},
     registerSessionRouter: () => {},
     registerExecution: () => {},
     bindExecution: async () => {},
     executionBinding: () => undefined,
     inspectExecution: async () => undefined,
+    startsProtected: async () => false,
     execution: async () => undefined,
     harness: {} as Agents["harness"],
     subscribeSteps: () => () => {},
@@ -505,6 +548,8 @@ function setup(
     switchable: () => false,
     switchableAgents: () => [],
     switchToAutomatic: async () => ({ previous: {} }),
+    restartAgent: async () => {},
+    reserveVoice: () => () => {},
     restoreSettings: async () => {},
     readNote: () => undefined,
     setNote: async () => {},
@@ -702,6 +747,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       scope: { viewer, communityOrigin: "https://relay.example" },
       channelId,
       messageId,
+      messageLink: true,
     });
     entryId = "another-page";
     await user.click(link);
@@ -2766,8 +2812,14 @@ it("makes a team of chosen agents and lists it with its members", async () => {
     screen.getByRole("textbox", { name: "Instructions" }),
     "Ada leads.",
   );
+  const memberOrder = () =>
+    screen
+      .getAllByRole("checkbox")
+      .map((box) => box.closest("label")?.textContent);
   await user.click(screen.getByRole("checkbox", { name: "Ada" }));
   await user.click(screen.getByRole("checkbox", { name: "Cy" }));
+  // Checking moves no row.
+  expect(memberOrder()).toEqual(["Ada", "Bo", "Cy"]);
   await user.click(screen.getByRole("button", { name: "Create team" }));
 
   expect(agents.saveTeam).toHaveBeenCalledWith({
@@ -2784,6 +2836,8 @@ it("makes a team of chosen agents and lists it with its members", async () => {
 
   await user.click(card);
   const form = screen.getByRole("form", { name: "Edit Crew" });
+  // Editing lists the team's members first.
+  expect(memberOrder()).toEqual(["Ada", "Cy", "Bo"]);
   expect(form).toHaveTextContent("Only on this Mac");
   // A move that fails while the editor is open shows at once.
   agents.teamSync.mockReturnValue({ local: "failed" });
@@ -3760,7 +3814,7 @@ it.each([
     );
     expect(agents.forget).toHaveBeenCalledWith(away);
     expect(agents.remove).not.toHaveBeenCalled();
-    expect(!!within(dialog).queryByText("Delete again to finish here.")).toBe(
+    expect(!!within(dialog).queryByText("Try deleting again to finish.")).toBe(
       again,
     );
   },
@@ -4191,10 +4245,16 @@ it("keeps the copy and delete rows in Settings, below the agent identity", async
   expect(
     within(identity).queryByRole("button", { name: "Delete agent" }),
   ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Copy public key" }));
+  const copyKey = screen.getByRole("button", { name: "Copy public key" });
+  await user.click(copyKey);
   expect(copy).toHaveBeenCalledWith(expect.stringMatching(/^npub1/));
+  // The button shows the copy under the name it always has; its status says it.
+  await waitFor(() =>
+    expect(copyKey.querySelector(".tabler-icon-check")).not.toBeNull(),
+  );
+  expect(copyKey).toHaveAccessibleName("Copy public key");
   expect(
-    await screen.findByRole("button", { name: "Copied" }),
+    screen.getByText("Copied", { selector: '[role="status"]' }),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Delete agent" }));
   const dialog = screen.getByRole("dialog", { name: "Delete Ada?" });
@@ -4206,12 +4266,13 @@ it("keeps the copy and delete rows in Settings, below the agent identity", async
   ).not.toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "Settings" }));
   copy.mockRejectedValueOnce(new Error("Clipboard denied"));
-  await user.click(
-    screen.getByRole("button", { name: /Copied|Copy public key/ }),
-  );
+  const refused = screen.getByRole("button", { name: "Copy public key" });
+  await user.click(refused);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not copy the public key",
   );
+  // The line reports it: the button shows no check.
+  expect(refused.querySelector(".tabler-icon-copy")).not.toBeNull();
   copy.mockRestore();
 });
 
@@ -5156,6 +5217,68 @@ it("leaves an agent a link opened while an unfinished agent's Delete was finishi
     "aria-selected",
     "true",
   );
+});
+
+it("leaves a running save or restart open when another agent is visited, so its error stays", async () => {
+  const user = userEvent.setup();
+  const ada = agent("Ada", 1);
+  const bo = agent("Bo", 2);
+  let fail!: (reason: string) => void;
+  const busyRun = vi
+    .fn<() => Promise<void>>()
+    .mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = reject)),
+    )
+    .mockResolvedValue(undefined);
+  const { agents, relay, rerender } = setup([ada, bo], { busyRun });
+  await user.click(
+    within(screen.getByRole("grid", { name: "Agents" })).getByText("Ada"),
+  );
+  await user.click(screen.getByRole("button", { name: "Run" }));
+
+  const target = {
+    version: 1,
+    kind: "page",
+    pluginId: "buzz.agents",
+    pageId: "agents",
+    scope: null,
+    route: { version: 1, params: { agent: bo.pubkey } },
+  } as const;
+  const navigator = {
+    snapshot: () => ({ entry: { id: "bo", target } }),
+    open: vi.fn(async () => ({ status: "opened" as const })),
+  } as unknown as Navigation;
+  const navigation: PageNavigation = {
+    entryId: "bo",
+    target,
+    signal: new AbortController().signal,
+    focus: "content",
+    position: () => undefined,
+    savePosition() {},
+    passThrough: () => () => {},
+    forSession: () => navigation,
+    resolve: () => true,
+    complete: () => true,
+  };
+  const page = (
+    <AgentsPage
+      agents={agents}
+      relay={relay}
+      navigator={navigator}
+      navigation={navigation}
+    />
+  );
+  try {
+    rerender(page);
+    expect(screen.getByRole("heading", { name: "Ada" })).toBeInTheDocument();
+  } finally {
+    await act(async () => fail("Restart failed"));
+  }
+  expect(await screen.findByRole("alert")).toHaveTextContent("Restart failed");
+  expect(screen.getByRole("heading", { name: "Ada" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Run" }));
+  expect(busyRun).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
 it("keeps a draft open behind Import without asking, and deleting the open agent closes it without asking", async () => {

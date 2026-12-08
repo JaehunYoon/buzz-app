@@ -1,4 +1,8 @@
-import { TOP_LEVEL_PROMPT, CHANNEL_LEVEL_PROMPT } from "../../buzz-mcp/prompt";
+import {
+  TOP_LEVEL_MENTION_PROMPT,
+  TOP_LEVEL_PROMPT,
+  CHANNEL_LEVEL_PROMPT,
+} from "../../buzz-mcp/prompt";
 import { MENTION_PROMPT } from "../../features/agent-harness/base-prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import {
@@ -147,7 +151,6 @@ export function turnInput(
   agent: AgentKey,
   event: EventData,
   conversation: Conversation,
-  text: string,
   steering = false,
   /** The Buzz tools' note for the end of the turn, if any. */
   note?: string,
@@ -159,7 +162,7 @@ export function turnInput(
   const section = steering
     ? "new-message-arrived-while-you-were-working"
     : "buzz-event";
-  const body = wake ? wakeSection(wake) : eventBody(event, text, names);
+  const body = wake ? wakeSection(wake) : eventBody(event, names);
   const replyTo = conversation.sourceRoot ? conversation.root : rootOf(event);
   const routing = conversation.topLevel
     ? { posting: "top-level" }
@@ -175,7 +178,7 @@ export function turnInput(
       ? `When posting about this wake, pass channel "${conversation.channelId}" explicitly to send${conversation.topLevel ? " and omit reply" : ` and use reply "${replyTo}"`}. Leave out the request field for the wake. You can continue working on other requests.`
       : "When answering requests from different conversations, use Buzz send with the request ID for each reply. You can answer one request and continue working on another."
     : "";
-  return `<context>\n${quoted({ agent, channel_id: conversation.channelId, channel_name: conversation.name, session_scope: conversation.community ? "community" : conversation.root ? "thread" : "channel", ...routing })}\n</context>\n${conversation.topLevel ? `${conversation.threadReplies ? CHANNEL_LEVEL_PROMPT : TOP_LEVEL_PROMPT}\n` : ""}${wake ? "" : `${MENTION_PROMPT}\n`}${wake && !steering ? body : `<${section}>\n${body}\n</${section}>`}${replyGuidance ? `\n\n${replyGuidance}` : ""}${note ? `\n\n${note}` : ""}`;
+  return `<context>\n${quoted({ agent, channel_id: conversation.channelId, channel_name: conversation.name, session_scope: conversation.community ? "community" : conversation.root ? "thread" : "channel", ...routing })}\n</context>\n${conversation.topLevel ? `${conversation.threadReplies ? (wake ? CHANNEL_LEVEL_PROMPT : TOP_LEVEL_MENTION_PROMPT) : TOP_LEVEL_PROMPT}\n` : ""}${wake ? "" : `${MENTION_PROMPT}\n`}${wake && !steering ? body : `<${section}>\n${body}\n</${section}>`}${replyGuidance ? `\n\n${replyGuidance}` : ""}${note ? `\n\n${note}` : ""}`;
 }
 /** The readable part of a conversation's thread name; earlier versions used
  * it alone. */

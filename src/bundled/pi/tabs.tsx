@@ -215,6 +215,7 @@ export function createTabs({
     | "transcript"
     | "subscribe"
     | "channelLabel"
+    | "readablePlaces"
     | "subscribeChannels"
   >;
 }>) {
@@ -306,6 +307,7 @@ export function createTabs({
         )}
         <ModelPicker
           allowCustomModel={false}
+          groupByFamily
           models={models.value ?? []}
           loading={models.status === "loading"}
           value={value.model}
@@ -731,10 +733,12 @@ export function createTabs({
     // the sidebar, without reading Pi again.
     const [, relabel] = useReducer((count: number) => count + 1, 0);
     useEffect(() => runtime.subscribeChannels(agent.key, relabel), [agent.key]);
-    const places = listing.value?.map((place) => ({
-      ...place,
-      ...runtime.channelLabel(agent.key, place.channelId),
-    }));
+    const places =
+      listing.value &&
+      runtime.readablePlaces(agent.key, listing.value).map((place) => ({
+        ...place,
+        ...runtime.channelLabel(agent.key, place.channelId),
+      }));
     // Pi lists its conversations only after the tab shows, so its transcript
     // would open late, under whatever the reader turned to meanwhile. The
     // request is settled without opening it.
@@ -875,7 +879,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -1046,7 +1049,6 @@ export function createTabs({
           disabled={!changed || unusable(draft, listing.value)}
           dirty={changed}
         />
-        {settingsSection !== "identity" && settingsContent}
       </form>
     );
   }

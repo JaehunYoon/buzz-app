@@ -1,10 +1,11 @@
 // What an agent type reads of an agent's community beyond the agent's own
 // handle: the channel a turn is in, the conversation before it, the names of
-// the people in it, and the agent's memory. The desktop app reads these
-// through the owner's connection to the community; a standalone host reads
-// them as the agent. Both give a type the same answers, so the type runs the
-// same code in either.
+// the people in it, and the agent's memory. The desktop uses the owner's
+// connection and agent-authenticated reads for conversations the owner cannot
+// read; a standalone host reads as the agent. Both give a type the same
+// answers, so the type runs the same code in either.
 import type { Memories } from "../../buzz-mcp/client";
+import { isStableArray } from "../../shared/freeze-array";
 import type { Profile } from "../relay/contracts";
 import { validVerifiedName } from "../relay/verified-profile";
 import type { AuthorNames } from "../agent-harness/turn-records";
@@ -56,6 +57,9 @@ export type AgentReads = Readonly<{
   profile(pubkey: string): RelayEvent | undefined;
   /** The community's name and kind for a channel, if it lists the channel now. */
   channelLabel(id: string): ChannelLabel | undefined;
+  /** Whether the owner's own connection can read the channel, as opposed to
+   * one only the agent can. Owner-facing views show only these. */
+  ownerReadable(id: string): boolean;
   /** Tells `listener` when the community's channel list changes, so
    * `channelLabel` may answer differently. */
   subscribeChannels(listener: () => void): () => void;
@@ -63,9 +67,15 @@ export type AgentReads = Readonly<{
   workflowAuthority(): string | undefined;
   /** The connected relay signing its channel metadata. */
   relayAuthor?(): string | undefined;
+  /** Whether the relay advertises `buzz-search-from`. */
+  searchFrom?(): boolean;
   /** The agent's memory, or only entry `slug` when given; `partial` when the
    * entries may be incomplete. `signal` stops the read. */
-  memoryListing(signal: AbortSignal, slug?: string): Promise<MemoryListing>;
+  memoryListing(
+    signal: AbortSignal,
+    slug?: string,
+    strong?: boolean,
+  ): Promise<MemoryListing>;
   /** The channel's current Canvas text when `owner`, or an agent they
    * attest, wrote it; undefined when it has none, someone else wrote it, or
    * the reader cannot read Canvas. */
@@ -78,6 +88,31 @@ export type AgentReads = Readonly<{
     signal: AbortSignal,
   ): Promise<boolean>;
 }>;
+
+/** Each listed channel by id, kept until the session replaces its stable list. */
+const listedById = new WeakMap<
+  readonly { id: string }[],
+  ReadonlyMap<string, { id: string }>
+>();
+function listedChannel<T extends { id: string }>(
+  channels: readonly T[],
+  id: string,
+): T | undefined {
+  if (!isStableArray(channels))
+    return channels.find((channel) => channel.id === id);
+  let byId = listedById.get(channels);
+  if (!byId) {
+    const first = new Map<string, T>();
+    // As `find`: the first of any repeated id.
+    for (const channel of channels) {
+      const { id } = channel;
+      if (!first.has(id)) first.set(id, channel);
+    }
+    byId = first;
+    listedById.set(channels, byId);
+  }
+  return byId.get(id) as T | undefined;
+}
 
 /** The reads of the owner's connection to the agent's community, while it is
  * ready; undefined otherwise. Memory is encrypted to the owner, so the owner's
@@ -94,7 +129,7 @@ export function ownerReads(
     scope: snapshot.scope ?? "",
     channel: async (id: string) => {
       const summary =
-        session.channels.list().channels.find((item) => item.id === id) ??
+        listedChannel(session.channels.list().channels, id) ??
         session.channels.get?.(id);
       return summary
         ? {
@@ -119,9 +154,7 @@ export function ownerReads(
       profileNames(session.profiles.snapshot().get(person), person),
     profile: (person: string) => session.profiles.event?.(person),
     channelLabel: (id: string) => {
-      const summary = session.channels
-        .list()
-        .channels.find((item) => item.id === id);
+      const summary = listedChannel(session.channels.list().channels, id);
       return (
         summary && {
           name: summary.name,
@@ -130,10 +163,14 @@ export function ownerReads(
         }
       );
     },
+    ownerReadable: (id: string) =>
+      !!listedChannel(session.channels.list().channels, id) ||
+      !!session.channels.get?.(id),
     subscribeChannels: (listener: () => void) =>
       session.channels.subscribeList(listener),
     workflowAuthority: () => session.workflowAuthority,
     relayAuthor: () => session.relayAuthor,
+    searchFrom: () => session.searchFrom,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>
       soloChat(() => relay, owner, channelId, signal),
     canvas: (channelId: string, owner: string) =>
@@ -143,8 +180,8 @@ export function ownerReads(
         channelId,
         session.channelWrites.startingCanvas(channelId),
       ),
-    memoryListing: (signal: AbortSignal, slug?: string) =>
-      session.agentMemories.read(pubkey, signal, slug),
+    memoryListing: (signal: AbortSignal, slug?: string, strong?: boolean) =>
+      session.agentMemories.read(pubkey, signal, slug, strong),
   });
 }
 
@@ -160,11 +197,16 @@ export function workflowMarked(event: RelayEvent, owner: string) {
   );
 }
 
+const OWN_RETRY_MS = 1_000;
+const OWN_RETRY_MAX_MS = 15_000;
+
 /** `ownerReads` of the agent's own community and owner, once the community is
  * ready, has listed its channels and knows the kind of `channelId`, which a
  * turn needs to tell where to answer: now when it has, or after the reconnect
  * under way, through a new session in the same community and owner if that
- * replaces the old one. Rejects when the community ends up another one or another owner's, is
+ * replaces the old one. A channel the owner cannot see is read through the
+ * agent's own reads as they are at each check, which it asks, with backoff,
+ * to resolve the channel while they do not know its kind. Rejects when the community ends up another one or another owner's, is
  * disconnected or fails in a way the service does not recover from by itself,
  * or when `signal` aborts first. It waits for the service's own notifications
  * and never reconnects. Its errors name what waits, `what`. */
@@ -174,6 +216,7 @@ export function readyOwnerReads(
   signal: AbortSignal,
   channelId?: string,
   what = "Workflow request",
+  agentReads?: () => AgentReads | undefined,
 ): Promise<AgentReads> {
   const unavailable = () =>
     new Error(`${what} could not start: its community is no longer connected.`);
@@ -209,7 +252,7 @@ export function readyOwnerReads(
           channels.get?.(channelId)
         )?.channelType
       )
-        return pending;
+        return own(channelId) ?? pending;
       return ownerReads(relay, agent.pubkey);
     }
     if (
@@ -220,6 +263,46 @@ export function readyOwnerReads(
       return pending;
     return undefined;
   };
+  let stopOwn = () => {};
+  let watched: AgentReads | undefined;
+  let asking = false;
+  let finished = false;
+  let askAgain = OWN_RETRY_MS;
+  let retryOwn: ReturnType<typeof setTimeout> | undefined;
+  let check = () => {};
+  /** The agent's current reads once they know the channel's kind; until then
+   * they are watched and asked to resolve it, one lookup at a time and again,
+   * backing off until the deadline, after one that left it unknown: whichever
+   * reads are current then, so a reader made afresh at each check cannot ask
+   * any faster. */
+  const own = (id: string) => {
+    const reads = agentReads?.();
+    if (!reads) return undefined;
+    if (reads.channelLabel(id)?.channelType) return reads;
+    if (reads !== watched) {
+      stopOwn();
+      watched = reads;
+      stopOwn = reads.subscribeChannels(() => check());
+    }
+    if (!asking && retryOwn === undefined) {
+      asking = true;
+      const unresolved = () => {
+        asking = false;
+        if (finished) return;
+        if (signal.aborted || reads.channelLabel(id)?.channelType) return;
+        retryOwn = setTimeout(() => {
+          retryOwn = undefined;
+          check();
+        }, askAgain);
+        askAgain = Math.min(askAgain * 2, OWN_RETRY_MAX_MS);
+      };
+      void reads
+        .channel(id)
+        .then(unresolved, unresolved)
+        .finally(() => check());
+    }
+    return undefined;
+  };
   return new Promise((resolve, reject) => {
     let stop = () => {};
     let stopList = () => {};
@@ -227,6 +310,9 @@ export function readyOwnerReads(
     const finish = () => {
       stop();
       stopList();
+      finished = true;
+      stopOwn();
+      clearTimeout(retryOwn);
       signal.removeEventListener("abort", aborted);
     };
     const aborted = () => {
@@ -238,7 +324,8 @@ export function readyOwnerReads(
         ),
       );
     };
-    const check = () => {
+    check = () => {
+      if (finished) return;
       const reads = settled();
       if (reads !== pending) {
         finish();

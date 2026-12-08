@@ -1,13 +1,11 @@
 import type { ChatIcon } from "../../features/conversation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { UserStatusDisplay } from "../../features/user-status/StatusDisplay";
-import { useIsPresent } from "motion/react";
 import {
   memo,
   useCallback,
-  useLayoutEffect,
+  useContext,
   useMemo,
-  useRef,
   useSyncExternalStore,
   type ComponentType,
   type ReactElement,
@@ -16,11 +14,8 @@ import {
 } from "react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
-  ContextMenuRoot,
-  ContextMenuTrigger,
-  MenuPopup,
-  MenuRoot,
   MenuTrigger,
+  type MenuHandle,
 } from "../../shared/design-system/ui/Menu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
@@ -35,9 +30,15 @@ import { ChannelActivityPopover } from "./ChannelActivityPopover";
 import { channelDurationLabel } from "./ChannelDurationField";
 import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelSidebarRow } from "./ChannelSidebarRow";
+import { ChannelSidebarTile } from "./ChannelSidebarTile";
+import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { DmTypingBadge } from "./DmTypingBadge";
 import { usePresenceStatus } from "../../features/presence/react";
-import { UnreadBadge, ordinaryUnread, useConfirmedMute } from "./UnreadBadge";
+import { UnreadBadge, UnreadCount, ordinaryUnread } from "./UnreadBadge";
+import {
+  useConfirmedMute,
+  useNeedsYou,
+} from "../../features/relay/useNeedsYou";
 import { SoloChatTitle } from "../../features/solo/SoloChatTitle";
 import { useWorkingAgents } from "./useWorkingAgents";
 import { WorkingAgentsBadge } from "./WorkingAgentsBadge";
@@ -46,29 +47,40 @@ import { SidebarRowRenderer } from "../../features/channel-navigation/SidebarRow
 import { TeamRowChannelGroup } from "../../features/channel-navigation/RegionChannelGroup";
 import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
 import {
+  pluginRowSectionKey,
   sidebarRow,
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { avatarMedia } from "../../shared/avatar-source";
-import { sidebarRowKind, type SidebarRowKind } from "./sidebar-sections";
+import { dmIdentity } from "../../features/identity-names/participant-order";
+import {
+  sidebarHome,
+  sidebarRowKind,
+  type SidebarRowKind,
+} from "./sidebar-sections";
+
+const everyonePerson = new Map<string, never>();
 
 type ItemProps = {
   chatIcon?: ChatIcon["component"] | undefined;
   rowContributions?: readonly RegisteredSidebarRows[] | undefined;
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
+  /** A DM's avatar, by `dmIdentity`: the one member it shows, whose profile
+   * is `profile`, or how many it counts. Without either, every member counts. */
+  dmFace?: string | undefined;
+  dmCount?: number | undefined;
   profile?: Profile | undefined;
   session: RelaySession;
   working: boolean;
   selected: string | undefined;
+  /** Just moved here: its card keeps it in view past the edge. */
+  held?: boolean | undefined;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
   onRename?: ((id: string) => boolean) | undefined;
   pendingClick?:
     | RefObject<ReturnType<typeof setTimeout> | undefined>
-    | undefined;
-  onShareChat?:
-    | ((channel: ChannelSummary, trigger: HTMLElement) => void)
     | undefined;
   onOpenThread: (channelId: string, rootId: string) => void;
   onOpenMessage: (channelId: string, messageId: string) => void;
@@ -99,13 +111,9 @@ type ItemProps = {
     sectionKey: string,
     anchor?: HTMLElement,
   ) => void;
+  actionsMenuHandle?: MenuHandle<unknown> | undefined;
+  actionsMenuOpen?: boolean;
   menuOpen?: boolean;
-  menuAnchor?: HTMLElement | undefined;
-  /** Only the open row receives content, so closed rows keep equal props. */
-  menuContent?: ReactNode;
-  onCloseMenu?: () => void;
-  onMenuClosed?: (channelId: string) => void;
-  menuFinalFocus?: (channelId: string) => HTMLElement | false;
 };
 
 // Keep the row mounted as activity starts and stops; only its subscriptions change.
@@ -119,12 +127,17 @@ export const ChannelSidebarItem = memo(function ChannelSidebarItem(
     channel.id,
     working,
   );
-  const ordinary = useOrdinaryUnread(
+  const solo = channel.channelType === "solo";
+  // Solo is bold for any unread, as a DM is, and for anything that needs you:
+  // its row has no count, so bold is the only cue the edge pill can lead to.
+  const backlog = useOrdinaryUnread(
     session,
     channel.id,
-    channel.channelType === "dm",
+    channel.channelType === "dm" || solo,
     muted,
   );
+  const needs = useNeedsYou(session, channel.id);
+  const ordinary = backlog || (solo && needs.waiting);
   return (
     <ChannelSidebarItemCore
       {...props}
@@ -164,14 +177,16 @@ function ChannelSidebarItemCore({
   chatIcon: ChatIconComponent,
   onHiddenChange,
   channel,
+  dmFace,
+  dmCount,
   profile,
   session,
   selected,
+  held,
   onSelect,
   navigation,
   onRename,
   pendingClick,
-  onShareChat,
   onOpenThread,
   onOpenMessage,
   onOpenWorkingAgent,
@@ -181,12 +196,9 @@ function ChannelSidebarItemCore({
   sectionKey,
   selectFrame: SelectFrame,
   onOpenMenu,
+  actionsMenuHandle,
+  actionsMenuOpen = false,
   menuOpen = false,
-  menuAnchor,
-  menuContent,
-  onCloseMenu,
-  onMenuClosed,
-  menuFinalFocus,
   agents,
   agentProfiles,
   waiting,
@@ -199,24 +211,75 @@ function ChannelSidebarItemCore({
   ordinary: boolean;
   muted: boolean;
 }) {
-  const present = useIsPresent();
-  const peer =
-    channel.channelType === "dm" && channel.participants?.length === 1
-      ? channel.participants[0]
+  const dm =
+    channel.channelType === "dm"
+      ? dmFace
+        ? { face: dmFace }
+        : dmCount
+          ? { count: dmCount }
+          : dmIdentity(channel.participants ?? [], everyonePerson)
       : undefined;
+  const peer = dm && "face" in dm ? dm.face : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
-  const actions = useRef<HTMLButtonElement>(null);
-  const actionsOpen = !!menuAnchor && menuAnchor === actions.current;
   const menuLabel = `Actions for ${channel.name}`;
-  // Keep the closing row's items through the popup's exit transition.
-  const lastMenuContent = useRef<ReactNode>(undefined);
-  useLayoutEffect(() => {
-    if (menuContent !== undefined) lastMenuContent.current = menuContent;
-  }, [menuContent]);
+  const channelActions = sidebarHome(channel) === "channels";
+  const rowActionKind =
+    menuEnabled &&
+    actionsMenuHandle &&
+    sectionKey &&
+    (channelActions || channel.channelType === "solo")
+      ? channelActions
+        ? ("channel" as const)
+        : ("solo" as const)
+      : undefined;
+  // Each row keeps only a detached trigger bound to the sidebar's shared
+  // MenuRoot, preserving native keyboard focus without per-row roots/popups.
+  const menuAction = useMemo(
+    () =>
+      rowActionKind &&
+      actionsMenuHandle && (
+        <MenuTrigger
+          handle={actionsMenuHandle}
+          render={(props) => (
+            <IconButton
+              {...props}
+              variant="bare"
+              size="compact"
+              aria-label={menuLabel}
+              data-channel-row-action={channelActions ? "" : undefined}
+              data-solo-row-action={channelActions ? undefined : ""}
+              data-row-action-channel={channel.id}
+              data-row-action-section={sectionKey}
+              icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+            />
+          )}
+        />
+      ),
+    [
+      rowActionKind,
+      actionsMenuHandle,
+      channelActions,
+      channel.id,
+      sectionKey,
+      menuLabel,
+    ],
+  );
   const Icon = channelIcon(channel);
+  const tiled = useContext(SidebarCardDisplayContext) === "icons";
+  const solo = channel.channelType === "solo";
   const plainRow = (
     <ChannelSidebarRow
       channel={channel}
+      tile={
+        tiled && (
+          <ChannelSidebarTile
+            channel={channel}
+            profile={profile}
+            presence={presence === "unknown" ? undefined : presence}
+            session={session}
+          />
+        )
+      }
       title={
         channel.channelType === "solo" ? (
           // Incoming renames animate; a rename saved here shows at once.
@@ -228,56 +291,17 @@ function ChannelSidebarItemCore({
           />
         ) : undefined
       }
-      menuAction={
-        menuEnabled &&
-        channel.channelType === "solo" && (
-          <MenuRoot
-            open={menuOpen && present && actionsOpen}
-            onOpenChange={(open) => {
-              if (open && sectionKey && actions.current)
-                onOpenMenu?.(channel, sectionKey, actions.current);
-              else if (!open && actionsOpen) onCloseMenu?.();
-            }}
-            onOpenChangeComplete={(open) => {
-              if (!open) onMenuClosed?.(channel.id);
-            }}
-          >
-            <MenuTrigger
-              ref={actions}
-              render={(props) => (
-                <IconButton
-                  {...props}
-                  variant="bare"
-                  size="compact"
-                  aria-label={menuLabel}
-                  data-solo-row-action=""
-                  icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
-                />
-              )}
-            />
-            <MenuPopup
-              align="end"
-              aria-label={menuLabel}
-              finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
-            >
-              {menuContent ?? lastMenuContent.current}
-            </MenuPopup>
-          </MenuRoot>
-        )
-      }
+      menuAction={menuAction}
+      rowActionKind={rowActionKind}
+      actionMenuOpen={actionsMenuOpen}
       sharedDescription={
-        onShareChat && channel.channelType === "solo"
+        channel.channelType === "solo"
           ? soloSharedMarkId(channel.id)
           : undefined
       }
       sharedAction={
-        onShareChat &&
         channel.channelType === "solo" && (
-          <ChatSharedMark
-            session={session}
-            channel={channel}
-            onOpen={(trigger) => onShareChat(channel, trigger)}
-          />
+          <ChatSharedMark session={session} channel={channel} />
         )
       }
       working={agents.length > 0}
@@ -291,7 +315,7 @@ function ChannelSidebarItemCore({
             channelId={channel.id}
             agents={agents}
           >
-            {channel.participants?.length === 1 ? (
+            {peer ? (
               <span className={styles.dmAvatar} data-dm-identity="">
                 <Avatar
                   src={avatarMedia(profile?.picture, session.media)}
@@ -302,15 +326,15 @@ function ChannelSidebarItemCore({
                   statusBadge={presence === "unknown" ? undefined : presence}
                 />
               </span>
-            ) : (channel.participants?.length ?? 0) > 1 ? (
+            ) : dm && "count" in dm ? (
               <span
                 className={styles.dmCount}
                 data-dm-identity=""
                 data-dm-participant-count=""
-                title={`${channel.participants?.length} other participants`}
+                title={`${dm.count} other participants`}
                 aria-hidden="true"
               >
-                {channel.participants?.length}
+                {dm.count}
               </span>
             ) : (
               <Icon size={16} />
@@ -329,11 +353,10 @@ function ChannelSidebarItemCore({
         )
       }
       nameAccessory={
-        channel.channelType === "dm" &&
-        channel.participants?.length === 1 && (
+        peer && (
           <UserStatusDisplay
             session={session}
-            userId={channel.participants[0] ?? ""}
+            userId={peer}
             compact
             focusable={false}
           />
@@ -343,11 +366,29 @@ function ChannelSidebarItemCore({
         <>
           <span className={styles.indicatorStack} data-channel-indicators="">
             <span className={styles.indicatorLayer}>
-              <UnreadBadge
-                session={session}
-                channelId={channel.id}
-                dm={channel.channelType === "dm"}
-              />
+              {solo ? (
+                // Solo is bold in a list. A tile has no text to bold, so it
+                // shows a dot instead, never a count, and typing takes the
+                // corner while an agent works.
+                <UnreadBadge
+                  session={session}
+                  channelId={channel.id}
+                  labelUnread="all"
+                  unreadDot={tiled && agents.length === 0}
+                />
+              ) : tiled ? (
+                <UnreadCount
+                  session={session}
+                  channelId={channel.id}
+                  dm={channel.channelType === "dm"}
+                />
+              ) : (
+                <UnreadBadge
+                  session={session}
+                  channelId={channel.id}
+                  dm={channel.channelType === "dm"}
+                />
+              )}
             </span>
             <WorkingAgentsBadge
               agents={agents}
@@ -381,8 +422,12 @@ function ChannelSidebarItemCore({
         // Keep popup semantics on separate DOM nodes: activity owns the button,
         // the context menu wraps only its select surface.
         const select = menuEnabled ? (
-          <ContextMenuTrigger
-            render={<div />}
+          // biome-ignore lint/a11y/noStaticElementInteractions: Delegates context-menu keys for the nested row button to the shared sidebar ContextMenuRoot.
+          <div
+            className={styles.rowContext}
+            data-channel-row-context={sectionKey ? channel.id : undefined}
+            data-channel-row-section={sectionKey}
+            data-context-menu-present={menuOpen || undefined}
             onKeyDown={(event) => {
               if (
                 event.key === "ContextMenu" ||
@@ -395,7 +440,7 @@ function ChannelSidebarItemCore({
             }}
           >
             {activity}
-          </ContextMenuTrigger>
+          </div>
         ) : (
           activity
         );
@@ -412,6 +457,7 @@ function ChannelSidebarItemCore({
         );
       }}
       selected={selected}
+      held={held}
       presenceDescription={
         presence === "unknown" ? undefined : `Presence: ${presence}`
       }
@@ -439,6 +485,7 @@ function ChannelSidebarItemCore({
         <ContributedChannelRow
           channel={channel}
           sectionKey={sectionKey}
+          selected={selected === channel.id}
           session={session}
           entries={rowContributions}
           onHiddenChange={onHiddenChange}
@@ -449,37 +496,13 @@ function ChannelSidebarItemCore({
     ) : (
       row
     );
-  if (!menuEnabled) return rendered;
-  return (
-    <ContextMenuRoot
-      open={menuOpen && present && !actionsOpen}
-      onOpenChange={(open) => {
-        if (open) {
-          if (sectionKey) onOpenMenu?.(channel, sectionKey);
-        } else if (menuOpen) onCloseMenu?.();
-      }}
-      onOpenChangeComplete={(open) => {
-        if (!open) {
-          lastMenuContent.current = undefined;
-          onMenuClosed?.(channel.id);
-        }
-      }}
-    >
-      {rendered}
-      <MenuPopup
-        aria-label={menuLabel}
-        anchor={menuOpen ? menuAnchor : undefined}
-        finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
-      >
-        {menuContent ?? lastMenuContent.current}
-      </MenuPopup>
-    </ContextMenuRoot>
-  );
+  return rendered;
 }
 
 function ContributedChannelRow({
   channel,
   sectionKey,
+  selected,
   session,
   entries,
   children,
@@ -487,6 +510,7 @@ function ContributedChannelRow({
 }: {
   channel: ChannelSummary;
   sectionKey: string;
+  selected: boolean;
   session: RelaySession;
   entries: readonly RegisteredSidebarRows[];
   children: ReactElement;
@@ -506,15 +530,10 @@ function ContributedChannelRow({
   );
   const unread = useSyncExternalStore(subscribe, snapshot, snapshot);
   const live = useLiveChannelSummary(session.channels, channel);
-  const pluginSection =
-    channel.channelType === "solo"
-      ? sectionKey.startsWith("group:")
-        ? sectionKey.slice(6)
-        : ""
-      : sectionKey;
+  const pluginSection = pluginRowSectionKey(channel, sectionKey);
   const row = useMemo(
-    () => sidebarRow(live, pluginSection, unread),
-    [live, pluginSection, unread],
+    () => sidebarRow(live, pluginSection, unread, selected),
+    [live, pluginSection, unread, selected],
   );
   return (
     <SidebarRowRenderer

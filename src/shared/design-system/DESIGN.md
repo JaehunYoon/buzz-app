@@ -32,15 +32,74 @@ and token in both themes.
 | Sidebar or settings navigation | `SidebarNavigation` with `NavigationSection` and `NavigationItem` |
 | Settings | `SettingsGroup` with `PreferenceRow`, `SwitchPreferenceRow` or `Select variant="preference"`; `layout="form"` when it needs an explicit Save |
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
-| Actions from a trigger | `Menu`; `tone="danger"` for destructive items |
+| Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| An introduction that opens on its own, such as a tour | Ask the `tours` service for a turn; see [Introductions](#introductions) |
+| A one-time tip about a control | `EducationHint`: `PreviewCard tone="inverse"`; using the feature marks it seen |
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
-| A transient result | The shared Toast |
+| A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
 | A person or agent | `Avatar`; see [Identity shapes](#identity-shapes) |
+
+Use `NavigationSectionHeading` for workspace and channel headings. Its
+`overlay` actions can cover the trailing edge of the label on pointer
+devices. Keep a disclosure caret right after its title, and reveal a
+collapsible card's actions in line so the title makes room for them and the
+caret stays visible.
+Use `in-flow` to keep actions clear of the title and any accessory. Heading
+hover or keyboard focus reveals actions in place of passive metadata while
+the accessory stays mounted. Keep the Actions menu beside the title on touch.
+When there is no room for a separate New task button, keep New task in the
+menu.
+
+## Inline panel sheets
+
+[LayerReader](../../features/messages/LayerReader.tsx) opens a panel from a
+conversation or thread in the shared [ComposerSheet](../../features/messages/ComposerSheet.tsx)
+when the view has a composer. A view without a composer uses a centered dialog.
+The host owns the outer surface and the sheet's fixed header, including
+**Move to side panel** and **Close**.
+
+- Keep the item's title, metadata, and actions in the scrolling body. Preserve
+  their established order when adding inline support. In Docs, **Share** stays
+  in the editing row. In GitHub, repository metadata comes before the item title.
+- For a built-in panel whose content should scroll under the header, use the
+  [PanelHeading helper](../../features/panels/PanelHeading.tsx) when
+  `usePanelHeading()` returns true. Put the heading and its top inset inside
+  the scroller. Use the panel's regular layout in a tab or centered dialog.
+  The sheet provides the inset and scroll blur. Use `withLabel` to show the
+  registered panel name, such as **Docs** or **GitHub**, in the fixed header.
+  [Docs](../../bundled/docs/DocDocument.tsx) shows an editable heading inside
+  the scroller. [GitHub](../../bundled/github/index.tsx) marks the scroll root
+  because metadata and tabs can precede the heading.
+- For edge-to-edge artwork, follow [ProfilePanel](../../bundled/profiles/ProfilePanel.tsx).
+  Its content uses `data-full-bleed` and `ProfileBackdrop` marks the artwork
+  with `panelArtwork` so the shared header handles the transition as it scrolls.
+- When changing an inline panel, check it before and after scrolling, then use
+  **Move to side panel** and check the tab presentation. Start with
+  [inline-openings.spec.mjs](../../../tests/browser/inline-openings.spec.mjs)
+  and the panel's own tests.
+
+External plugins use the [panel API in the authoring guide](../../../docs/plugin-authoring-guide.md#ui).
+
+## Introductions
+
+Anything that opens without the person asking, such as a welcome or "what's
+new" tour, is declared to the `tours` service when its plugin starts, then
+waits for a turn ([`useTourTurn`](../../features/tours/react.ts) in React). It
+shows one a day, the most important first. A welcome tour reaches only someone
+new to Buzz, and a "what's new" tour only people who used Buzz before it
+shipped. It never opens over a modal, so a tour is never a modal itself. Call
+`end` when the person finishes or closes it, and Seen remembers it. A replay
+the person asks for, such as from search, calls `end` too, and takes over an
+automatic copy that's already open rather than opening a second one.
+
+Hints that appear only when someone points at or focuses a control don't take
+a turn. Neither does anything the person opened, such as replaying a tour from
+search.
 
 ## Colour structure
 
@@ -55,6 +114,27 @@ Roles are named by purpose, emphasis and state: `surface-panel`, `text-subtle`,
 fits, add one with both light and dark values. Tailwind's stock palette is
 removed, and older names such as `text-tertiary` are aliases kept for existing
 callers. Opacity is not how you reach a subtler colour: add the step instead.
+
+External plugins render in Buzz's own document, so every token is in scope,
+but only the `core` roles in `tokens/registry.ts` are a stable contract for
+them. Plugins get components through the `ui` service, never by copying
+these classes or `data-*` attributes. Parts that only fill another control
+stay internal: `ChoiceRow` lays out rows the host's `Menu` and `Select`
+already draw. `NavigationItem` is offered on its own for a plugin's sidebar or
+list; the plugin says which row is `selected`, since no router knows its
+views.
+
+A component file in `ui/` that plugins get exports `plugin`, the list of
+props plugins may pass, made with `pluginProps` from `plugin-props.ts`. To
+offer a component, give it a list, add its props to
+`features/plugin-ui/contract.ts` and its control to the `ui` service.
+The compiler checks that the list and the contract agree.
+
+Buzz's composite views, such as `MessageListRow` and `IdentityRow`, live with
+their features and follow the same rule in their own files. Offer a
+composite only when it works from plain props, or reads through the host's own
+session, which the `ui` service supplies itself. Keep it from plugins when it
+needs the router, app-only state, or acts as the viewer, such as starting a DM.
 
 ## Type
 
@@ -78,6 +158,8 @@ measures every pairing in `tokens.css` in both themes.
 Elevation reads as less translucency, not as a lighter colour: the higher a
 surface sits, the more opaque its glass, with a shadow to separate it. Use the
 shared materials in `styles/materials.css` instead of mixing your own.
+A surface floating over the whole app, such as a tour, uses `shadow-overlay`
+(`Popover elevation="overlay"`).
 
 ## Hover timing
 
@@ -94,6 +176,31 @@ Keyboard focus is always visible. Shared components draw the ring, shown when
 behind. Shared text fields replace the ring with a border stroke. Don't add
 local focus rings.
 
+## Copy feedback
+
+A new copy button that stays in view shows a copy that works in the button
+itself, for 1.5 seconds, and raises no toast: a labelled button's label becomes
+a check and “Copied” without changing width, and an icon button's icon becomes a
+check. The button keeps its accessible name, and a screen-reader status beside
+it says “Copied”. That status is in the page, empty, as soon as the button is.
+Build these from `useCopyFeedback`, which hands back that status, and
+`CopyLabel`, in `src/shared/CopyFeedback.tsx`.
+
+- Keep the button focusable while the copy is pending
+  (`focusableWhenDisabled`), so focus, and a surface that follows it, stays.
+- A surface that closes when the pointer or focus leaves, such as floating
+  message actions, stays open from the press until the check reverts.
+- Words a person needs after the copy, such as where to paste it, stay beside
+  the button whenever it can be pressed. A result that needs a sentence, such
+  as text cut at a limit, goes on a line of its own, so no control moves.
+- Report a refusal in words: keep the line, notice or toast that says how to
+  recover, or let a labelled button hold a warning and “Couldn’t copy” until
+  the next attempt.
+- A menu item or toast action closes when chosen, so a toast confirms its copy.
+
+Some older copy buttons confirm in a hint or in their own way. Don't copy their
+feedback into new work; converting one is its own change.
+
 ## Identity shapes
 
 Humans are circles and agents are squircles: `Avatar shape="circle"` or
@@ -107,6 +214,9 @@ Tabler is the only icon family. Import named icons from `icons/index.ts`. If
 one is missing, add a named `defineIcon("tabler", …)` export there from its
 single Tabler module; no approval is needed. Other icon libraries, and Tabler
 imports anywhere else, fail the checks.
+Plugin icons take their host surface's stroke so each set reads as one: a
+one-colour or `currentColor` SVG page image draws as a text-colour mask at the
+page navigation's 2.5, and inline SVG icons in installed plugins' channel launchers use 2.
 
 ## Checks
 

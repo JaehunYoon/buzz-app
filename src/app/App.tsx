@@ -27,17 +27,20 @@ import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
-import { PluginUpdates } from "./PluginUpdates";
+import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
+import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
 import { CreationReview } from "../bundled/agents/CreationReview";
 import { UpdateReview } from "../bundled/agents/UpdateReview";
 import { TeamUpdateReview } from "../bundled/agents/TeamUpdateReview";
 import { AppOverlays } from "../features/pages/AppOverlays";
+import { QuickViews } from "../features/pages/QuickViews";
 import { InterruptedNotice } from "../features/agents/InterruptedNotice";
 import { ShellNotices } from "../features/notices/ShellNotices";
 import {
+  Activity,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -75,12 +78,18 @@ import {
   type JoinForm,
 } from "../features/communities/invite-intent";
 import { CommunityLanding } from "../features/communities/CommunityLanding";
+import {
+  activeModal,
+  behindActiveOverlay,
+} from "../shared/design-system/overlayLayer";
 import { LegacyCommunityImport } from "../features/communities/LegacyCommunityImport";
 import {
   LaunchSignIn,
   SignInEnding,
 } from "../features/federated-identity/LaunchSignIn";
 import { launchVisible, setLaunchReady, subscribeLaunch } from "./launch";
+import { usePluginNavigation } from "./shell/plugin-navigation";
+import type { RegisteredPage } from "../features/pages/service";
 import { AgentCompletionNotifications } from "../features/notifications/AgentCompletionNotifications";
 
 export function App({ services }: { services: AppServices }) {
@@ -124,6 +133,83 @@ export function App({ services }: { services: AppServices }) {
   );
 }
 
+const ARIA_MODAL_SELECTOR = '[aria-modal="true"]';
+const UNAVAILABLE_SELECTOR = '[hidden], [inert], [aria-hidden="true"]';
+const COMPANION_UNAVAILABLE_SELECTOR =
+  '[hidden], [inert], [aria-hidden="true"], [data-closing]';
+
+function isNativeModalDialog(element: Element): boolean {
+  if (element.tagName !== "DIALOG") return false;
+  try {
+    return element.matches(":modal");
+  } catch {
+    return false;
+  }
+}
+
+function isOpenModal(element: Element): boolean {
+  return (
+    isNativeModalDialog(element) ||
+    (element.matches(ARIA_MODAL_SELECTOR) &&
+      (element.tagName !== "DIALOG" || element.hasAttribute("open")))
+  );
+}
+
+/** True when any open modal (native `:modal` or ARIA, light DOM or open shadow root) covers the page. */
+function hasOpenModal(root: Document | ShadowRoot): boolean {
+  const start = root instanceof Document ? root.body : root;
+  if (!start) return false;
+  const stack: Element[] =
+    start instanceof Element ? [start] : [...start.children];
+  while (stack.length) {
+    const element = stack.pop();
+    if (!element || element.matches(UNAVAILABLE_SELECTOR)) continue;
+    if (isOpenModal(element)) return true;
+    if (element.shadowRoot && hasOpenModal(element.shadowRoot)) return true;
+    for (
+      let child = element.firstElementChild;
+      child;
+      child = child.nextElementSibling
+    )
+      stack.push(child);
+  }
+  return false;
+}
+
+function isOverlayPositioned(element: Element): boolean {
+  const position =
+    element.ownerDocument.defaultView?.getComputedStyle(element).position;
+  return position === "absolute" || position === "fixed";
+}
+
+/** True when an open companion panel has focus or floats over the page. */
+function hasBlockingCompanion(
+  doc: Document,
+  panel: HTMLElement | null,
+): boolean {
+  if (!panel?.isConnected || panel.closest(COMPANION_UNAVAILABLE_SELECTOR))
+    return false;
+  const container = panel.closest<HTMLElement>("[data-panel-dock]") ?? panel;
+  if (container.closest(COMPANION_UNAVAILABLE_SELECTOR)) return false;
+  const active = doc.activeElement;
+  if (active && container.contains(active)) return true;
+  return (
+    isOverlayPositioned(container) ||
+    (container !== panel && isOverlayPositioned(panel))
+  );
+}
+
+/** Settings sections open in the selected community's scope, as the sidebar does. */
+function selectedSettingsScope(services: AppServices) {
+  const client = services.communities.snapshot();
+  return client.viewer && client.selected
+    ? {
+        viewer: client.viewer,
+        communityOrigin: communityDestination(client.selected).url,
+      }
+    : null;
+}
+
 function ConnectedApp({ services }: { services: AppServices }) {
   return (
     <ToastProvider
@@ -137,7 +223,9 @@ function ConnectedApp({ services }: { services: AppServices }) {
           installRequests={services.pluginInstallRequests}
           navigation={services.navigation}
         >
-          <ConnectedAppContent services={services} />
+          <ReportMessageProvider relay={services.relay}>
+            <ConnectedAppContent services={services} />
+          </ReportMessageProvider>
         </PluginUpdates>
       </AgentsContext.Provider>
     </ToastProvider>
@@ -162,6 +250,8 @@ function Presented({
   );
   return children(resolve(presentation));
 }
+
+const noPages: readonly RegisteredPage[] = [];
 
 function ConnectedAppContent({ services }: { services: AppServices }) {
   const { plugins } = services;
@@ -305,16 +395,34 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     settingsTraversal.current = undefined;
     setConfirmSettingsDiscard(false);
   }
+  const workspace = route.workspace;
   const settingsFocus = useRef<HTMLElement | null>(null);
+  const settingsOpeningFocus = useRef<HTMLElement | null>(null);
+  const parkedFocus = useRef<{ key: string; element: HTMLElement }>(undefined);
+  const parkedKey = workspace.parked?.key;
   const wasSettings = useRef(false);
   const workspaceEntry = useRef<string | undefined>(undefined);
   const settingsReturnEntry = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!settings) workspaceEntry.current = route.state.entry.id;
-    else if (!wasSettings.current)
+    const entryId = route.state.entry.id;
+    if (!settings) {
+      if (
+        wasSettings.current &&
+        parkedKey &&
+        entryId === settingsReturnEntry.current &&
+        settingsOpeningFocus.current
+      )
+        parkedFocus.current = {
+          key: parkedKey,
+          element: settingsOpeningFocus.current,
+        };
+      workspaceEntry.current = entryId;
+    } else if (!wasSettings.current) {
       settingsReturnEntry.current = workspaceEntry.current;
+      settingsOpeningFocus.current = settingsFocus.current;
+    }
     wasSettings.current = settings;
-  }, [settings, route.state.entry.id]);
+  }, [settings, parkedKey, route.state.entry.id]);
   useEffect(() => {
     const remember = (event: FocusEvent) => {
       if (
@@ -367,7 +475,22 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     () => setLaunchReady(launchReady, terminal),
     [launchReady, terminal],
   );
+  // In the app with a community, the launch screen gone: the one moment the
+  // notifications service may send its automatic permission request.
+  const entered =
+    !launching && !!client.viewer && client.memberships.length > 0;
+  useEffect(() => {
+    if (!entered) return;
+    services.notifications.setEntered(true);
+    return () => services.notifications.setEntered(false);
+  }, [entered, services]);
   const select = route.select;
+  const pageVisibleRef = useRef(false);
+  const mountedPagesRef = useRef(0);
+  const companionOpenRef = useRef(false);
+  const onPagePresentedChange = useCallback((presented: boolean) => {
+    mountedPagesRef.current += presented ? 1 : -1;
+  }, []);
   useEffect(
     () =>
       registerAppShortcuts(
@@ -377,15 +500,107 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           void services.navigation.open({ version: 1, kind: "settings" });
         },
         true,
-        () => services.communities.reload(),
+        () => {
+          if (
+            pageVisibleRef.current &&
+            mountedPagesRef.current > 0 &&
+            !hasOpenModal(document) &&
+            !(
+              companionOpenRef.current &&
+              hasBlockingCompanion(document, launcher.panelRef.current)
+            ) &&
+            services.navigationHost.reload()
+          )
+            return;
+          services.communities.reload();
+        },
+        services.shortcutBindings,
       ),
-    [services],
+    [services, launcher.panelRef],
   );
+  // macOS Buzz → Check for Updates… checks and shows the result in Settings.
+  // Behind a modal it does nothing, unless that modal is a navigation visit
+  // such as Settings itself.
+  useEffect(() => {
+    const check = () => {
+      const modal = activeModal(document);
+      if (
+        modal &&
+        (!modal.matches("[data-navigation-visit]") ||
+          behindActiveOverlay(modal))
+      )
+        return;
+      // A departure guard can keep the current page; then nothing is checked.
+      void services.navigation
+        .open({
+          version: 1,
+          kind: "settings",
+          section: "updates",
+          scope: selectedSettingsScope(services),
+        })
+        .then((result) => {
+          if (result.status === "opened")
+            void services.updates.checkForUpdate();
+        });
+    };
+    window.addEventListener("buzz:check-for-updates", check);
+    return () => window.removeEventListener("buzz:check-for-updates", check);
+  }, [services]);
   useEffect(
     () => registerNavigationShortcuts(services.shortcuts, services.navigation),
     [services],
   );
-  const workspace = route.workspace;
+  const sidebarOwner = navigationOwner(route.pages, workspace.selected);
+  useLayoutEffect(() => {
+    if (parkedKey) return;
+    const restore = parkedFocus.current;
+    parkedFocus.current = undefined;
+    if (!restore || restore.key !== workspace.key) return;
+    const frame = requestAnimationFrame(() => {
+      // The shell can focus its temporary page panel during the return.
+      const active = document.activeElement;
+      if (
+        restore.element.isConnected &&
+        (active === document.body ||
+          active?.id === "main-content" ||
+          active?.id === `shell-page-${sidebarOwner}`)
+      )
+        restore.element.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [parkedKey, sidebarOwner, workspace.key]);
+  const workspacePages = [
+    ...(workspace.parked && workspace.parked.key !== workspace.key
+      ? [
+          {
+            page: workspace.parked.page,
+            key: workspace.parked.key,
+            retained: workspace.parked.request,
+            fromSettings: workspace.parked.fromSettings,
+            projected: true,
+            current: false,
+          },
+        ]
+      : []),
+    ...(workspace.page
+      ? [
+          {
+            page: workspace.page,
+            key: workspace.key,
+            retained: workspace.restoring?.request,
+            fromSettings: workspace.restoring?.fromSettings,
+            projected: workspace.projected,
+            current: true,
+          },
+        ]
+      : []),
+  ];
+  const pluginNavigation = usePluginNavigation({
+    plugins,
+    pages: startup === "ready" ? route.pages : noPages,
+    selected: workspace.selected,
+    onSelect: select,
+  });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
     : shellPresentation.settings;
@@ -401,6 +616,24 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   );
   // A page that presents its own failure in place stays on screen.
   const failedPage = route.state.status === "failed" && !route.state.presented;
+  // Navigation suspends covered/revoked visits; the shell additionally gates
+  // states navigation cannot see (launch, bootstrap, first-run, recovery,
+  // loading/failure cards, PageBoundary errors, open DOM modals, and focused
+  // or covering companion panels).
+  const pageVisible =
+    !launching &&
+    !restoring &&
+    !firstRun &&
+    !settings &&
+    !joinShown &&
+    startup === "ready" &&
+    !route.waiting &&
+    !((!route.state.ingress && !!route.failure) || failedPage) &&
+    !!workspace.page;
+  useLayoutEffect(() => {
+    pageVisibleRef.current = pageVisible;
+    companionOpenRef.current = !!selectedPanel;
+  }, [pageVisible, selectedPanel]);
   // A kept timeout keeps only a page that is drawn. If the deadline passed
   // while the host drew its loading state instead, report it as the host's own
   // failure, so its card and Retry show. Loading that starts later over a kept
@@ -424,11 +657,14 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         reason: "timeout",
       });
   }, [services, keptTimeout, drawsLoading]);
-  const pageOwnsCompanion =
-    !!workspace.page?.companion &&
-    (settings
-      ? !!workspace.request
-      : !route.failure && !route.waiting && !failedPage);
+  const companionPageKey = workspace.parked?.page.companion
+    ? workspace.parked.key
+    : workspace.page?.companion &&
+        (settings
+          ? !!workspace.request
+          : !route.failure && !route.waiting && !failedPage)
+      ? workspace.key
+      : undefined;
   // A registration lookup does not admit the target's parameters and scope.
   const pageSidebarReady =
     startup === "ready" &&
@@ -452,7 +688,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     services.sidebarSections.contextSubscribe,
     services.sidebarSections.contextSnapshot,
   );
-  const sidebarOwner = navigationOwner(route.pages, workspace.selected);
   const sidebarAvailable =
     !!workspace.page?.sidebar ||
     !!resolveSidebarContext(sidebarContexts, conversationTarget, sidebarOwner);
@@ -550,23 +785,22 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             route: { version: 1, params: "create-community" },
           })
         }
+        onIdentity={() =>
+          void services.navigation.open({
+            version: 1,
+            kind: "settings",
+            section: "identity",
+          })
+        }
       />
     );
   const openSettingsSection = (section: string, pluginId?: string) => {
-    const client = services.communities.snapshot();
     void services.navigation.open({
       version: 1,
       kind: "settings",
       section,
       ...(pluginId ? { pluginId } : {}),
-      ...(client.viewer && client.selected
-        ? {
-            scope: {
-              viewer: client.viewer,
-              communityOrigin: communityDestination(client.selected).url,
-            },
-          }
-        : { scope: null }),
+      scope: selectedSettingsScope(services),
     });
   };
   // As for pages, a timed-out reopen of the shown section keeps its editor.
@@ -805,6 +1039,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           launchers={
             <>
               <UpdateAction updates={services.updates} />
+              <PluginUpdateAction />
               <PanelLaunchers
                 panels={launcher.available}
                 selected={selectedPanel}
@@ -813,9 +1048,12 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             </>
           }
           backdrop={<ShellBackdrops backdrops={services.backdrops} />}
-          companion={pageOwnsCompanion ? undefined : companion}
+          companion={companionPageKey ? undefined : companion}
           pages={startup === "ready" ? route.pages : []}
+          pluginPins={pluginNavigation.pins}
+          allPlugins={pluginNavigation.allPlugins}
           selected={workspace.selected}
+          settingsOpen={settings}
           navigationAttempt={workspace.attempt}
           onSelect={select}
           tone={presentation.tone}
@@ -838,6 +1076,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           <UpdateReview agents={services.agents} />
           <TeamUpdateReview agents={services.agents} />
           <AppOverlays pages={services.pages} />
+          <QuickViews pages={services.pages} />
           {!settings && startup === "recovery" ? (
             <RecoveryScreen plugins={plugins} />
           ) : !settings &&
@@ -849,25 +1088,60 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             settings ? null : (
               opening
             )
-          ) : workspace.page ? (
-            <Presented
-              store={route.presented}
-              resolve={route.workspaceRequestFor}
-            >
-              {(request) =>
-                workspace.page && (
-                  <PageView
-                    page={workspace.page}
-                    navigation={request}
-                    companion={pageOwnsCompanion ? companion : undefined}
-                    companionOpening={
-                      pageOwnsCompanion ? launcher.opening : undefined
-                    }
-                  />
-                )
-              }
-            </Presented>
-          ) : null}
+          ) : (
+            workspacePages.map(
+              ({ page, key, retained, fromSettings, projected, current }) => (
+                <Presented
+                  key={key}
+                  store={route.presented}
+                  resolve={
+                    current ? route.workspaceRequestFor : () => undefined
+                  }
+                >
+                  {(request) => {
+                    const hidden = !!retained && !request;
+                    // Continue the Settings cover during readmission. Suspending
+                    // the workspace here would restart its exact-message reveal.
+                    const covered = hidden && fromSettings;
+                    const view = (
+                      <PageView
+                        page={page}
+                        navigation={request ?? retained}
+                        onPresentedChange={
+                          current && !hidden ? onPagePresentedChange : undefined
+                        }
+                        companion={
+                          key === companionPageKey ? companion : undefined
+                        }
+                        companionOpening={
+                          key === companionPageKey
+                            ? launcher.opening
+                            : undefined
+                        }
+                      />
+                    );
+                    return (
+                      <Activity
+                        mode={hidden && !covered ? "hidden" : "visible"}
+                      >
+                        {projected ? (
+                          <div
+                            className={covered ? undefined : "contents"}
+                            hidden={covered}
+                            inert={covered}
+                          >
+                            {view}
+                          </div>
+                        ) : (
+                          view
+                        )}
+                      </Activity>
+                    );
+                  }}
+                </Presented>
+              ),
+            )
+          )}
         </AppShell>
         <Dialog
           // The inert launch surface would swallow the modal's initial focus.
@@ -914,11 +1188,17 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             const returning =
               services.navigation.snapshot().entry.id ===
               settingsReturnEntry.current;
-            return returning &&
-              settingsFocus.current?.isConnected &&
-              settingsFocus.current !== document.body
-              ? settingsFocus.current
-              : (document.getElementById("main-content") ?? false);
+            const previous = parkedKey
+              ? settingsOpeningFocus.current
+              : settingsFocus.current;
+            if (
+              returning &&
+              previous?.isConnected &&
+              previous !== document.body
+            ) {
+              if (!parkedKey || previous.checkVisibility?.()) return previous;
+            }
+            return document.getElementById("main-content") ?? false;
           }}
         >
           <div id="settings-content" className="h-full" tabIndex={-1}>
@@ -940,6 +1220,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                     <Settings
                       agents={services.agents}
                       decisions={services.decisions}
+                      speech={services.speech}
                       plugins={plugins}
                       cards={services.settingsCards}
                       adminAccess={services.adminAccess}

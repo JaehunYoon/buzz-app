@@ -4,6 +4,15 @@ import {
   createArtifactIncrementalReader,
 } from "./artifact-incremental-reader";
 import {
+  artifactSummaryCapability,
+  createArtifactSummaryReader,
+} from "./artifact-summaries";
+import {
+  ArtifactFrameTooLarge,
+  artifactFrameLimit,
+  signArtifactWithinFrame,
+} from "./artifact-event-limits";
+import {
   verifiedProfileAuthority,
   verifiedProfileDiscovery,
 } from "./verified-profile";
@@ -51,7 +60,7 @@ import { workflowHost, workflowRunsPath } from "../workflows/http";
 import { WORKFLOW_KINDS } from "../workflows/protocol";
 import { repoGitHost } from "../repos/git";
 
-import { PublishNotSent, PublishRejected } from "./outbox";
+import { OLD_EVENT_NOT_FOUND, PublishNotSent, PublishRejected } from "./outbox";
 
 import { readCoordinate, parseReadBlob } from "./read-state-model";
 import {
@@ -72,7 +81,7 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import type { AgentLibrary } from "../agents/library";
-import { observerFrame } from "../agents/observer";
+import { OBSERVER_KIND, observerFrame } from "../agents/observer";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import {
   acceptPublish,
@@ -112,6 +121,9 @@ export const nativeWriteKinds = [
   30178,
   30315,
   40003,
+  // Pin commands: NIP-PM is not advertised; a relay without it refuses them.
+  40010,
+  40011,
   40100,
   42000,
   45010,
@@ -190,8 +202,9 @@ function nativeResponse(result: {
 /** Relay media through the native `buzz-media` scheme (`src-tauri/src/relay.rs`),
  * which signs each Blossom `get`, including every `Range` request. An image is
  * saved with its `channel`, which forgets it when the channel's messages go. */
-export function nativeMediaUrl(url: string, channel?: string): string {
+export function nativeMediaUrl(url: string, channel?: string | null): string {
   const source = convertFileSrc(url, "buzz-media");
+  if (channel === null) return `${source}?cache=no-store`;
   return channel ? `${source}?channel=${encodeURIComponent(channel)}` : source;
 }
 
@@ -216,17 +229,11 @@ export function nativeChannelMedia(
   };
 }
 
-export type NativeMediaUsage = {
-  community: number;
-  total: number;
-  budget: number;
-};
-
-/** Bytes of images saved for one community and for all, against the shared
- * limit. Undefined where images aren't saved by the app. */
+/** Bytes of images saved for one community. Undefined where images aren't
+ * saved by the app. */
 export async function nativeMediaUsage(community: string) {
   if (!nativeIdentityEnabled()) return undefined;
-  return nativeReadInvoke<NativeMediaUsage>("media_cache_usage", {
+  return nativeReadInvoke<number>("media_cache_usage", {
     community,
   });
 }
@@ -409,10 +416,7 @@ export const verifyNativeSignatures: SignatureVerifier = (claims) =>
 
 /** Device evidence can be verified before any relay connection exists. */
 export function verifyNativeStored(values: readonly unknown[]) {
-  return parseEvents(
-    values,
-    createEventVerifier(undefined, verifyNativeSignatures),
-  );
+  return parseEvents(values, createEventVerifier(verifyNativeSignatures));
 }
 
 export const NOT_A_COMMUNITY_ERROR =
@@ -508,10 +512,17 @@ export async function connectNativeTransport(
   const searchSort =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-sort");
+  const directMessageAgents =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-dm-agents");
+  const searchFrom =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-search-from");
   const artifacts = info.artifacts as
     | { sync?: { version?: unknown } }
     | undefined;
   const artifactSync = artifacts?.sync?.version === 1;
+  const artifactFrameBytes = artifactFrameLimit(info);
   const transport = await connectSignedTransport(
     nativeRelaySigner(origin),
     origin,
@@ -570,6 +581,20 @@ export async function connectNativeTransport(
   return {
     ...transport,
     observeRefusal,
+    ...(artifactSummaryCapability(info)
+      ? {
+          artifactSummaries: createArtifactSummaryReader(
+            (filter, signal, priority) =>
+              admitSignedRequest(
+                origin,
+                transport.viewer,
+                () => nativeRelayRequest(origin, "/query", [filter], signal),
+                signal,
+                priority,
+              ),
+          ),
+        }
+      : {}),
     ...(artifactIncrementalCapability(info)
       ? {
           artifactIncremental: createArtifactIncrementalReader(
@@ -669,7 +694,19 @@ export async function connectNativeTransport(
             async sign(event: EventTemplate, signal: AbortSignal) {
               if (event.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              const signed = await writer.sign(event, signal);
+              const signed = await signArtifactWithinFrame(
+                event,
+                artifactFrameBytes,
+                async (candidate) => {
+                  try {
+                    return await writer.sign(candidate, signal);
+                  } catch (error) {
+                    if (error === "Relay event is too large")
+                      throw new ArtifactFrameTooLarge();
+                    throw error;
+                  }
+                },
+              );
               if (
                 signed.kind !== ARTIFACT_KIND ||
                 signed.pubkey !== transport.viewer
@@ -697,11 +734,9 @@ export async function connectNativeTransport(
           ? {
               channel: history.channelId,
               history:
-                history.includeHistory === "ask"
-                  ? "ask"
-                  : history.includeHistory
-                    ? "include"
-                    : undefined,
+                history.includeHistory === true
+                  ? "include"
+                  : history.includeHistory || undefined,
             }
           : {}),
       }).catch((error: unknown) => {
@@ -771,6 +806,29 @@ export async function connectNativeTransport(
     },
 
     agentActivity: true,
+    async signAgentControl(agent, payload, signal) {
+      signal.throwIfAborted();
+      const event = eventDto(
+        await invoke("relay_agent_control", {
+          community: origin,
+          agent,
+          payload,
+        }),
+      );
+      signal.throwIfAborted();
+      if (
+        event.kind !== OBSERVER_KIND ||
+        event.pubkey !== transport.viewer ||
+        JSON.stringify(event.tags) !==
+          JSON.stringify([
+            ["p", agent],
+            ["agent", agent],
+            ["frame", "control"],
+          ])
+      )
+        throw new Error("Invalid agent control");
+      return event;
+    },
     subscribe(callbacks) {
       let active = true;
       let observerGeneration: number | null = null;
@@ -786,7 +844,7 @@ export async function connectNativeTransport(
           listening = next;
           callbacks.state(snapshot);
         },
-        telemetry(event, generation) {
+        telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
           void invoke("relay_agent_observer", { community: origin, event })
@@ -797,7 +855,7 @@ export async function connectNativeTransport(
                 observerEpoch === epoch &&
                 observerGeneration === generation
               )
-                callbacks.observer?.(observerFrame(value), generation);
+                callbacks.observer?.(observerFrame(value), generation, stale);
             })
             .catch(() => {
               /* Invalid encrypted telemetry is not chat traffic. */
@@ -832,6 +890,7 @@ export async function connectNativeTransport(
       signal: AbortSignal,
       slug?: string,
       onPage?: (page: MemoryListing) => void,
+      strong?: boolean,
     ): Promise<MemoryListing> {
       if (!memoryAgent(agent, transport.viewer))
         throw new Error("Invalid memory target");
@@ -853,6 +912,7 @@ export async function connectNativeTransport(
           community: origin,
           agent,
           slug: slug ?? null,
+          strong: strong ?? false,
           id,
           onPage: onPage
             ? new Channel<unknown>((page) => {
@@ -1070,6 +1130,8 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
+    ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
+    ...(searchFrom ? { searchFrom: true as const } : {}),
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),
     async readVerifiedProfileAuthority(signal) {
@@ -1077,7 +1139,7 @@ export async function connectNativeTransport(
     },
     writer: {
       ...writer,
-      kinds: creation ? [...nativeWriteKinds, 9007] : nativeWriteKinds,
+      kinds: [...nativeWriteKinds, ...(creation ? [9007] : [])],
       async publish(event, signal) {
         // The relay rejects old events before deduplication. An explicit retry
         // can confirm the original ID, but must never silently re-date it.
@@ -1095,9 +1157,7 @@ export async function connectNativeTransport(
             signal,
           );
           if (found.some((value) => value.id === event.id)) return "";
-          throw new PublishRejected(
-            "This event is too old to retry and was not found on the relay. Check the conversation before sending it again.",
-          );
+          throw new PublishRejected(OLD_EVENT_NOT_FOUND);
         }
         return (await writer.publish(event, signal)) ?? "";
       },

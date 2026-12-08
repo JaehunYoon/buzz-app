@@ -42,8 +42,6 @@ type Props = {
   inline: ContributionReader<InlineRenderer>;
 };
 const noSubscribe = () => () => {};
-const noOperations = Object.freeze([]);
-const empty = () => noOperations;
 
 function useReactionAction({ row, session, disabled }: Props) {
   const presented = useConversationPresentation();
@@ -58,27 +56,30 @@ function useReactionAction({ row, session, disabled }: Props) {
     },
     [],
   );
-  const operations = useSyncExternalStore(
-    session.outbox?.subscribe ?? noSubscribe,
-    session.outbox?.snapshot ?? empty,
-    session.outbox?.snapshot ?? empty,
-  );
   const blocksToggle = (item: OutgoingEvent) =>
-    ["sending", "failed", "unknown"].includes(item.delivery) &&
+    (item.delivery === "sending" ||
+      item.delivery === "failed" ||
+      item.delivery === "unknown") &&
     session.messages.reactionTarget(item.event) === row.id;
-  const busy = operations.some(blocksToggle);
+  const isBusy = () => session.outbox?.snapshot?.().some(blocksToggle) ?? false;
+  const busy = useSyncExternalStore(
+    session.outbox?.subscribe ?? noSubscribe,
+    isBusy,
+    isBusy,
+  );
+  const mine = (content: string, emoji?: CustomEmoji) =>
+    row.reactions
+      .find(
+        (reaction) =>
+          reaction.content === content && reaction.emoji?.url === emoji?.url,
+      )
+      ?.events.filter((event) => event.authorId === session.viewer) ?? [];
   const toggle = (content: string, emoji?: CustomEmoji) => {
     if (!active.current || session.outbox?.snapshot().some(blocksToggle))
       return false;
     try {
-      const group = row.reactions.find(
-        (reaction) =>
-          reaction.content === content && reaction.emoji?.url === emoji?.url,
-      );
-      const mine =
-        group?.events.filter((event) => event.authorId === session.viewer) ??
-        [];
-      if (mine.length) session.messages.remove(mine.map((event) => event.id));
+      const own = mine(content, emoji);
+      if (own.length) session.messages.remove(own.map((event) => event.id));
       else {
         session.messages.react(row.id, content, emoji);
       }
@@ -93,7 +94,7 @@ function useReactionAction({ row, session, disabled }: Props) {
       return false;
     }
   };
-  return { toggle, disabled: disabled || busy, busy, error };
+  return { toggle, mine, disabled: disabled || busy, busy, error };
 }
 
 /** The emoji contribution owns the single reaction-picker action. */
@@ -107,6 +108,8 @@ export function MessageReactionControls(props: Props) {
   const action = useReactionAction(props);
   const select = (content: string) =>
     action.toggle(content, catalogEmoji(catalog.entries, content));
+  const reacted = (content: string) =>
+    action.mine(content, catalogEmoji(catalog.entries, content)).length > 0;
   return (
     <>
       <ReactionTool
@@ -116,6 +119,7 @@ export function MessageReactionControls(props: Props) {
         messageId={row.id}
         disabled={action.disabled}
         select={select}
+        reacted={reacted}
         showDelivery={false}
       />
       {action.error && <span role="alert">{action.error}</span>}
@@ -481,6 +485,8 @@ export function MessageReactions(
   const select = (content: string) => {
     return action.toggle(content, catalogEmoji(catalog.entries, content));
   };
+  const reacted = (content: string) =>
+    action.mine(content, catalogEmoji(catalog.entries, content)).length > 0;
   // Count people, not duplicate events. Each emoji shares one control and preview.
   const reactions = useMemo(
     () =>
@@ -584,6 +590,7 @@ export function MessageReactions(
               messageId={row.id}
               disabled={action.disabled}
               select={select}
+              reacted={reacted}
               showDelivery={false}
             />
           </span>

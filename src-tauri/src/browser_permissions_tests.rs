@@ -140,9 +140,11 @@ fn native_command_permissions_isolate_webviews() {
         "relay_git_authorization",
         "relay_agent_log_proof",
         "relay_agent_observer",
+        "relay_agent_control",
         "relay_archive",
         "relay_agent_memories_read",
         "relay_agent_library",
+        "install_ffmpeg",
         "relay_upload_begin",
         "relay_upload_chunk",
         "relay_upload",
@@ -151,6 +153,8 @@ fn native_command_permissions_isolate_webviews() {
         "media_cache_clear",
         "media_cache_forget",
         "media_cache_usage",
+        "media_download_status",
+        "media_download_open",
         "file_download",
         "media_copy_image",
         "media_lift_subject",
@@ -174,6 +178,7 @@ fn native_command_permissions_isolate_webviews() {
         "plugin_recover",
         "plugin_host_run_command",
         "plugin_host_request",
+        "plugin_host_post_bytes",
         "plugin_host_upload",
         "plugin_host_process_spawn",
         "plugin_host_process_write",
@@ -207,6 +212,8 @@ fn native_command_permissions_isolate_webviews() {
         "app_agent_join",
         "app_agent_forget",
         "app_agent_publish",
+        "app_agent_control_decode",
+        "app_agent_control_answer",
         "app_agent_publish_profile",
         "app_agent_query",
         "app_agent_search_profiles",
@@ -216,6 +223,11 @@ fn native_command_permissions_isolate_webviews() {
         "app_agent_remember",
         "app_agent_claim",
         "app_agent_release",
+        "agent_mcp_env_status",
+        "agent_mcp_env_values",
+        "agent_mcp_env_set",
+        "agent_env_status",
+        "agent_env_set",
         "claude_api_key_status",
         "claude_api_key_set",
         "claude_api_key_clear",
@@ -225,12 +237,15 @@ fn native_command_permissions_isolate_webviews() {
         "app_agent_state_load",
         "app_agent_state_set",
         "decide",
+        "speech_connect",
         "title_bar_double_click",
         "notification_show",
         #[cfg(target_os = "macos")]
         "notification_permission_state",
         #[cfg(target_os = "macos")]
         "request_notification_access",
+        #[cfg(target_os = "macos")]
+        "open_notification_settings",
         "dock_permission",
         "unread_indicator_set",
         "keep_awake_set",
@@ -245,6 +260,8 @@ fn native_command_permissions_isolate_webviews() {
         "terminal_close_owner",
         "terminal_font_families",
         "update_restart",
+        "update_channels",
+        "update_channel_check",
         "browser_attach",
         "browser_set_bounds",
         "browser_set_media_suspended",
@@ -308,6 +325,8 @@ fn native_command_permissions_isolate_webviews() {
     for (webview, origin, source) in [
         (&guest, local_origin, "guest webview"),
         (&main, "https://example.org", "remote content"),
+        // Its watch channel, not an event, reports a saved-download change.
+        (&huddle, local_origin, "huddle window"),
     ] {
         assert!(
             invoke_with_body(
@@ -353,8 +372,14 @@ fn native_command_permissions_isolate_webviews() {
         );
         assert_eq!(
             invoke(huddle.as_ref(), command, local_origin).is_ok(),
-            matches!(command, "media_download" | "clipboard_write_text"),
-            "huddle must only acquire bounded download and text copy: {command}"
+            matches!(
+                command,
+                "media_download"
+                    | "media_download_status"
+                    | "media_download_open"
+                    | "clipboard_write_text"
+            ),
+            "huddle must only acquire bounded downloads and text copy: {command}"
         );
         assert!(invoke(huddle.as_ref(), command, "https://example.org").is_err());
         for origin in [local_origin, "https://example.org", "http://localhost:1430"] {

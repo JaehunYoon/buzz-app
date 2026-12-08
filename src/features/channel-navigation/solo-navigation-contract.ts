@@ -48,6 +48,14 @@ export type SoloRegionSource = Readonly<{
   actions?: (binding: SoloRegionBinding) => readonly SoloRegionAction[];
   /** Agents a draft from `openDraft` may address. Without it, any available agent. */
   draftAgent?(binding: SoloRegionBinding, pubkey: string): boolean;
+  /** Static labels in the native draft title. Pure presentation, not placement
+   * or parent authority. Input has the current workspace and original draft
+   * context. At most 6 nonempty labels of at most 160 characters each;
+   * empty/undefined keeps the default title. Re-read on source revisions. */
+  draftHeader?(
+    binding: SoloRegionBinding,
+    input: SoloDraftStart,
+  ): readonly string[] | undefined;
   /** On draft Send, after the start record is saved and before chat creation or
    * its first message. The host waits up to 3 seconds; rejection or timeout warns
    * and continues. Timed-out work is not canceled. Not called by createChat. */
@@ -123,9 +131,12 @@ export type SoloRegionProps = Readonly<{
     Conversation: ComponentType<SoloConversationProps>;
     Card: ComponentType<SoloCardProps>;
     Disclosure: ComponentType<SoloDisclosureProps>;
+    /** A workspace's native heading, disclosure and actions around source-owned content. */
     Workspace?: ComponentType<SoloWorkspaceProps>;
     /** A joined channel's native heading and actions around source-owned content. */
     ChannelGroup?: ComponentType<SoloChannelGroupProps>;
+    /** Workspace and ChannelGroup accept entries for their Solo overflow menus. */
+    headerMenuActions?: true;
     Chats?: ComponentType<Readonly<{ all?: boolean }>>;
     /** All ordinary chats without workspace chrome; keeps host rows and filing. */
     ChatList?: ComponentType;
@@ -140,6 +151,10 @@ export type SoloHeaderLeading = Readonly<{
   /** Render the intact controls in a non-interactive anchor, for example for a hover card. */
   wrapControls?(controls: ReactNode): ReactNode;
 }>;
+export type SoloHeaderMenuAction = Pick<
+  SoloRegionAction,
+  "id" | "label" | "onSelect"
+>;
 export type SoloChannelGroupProps = Readonly<{
   channelId: string;
   selected?: boolean;
@@ -151,6 +166,12 @@ export type SoloChannelGroupProps = Readonly<{
   /** Offered only while the host permits starting a chat from this channel. */
   onNewTask?(): void;
   headerLeading?: SoloHeaderLeading | undefined;
+  /** Entries in the Solo channel overflow, after View channel details.
+   * The host ignores these in Team-row placement. */
+  headerMenuActions?:
+    | readonly (SoloHeaderMenuAction &
+        Readonly<{ icon?: ReactNode; hint?: string }>)[]
+    | undefined;
   /** Independent header content that stays visible when collapsed. */
   headerAccessory?: ReactNode;
   /** Compact, non-interactive content shown in place of quiet header actions. */
@@ -166,6 +187,7 @@ export type SoloWorkspaceProps = Readonly<{
   onSelect?(): void;
   onNewTask?(): void;
   headerLeading?: SoloHeaderLeading | undefined;
+  headerMenuActions?: readonly SoloHeaderMenuAction[] | undefined;
   /** Independent header content that stays visible when collapsed. */
   headerAccessory?: ReactNode;
   /** Compact, non-interactive content shown in place of quiet header actions. */
@@ -231,6 +253,9 @@ export type SoloDisclosureProps = Readonly<{
 }>;
 export type SoloNavigation = Readonly<{
   version: 2;
+  /** Non-composing sources receive `ui.Workspace` and `openWorkspace` routing
+   * without consuming ordinary Solo chats or workspace sections. */
+  independentWorkspaces?: true;
   workspaces: SoloWorkspaces;
   registerSource(source: SoloRegionSource): SoloRegionHandle;
 }>;

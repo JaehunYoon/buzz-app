@@ -3,20 +3,25 @@ import { afterEach, expect, it, vi } from "vitest";
 import { apply } from "./index";
 
 vi.mock("./canvas-panel", () => ({ registerCanvas: () => {} }));
+vi.mock("./pins-panel", () => ({ registerPins: () => {} }));
 
 afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
-function registered() {
+function registered(
+  registerWorkspace: (...args: unknown[]) => void = () => {},
+  provide: (...args: unknown[]) => void = () => {},
+) {
   const shortcuts = { register: vi.fn() };
   apply({
     reflect: { get: () => undefined },
+    provide,
     shortcuts,
     conversation: {
       registerCompletion() {},
       registerTabs() {},
-      registerWorkspace() {},
+      registerWorkspace,
       registerMessageAction() {},
     },
     settingsCards: { register() {} },
@@ -53,6 +58,29 @@ it.each([
     allowInEditable: true,
   });
   expect(shortcut.allowInModal).toBeUndefined();
+});
+
+it("declares the workspace slots that Channels renders", () => {
+  const registerWorkspace = vi.fn();
+  registered(registerWorkspace);
+  expect(registerWorkspace).toHaveBeenCalledWith(expect.any(Function), {
+    slots: {
+      headerActions: true,
+      trailing: true,
+      aside: true,
+      replyHold: true,
+    },
+  });
+});
+
+it("provides the conversation in view to other plugins", () => {
+  const provide = vi.fn();
+  registered(undefined, provide);
+  expect(provide).toHaveBeenCalledWith("conversationFocus", {
+    snapshot: expect.any(Function),
+    subscribe: expect.any(Function),
+    openInSide: expect.any(Function),
+  });
 });
 
 it("steps only while the sidebar renders rows, and not from a terminal", () => {

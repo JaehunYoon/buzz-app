@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  HashIcon,
-  LockIcon,
-  TableIcon,
-} from "../../shared/design-system/icons/index";
+import { TableIcon } from "../../shared/design-system/icons/index";
 import styles from "../../shared/InlineReference.module.css";
-import { InlineLink, LinkLabel, linkKind } from "./InlineLink";
+import { LinkLabel, linkKind } from "./InlineLink";
 import { apply } from "./index";
 import type { LinkRenderer } from "../../features/conversation/contracts";
 import {
@@ -21,6 +17,9 @@ function textOf(markup: string) {
   container.innerHTML = markup;
   return container.textContent;
 }
+
+const docHref =
+  "buzz://plugin?id=com.squareup.docs&page=docs&route.view=doc&route.community=https%3A%2F%2Fexample.com&route.channel=11111111-1111-4111-8111-111111111111&route.id=22222222-2222-4222-8222-222222222222";
 
 it("claims recognised services and Buzz entities by default and unknown websites as a catch-all", () => {
   let renderer: LinkRenderer | undefined;
@@ -63,46 +62,50 @@ it.each([
     "Plugin",
     "layout-grid",
   ],
+  [docHref, "doc", "Docs", "note"],
+  [
+    "buzz://plugin?id=com.example.catalog&page=detail",
+    "buzz",
+    "Buzz",
+    "message-circle",
+  ],
 ])(
   "renders semantic Buzz labels and icons for %s",
   (href, kind, label, icon) => {
-    const html = renderToStaticMarkup(<InlineLink href={href} />);
+    const html = renderToStaticMarkup(<LinkLabel href={href} />);
     expect(html).toContain(`data-link-kind="${kind}"`);
     expect(html).toContain(`tabler-icon-${icon}`);
     expect(textOf(html)).toBe(label);
-    expect(html).toContain('href="buzz://');
   },
 );
 
-it("keeps an install link's authored label beside the plugin icon", () => {
-  const href =
-    "buzz://plugin-install?repository=example-org%2Fexample-plugin&ref=main";
-  const markup = renderToStaticMarkup(
-    <InlineLink href={href}>Click to install</InlineLink>,
-  );
-  expect(markup).toContain("tabler-icon-layout-grid");
-  expect(textOf(markup)).toBe("Click to install");
+it.each([
+  [
+    "buzz://plugin-install?repository=example-org%2Fexample-plugin&ref=main",
+    "Click to install",
+    "layout-grid",
+  ],
+  [docHref, "Meeting notes", "note"],
+])("keeps the authored label beside the icon for %s", (href, label, icon) => {
+  const markup = renderToStaticMarkup(<LinkLabel href={href} label={label} />);
+  expect(markup).toContain(`tabler-icon-${icon}`);
+  expect(textOf(markup)).toBe(label);
 });
 
 it("renders private channel links with the design-system lock icon", () => {
   const markup = renderToStaticMarkup(
     <LinkChannelKindContext value="private">
-      <InlineLink href="buzz://channel/private">#private</InlineLink>
+      <LinkLabel href="buzz://channel/private" label="#private" />
     </LinkChannelKindContext>,
   );
-  // A little apart from the name, where a public channel's hash sits flush.
-  expect(markup).toContain(
-    renderToStaticMarkup(
-      <LockIcon className={`${styles.icon} ${styles.snug}`} />,
-    ),
-  );
+  expect(markup).toContain("tabler-icon-lock");
   expect(textOf(markup)).toBe("private");
 });
 
 it("uses the Solo bubble and keeps the full authored chat title", () => {
   const markup = renderToStaticMarkup(
     <LinkChannelKindContext value="chat">
-      <InlineLink href="buzz://channel/solo">#Design notes</InlineLink>
+      <LinkLabel href="buzz://channel/solo" label="#Design notes" />
     </LinkChannelKindContext>,
   );
   expect(markup).toContain('data-link-kind="chat"');
@@ -110,15 +113,11 @@ it("uses the Solo bubble and keeps the full authored chat title", () => {
   expect(textOf(markup)).toBe("#Design notes");
 });
 
-it("renders public channel links with the hash flush against the name", () => {
+it("renders public channel links with the hash icon", () => {
   const markup = renderToStaticMarkup(
-    <InlineLink href="buzz://channel/public">#public</InlineLink>,
+    <LinkLabel href="buzz://channel/public" label="#public" />,
   );
-  expect(markup).toContain(
-    renderToStaticMarkup(
-      <HashIcon className={`${styles.icon} ${styles.flush}`} />,
-    ),
-  );
+  expect(markup).toContain("tabler-icon-hash");
   expect(textOf(markup)).toBe("public");
 });
 
@@ -152,17 +151,14 @@ it.each([
 ])("leaves unsupported destinations as plain text: %s", (href) => {
   expect(linkKind(href)).toBeNull();
   expect(
-    renderToStaticMarkup(<InlineLink href={href}>Reference</InlineLink>),
+    renderToStaticMarkup(<LinkLabel href={href} label="Reference" />),
   ).toBe("Reference");
 });
 
-it("preserves the destination and readable full label", () => {
+it("preserves the readable full label with a decorative service icon", () => {
   const href = "https://github.com/block/buzz/issues/1234";
-  const markup = renderToStaticMarkup(
-    <InlineLink href={href} target="_blank" rel="noreferrer" />,
-  );
-  expect(markup).toContain(`href="${href}"`);
-  expect(markup).toContain('data-kind="github"');
+  const markup = renderToStaticMarkup(<LinkLabel href={href} />);
+  expect(markup).toContain('data-link-kind="github"');
   expect(markup).toContain('aria-hidden="true"');
   expect(textOf(markup)).toBe(href);
 });
@@ -200,18 +196,16 @@ it.each([
   ["https://teams.cloud.microsoft/l/meetup-join/example", "teams"],
 ])("renders the service icon for %s", (href, kind) => {
   expect(linkKind(href)).toBe(kind);
-  const markup = renderToStaticMarkup(<InlineLink href={href} />);
+  const markup = renderToStaticMarkup(<LinkLabel href={href} />);
   expect(markup).toContain(`data-link-kind="${kind}"`);
-  expect(markup).toContain(`href="${href}"`);
 });
 
 it.each([45, 46])(
   "caps raw URL labels at 45 characters (source length %i)",
   (length) => {
     const href = "https://figma.com/design/".padEnd(length, "a");
-    const markup = renderToStaticMarkup(<InlineLink href={href} />);
+    const markup = renderToStaticMarkup(<LinkLabel href={href} />);
     const text = textOf(markup);
-    expect(markup).toContain(`href="${href}"`);
     expect(text).toBe(
       length <= 45 ? href : `${href.slice(0, 34)}…${href.slice(-10)}`,
     );
@@ -223,8 +217,7 @@ it("distinguishes long raw URLs by their final ten characters", () => {
   const suffixes = ["0123456789", "abcdefghij", "klmnopqrst"];
   const labels = suffixes.map((suffix) => {
     const href = `${prefix}${"a".repeat(48)}${suffix}`;
-    const markup = renderToStaticMarkup(<InlineLink href={href} />);
-    expect(markup).toContain(`href="${href}"`);
+    const markup = renderToStaticMarkup(<LinkLabel href={href} />);
     const text = textOf(markup) ?? "";
     expect(Array.from(text)).toHaveLength(45);
     expect(text).toBe(`https://example.test/appsecreporte…${suffix}`);
@@ -235,7 +228,7 @@ it("distinguishes long raw URLs by their final ten characters", () => {
 
 it("keeps whole Unicode code points at both ends of a shortened URL", () => {
   const href = `https://example.test/${"a".repeat(12)}😀${"b".repeat(20)}😀123456789`;
-  const markup = renderToStaticMarkup(<InlineLink href={href} />);
+  const markup = renderToStaticMarkup(<LinkLabel href={href} />);
   expect(textOf(markup)).toBe(
     `https://example.test/${"a".repeat(12)}😀…😀123456789`,
   );
@@ -245,11 +238,8 @@ it("keeps whole Unicode code points at both ends of a shortened URL", () => {
 it("preserves authored labels on long URLs", () => {
   const href = `https://figma.com/design/${"a".repeat(100)}`;
   const label = "View the full design and all of the discussion notes";
-  const markup = renderToStaticMarkup(
-    <InlineLink href={href}>{label}</InlineLink>,
-  );
+  const markup = renderToStaticMarkup(<LinkLabel href={href} label={label} />);
   expect(textOf(markup)).toBe(label);
-  expect(markup).toContain(`href="${href}"`);
 });
 
 it("truncates a Unicode URL when Markdown encodes its destination", () => {
@@ -288,13 +278,10 @@ it.each([false, true])(
       <LinkContentContext
         value={rich ? <strong>the tracker</strong> : undefined}
       >
-        <InlineLink href={href}>the tracker</InlineLink>
+        <LinkLabel href={href} label="the tracker" />
       </LinkContentContext>,
     );
-    expect(markup).toContain(
-      renderToStaticMarkup(<TableIcon className={styles.icon} />),
-    );
-    expect(markup).toContain(`href="${href}"`);
+    expect(markup).toContain("tabler-icon-table");
     expect(textOf(markup)).toBe("the tracker");
   },
 );

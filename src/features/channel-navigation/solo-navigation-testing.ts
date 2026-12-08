@@ -42,9 +42,13 @@ export function createSoloRegionFixture(viewer = "a".repeat(64)) {
   };
   const pluginListeners = new Set<() => void>();
   let activation: PluginStates = {};
+  // Shaped like the whole plugin manager, as the app passes it.
   const plugins = {
+    installImport: async () => {},
+    change: async () => {},
     snapshot: () => ({
       configuration,
+      hostOwned: [],
       activation,
       busy: false,
       error: null,
@@ -178,6 +182,9 @@ export function createSoloRegionFixture(viewer = "a".repeat(64)) {
     };
   };
   return {
+    root,
+    viewer,
+    origin: "https://fixture.invalid",
     service,
     register,
     navigate(target: OpenTarget) {
