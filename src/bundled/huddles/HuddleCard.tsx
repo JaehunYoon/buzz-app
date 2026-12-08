@@ -98,9 +98,9 @@ export function HuddleCard({
       setHistory(lifecycle);
       const settled = state.status === "ready" || state.status === "error";
       const linked = lifecycle.cardId === message.id;
-      setLoaded(settled || linked);
+      setLoaded(settled);
       const expired = message.createdAt + 3600 <= Date.now() / 1000;
-      const ended = advertisedEnd || lifecycle.endedAt !== undefined;
+      const ended = lifecycle.endedAt !== undefined;
       if (
         !settled ||
         fallbackComplete ||
@@ -108,8 +108,7 @@ export function HuddleCard({
         linked ||
         lookingUp ||
         retry !== undefined ||
-        attempts >= 3 ||
-        (expired && !ended)
+        attempts >= 3
       )
         return;
       lookingUp = true;
@@ -133,13 +132,14 @@ export function HuddleCard({
       void (async () => {
         // Load ends first so our own start read cannot briefly offer Join
         // before an older end has reached the observed view.
-        const ends = ended
-          ? []
-          : await readEventPages(read, {
-              ...scope,
-              kinds: [48103],
-              authors: endAuthors,
-            });
+        const ends =
+          ended || expired
+            ? []
+            : await readEventPages(read, {
+                ...scope,
+                kinds: [48103],
+                authors: endAuthors,
+              });
         fallback = ends;
         const starts = await readEventPages(read, {
           ...scope,
@@ -179,7 +179,6 @@ export function HuddleCard({
       view.dispose();
     };
   }, [
-    advertisedEnd,
     connection.session,
     message.authorId,
     message.channelId,

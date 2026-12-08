@@ -30,7 +30,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
     const store = createRelaySession(null);
     const createdAt = Math.floor(Date.now() / 1000) + offset;
     const cardId = "1".repeat(64);
-    const oldEnded = offset === -3603 || offset === -3602;
+    const expiredCard = offset === -3603 || offset === -3602;
     const start = signed(viewerKey, {
       kind: 48100,
       created_at: createdAt,
@@ -43,8 +43,9 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
         }),
       }),
     });
-    let observed: readonly EventData[] = [];
-    let status: "loading" | "error" | "ready" = "loading";
+    const cachedStart = offset === -90;
+    let observed: readonly EventData[] = cachedStart ? [start] : [];
+    let status: "idle" | "loading" | "error" | "ready" = "idle";
     let notify = () => {};
     const dispose = vi.fn();
     let startReads = 0;
@@ -72,7 +73,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
           startReads++;
           throw new Error("Connection dropped");
         }
-        if (kind === 48100 && (oldEnded || [-91, -45, 1].includes(offset)))
+        if (kind === 48100 && (expiredCard || [-91, -45, 1].includes(offset)))
           return [start];
         if (kind === 48103 && offset === -45)
           return [
@@ -94,7 +95,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
           };
         },
         refresh: async () => {
-          status = "error";
+          status = cachedStart ? "loading" : "error";
           notify();
         },
         dispose,
@@ -128,7 +129,8 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
         throw new Error("No call expected");
       },
     );
-    const threaded = oldEnded || [-91, -90, -89, -60, -45, 1].includes(offset);
+    const threaded =
+      expiredCard || [-91, -90, -89, -60, -45, 1].includes(offset);
     const [message] = foldMessages(parent, viewer, [
       {
         id: cardId,
@@ -141,7 +143,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
         ],
         content: JSON.stringify({ ephemeral_channel_id: room }),
       },
-      ...(oldEnded || offset === -30 || offset === -60
+      ...(offset === -30 || offset === -60
         ? [
             {
               id: "2".repeat(64),
@@ -165,7 +167,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
         showWindow={async () => {}}
       />,
     );
-    if (oldEnded) await act(async () => {});
+    if (expiredCard) expect(message.huddle?.endedAt).toBeUndefined();
     if (offset === -1) {
       const policy = {
         mode: "origin" as const,
@@ -229,13 +231,27 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
         "disabled",
         false,
       );
+    } else if (cachedStart) {
+      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+      act(() => {
+        status = "ready";
+        observed = [
+          start,
+          signed(viewerKey, {
+            kind: 48103,
+            created_at: createdAt + 1,
+            tags: [["h", parent]],
+            content: JSON.stringify({ ephemeral_channel_id: room }),
+          }),
+        ];
+        notify();
+      });
+      expect(screen.getByRole("region", { name: "Huddle ended" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
     } else if (offset === -45 || offset === -60 || offset === -3602) {
       expect(
         await screen.findByRole("region", { name: "Huddle ended" }),
       ).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "View" })).toBeNull();
-    } else if (offset === -90) {
       expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
       expect(screen.queryByRole("button", { name: "View" })).toBeNull();
     } else if (offset === 0) {
