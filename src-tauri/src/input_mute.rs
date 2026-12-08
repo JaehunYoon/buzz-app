@@ -45,7 +45,7 @@ pub(crate) fn release() {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use block2::RcBlock;
+    use block2::{Block, RcBlock};
     use objc2::{
         available, exception,
         rc::Retained,
@@ -65,17 +65,63 @@ mod platform {
     use std::time::Duration;
 
     type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+    type Callback = dyn Fn(u32, *const c_void);
+    type Listener = RcBlock<Callback>;
     struct Holder {
         token: u64,
         microphone: Option<String>,
         engine: Option<Retained<AVAudioEngine>>,
         observers: Vec<Observer>,
+        listener: Listener,
     }
-    // SAFETY: the engine and observer tokens are only used under HOLDER's lock.
+    // SAFETY: the engine, observers and listener are only used under HOLDER's lock.
     unsafe impl Send for Holder {}
     /// Never held across an engine start: commands run on the main thread.
     static HOLDER: Mutex<Option<Holder>> = Mutex::new(None);
     static CAPTURES: AtomicU64 = AtomicU64::new(0);
+
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyData(
+            object: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            size: *mut u32,
+            data: *mut c_void,
+        ) -> i32;
+        fn AudioObjectAddPropertyListenerBlock(
+            object: u32,
+            address: *const Address,
+            queue: *mut c_void,
+            listener: *mut Block<Callback>,
+        ) -> i32;
+        fn AudioObjectRemovePropertyListenerBlock(
+            object: u32,
+            address: *const Address,
+            queue: *mut c_void,
+            listener: *mut Block<Callback>,
+        ) -> i32;
+    }
+    /// Adds or removes a listener for the system object's default input.
+    fn listen(
+        change: unsafe extern "C" fn(u32, *const Address, *mut c_void, *mut Block<Callback>) -> i32,
+        listener: &Listener,
+    ) {
+        let address = Address {
+            selector: u32::from_be_bytes(*b"dIn "),
+            scope: u32::from_be_bytes(*b"glob"),
+            element: 0,
+        };
+        // SAFETY: release removes the block start added, on the same queue.
+        unsafe { change(1, &address, std::ptr::null_mut(), RcBlock::as_ptr(listener)) };
+    }
 
     fn application() -> Result<Retained<AVAudioApplication>, String> {
         if !available!(macos = 14.0) {
@@ -122,6 +168,10 @@ mod platform {
                 &restart,
             )
         });
+        // The engine reports nothing while none runs, such as before the
+        // Huddle's microphone becomes the default.
+        let listener: Listener = RcBlock::new(move |_, _| recapture(token));
+        listen(AudioObjectAddPropertyListenerBlock, &listener);
         // Observing the mute notification opts the app into headset gestures.
         // It is new in macOS 14, so look it up rather than link it.
         if let Some(name) = mute_notification() {
@@ -137,6 +187,7 @@ mod platform {
             microphone,
             engine: None,
             observers,
+            listener,
         });
         drop(holder);
         recapture(token);
@@ -178,6 +229,7 @@ mod platform {
             // SAFETY: each token came from this center.
             unsafe { center.removeObserver(observer.as_ref()) };
         }
+        listen(AudioObjectRemovePropertyListenerBlock, &holder.listener);
         if let Some(engine) = holder.engine {
             stop_capture(&engine);
         }
@@ -204,23 +256,6 @@ mod platform {
 
     /// The system default input's name, which WebKit uses as its label.
     fn default_input() -> Option<String> {
-        #[repr(C)]
-        struct Address {
-            selector: u32,
-            scope: u32,
-            element: u32,
-        }
-        #[link(name = "CoreAudio", kind = "framework")]
-        extern "C" {
-            fn AudioObjectGetPropertyData(
-                object: u32,
-                address: *const Address,
-                qualifier_size: u32,
-                qualifier: *const c_void,
-                size: *mut u32,
-                data: *mut c_void,
-            ) -> i32;
-        }
         let read = |object: u32, selector: &[u8; 4], data: *mut c_void, mut size: u32| {
             let address = Address {
                 selector: u32::from_be_bytes(*selector),
@@ -351,14 +386,9 @@ mod platform {
                 let _ = sender.send(muted);
             })
             .unwrap();
-            // Wait for one value; the OS may repeat a state it already had.
-            let expect = |muted: bool| {
-                while changes
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .unwrap()
-                    != muted
-                {}
-            };
+            // AVFAudio reports a change before `set` returns, which the app's
+            // echo filtering relies on. The OS may repeat a state it had.
+            let expect = |muted: bool| assert_eq!(changes.try_iter().last(), Some(muted));
             super::set(true).unwrap();
             expect(true);
             super::set(false).unwrap();
