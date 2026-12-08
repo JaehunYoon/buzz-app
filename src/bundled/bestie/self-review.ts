@@ -11,6 +11,7 @@ import type { AgentStore } from "../../features/agents/store";
 import type { ReviewPrompt } from "../../features/agent-protection/models";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
 import {
+  close,
   exclusive,
   type Incident,
   loadRecord,
@@ -669,6 +670,11 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
           ? undefined
           : { ...proposal, state: "expired" };
     const before = proposal;
+    // Edits turned down or sent on the current head stay closed, whatever
+    // proposal came after them.
+    let closed = head
+      ? record.closed.filter(({ base }) => base === head)
+      : record.closed;
     const open =
       proposal && ["pending", "applying", "unknown"].includes(proposal.state);
     if (checked?.suggestion && head && !open) {
@@ -682,9 +688,10 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
         state: "pending",
       };
       // The owner already turned this exact edit down, it was applied or
-      // sent, or it expired after that: it isn't offered again.
-      proposal =
-        before?.id === next.id && before.state !== "pending" ? before : next;
+      // sent, or it expired after that: it isn't offered again, even after
+      // another proposal.
+      closed = close(closed, before);
+      if (!closed.some(({ id }) => id === next.id)) proposal = next;
     }
     const outcome = !ownWork
       ? "nothing new"
@@ -697,6 +704,7 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       watch: checked?.watch ?? record.watch,
       written: saved !== null,
       ...(proposal ? { proposal } : { proposal: undefined }),
+      closed,
       receipts: [
         ...record.receipts,
         {
@@ -734,6 +742,7 @@ export function removeLessons(
       watch: [],
       written: false,
       proposal: undefined,
+      closed: close(record.closed, record.proposal),
     });
   });
 }

@@ -431,6 +431,16 @@ it("removes the core link when the agent deletes its lessons note with its own m
   expect(h.hooks.core.map((line) => line(BOT))).toEqual([undefined]);
 });
 
+it("keeps a dismissed edit closed when the agent deletes its lessons note", async () => {
+  const { store, h, review } = await unlocked();
+  const { id, base } = proposal(store);
+  await review.dismiss(DM, id);
+  h.forget();
+  await vi.waitFor(() => expect(readRecord(store, BOT).written).toBe(false));
+  expect(readRecord(store, BOT).proposal).toBeUndefined();
+  expect(readRecord(store, BOT).closed).toEqual([{ id, base }]);
+});
+
 it("shows Attention the next 4 AM run, clears it while paused, off or without memory, and starts again from the next 4 AM after Resume", async () => {
   const store = memoryStorage();
   const c = community();

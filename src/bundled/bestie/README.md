@@ -260,7 +260,8 @@ are there.
   Bestie's instructions readable here, and saves only them, not this device's
   settings. Any suggestion, an unconfirmed one too, goes 14 days after it was
   made, so a later one can follow; an edit sent or dismissed is never
-  offered again. An app without this card shows no
+  offered again on the same instructions, after another suggestion or Remove
+  too. An app without this card shows no
   suggestion. Off stops reviews and removes the Interest
   only, so the lessons stay. Its id is `review.daily`.
 

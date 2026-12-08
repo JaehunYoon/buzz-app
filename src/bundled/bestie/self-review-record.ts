@@ -85,8 +85,32 @@ export type SelfReviewRecord = Readonly<{
   /** Whether `mem/lessons` was written by Self-review and not removed. */
   written: boolean;
   proposal?: Proposal | undefined;
+  /** Edits the owner turned down or Apply sent, kept apart from the
+   * current proposal: one a later proposal replaced is still never offered
+   * or sent again while its instructions head is current. */
+  closed: readonly Readonly<{ id: string; base: string }>[];
   receipts: readonly Receipt[];
 }>;
+
+/** How many closed edits the record keeps. */
+export const MAX_CLOSED = 20;
+
+/** `closed` with `proposal` added once the owner acted on it: anything but
+ * a suggestion still waiting for them. */
+export function close(
+  closed: SelfReviewRecord["closed"],
+  proposal: Proposal | undefined,
+): SelfReviewRecord["closed"] {
+  if (
+    !proposal ||
+    proposal.state === "pending" ||
+    closed.some(({ id }) => id === proposal.id)
+  )
+    return closed;
+  return [...closed, { id: proposal.id, base: proposal.base }].slice(
+    -MAX_CLOSED,
+  );
+}
 
 export const EMPTY: SelfReviewRecord = Object.freeze({
   version: 1,
@@ -95,6 +119,7 @@ export const EMPTY: SelfReviewRecord = Object.freeze({
   declined: [],
   watch: [],
   written: false,
+  closed: [],
   receipts: [],
 });
 
@@ -126,6 +151,7 @@ function parse(raw: string | null): SelfReviewRecord {
       lessons: Array.isArray(value.lessons) ? value.lessons : [],
       watch: Array.isArray(value.watch) ? value.watch : [],
       declined: Array.isArray(value.declined) ? value.declined : [],
+      closed: Array.isArray(value.closed) ? value.closed : [],
       receipts: Array.isArray(value.receipts) ? value.receipts : [],
     } as SelfReviewRecord;
   } catch {

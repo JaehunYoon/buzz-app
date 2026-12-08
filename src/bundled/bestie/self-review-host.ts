@@ -23,6 +23,7 @@ import {
   PROPOSAL_SECS,
 } from "./self-review";
 import {
+  close,
   exclusive,
   loadRecord,
   nextHour,
@@ -719,6 +720,7 @@ export function startSelfReview(
               watch: [],
               written: false,
               proposal: undefined,
+              closed: close(current.closed, current.proposal),
             }
           : current,
       ),

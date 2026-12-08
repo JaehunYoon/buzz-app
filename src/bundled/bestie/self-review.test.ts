@@ -13,7 +13,12 @@ import {
   removeLessons,
   runSelfReview,
 } from "./self-review";
-import { EMPTY, loadRecord, saveRecord } from "./self-review-record";
+import {
+  EMPTY,
+  loadRecord,
+  type Proposal,
+  saveRecord,
+} from "./self-review-record";
 
 const agentKey = generateSecretKey();
 const ownerKey = generateSecretKey();
@@ -771,6 +776,59 @@ it("keeps the last confirmed record when a deletion it can't confirm is followed
       expect(await loadRecord(t.store, agent.key)).toEqual(before);
     }
   }
+});
+
+it("never offers again an edit that was sent or dismissed on the same head, after another proposal or Remove too", async () => {
+  let line = "Run the check before each deploy.";
+  const r = relay(twoMistakes());
+  const t = deps(r, () =>
+    answer({
+      lessons: [{ text: LESSON, incidents: ["m1", "m2", "m4"] }],
+      watch: [],
+      suggestion: { lesson: LESSON, kind: "add", line },
+    }),
+  );
+  const proposal = async () => (await loadRecord(t.store, agent.key)).proposal;
+  const mark = async (change: object) => {
+    const record = await loadRecord(t.store, agent.key);
+    await saveRecord(t.store, agent.key, {
+      ...record,
+      proposal: { ...(record.proposal as Proposal), ...change },
+    });
+  };
+  await runSelfReview(t.deps);
+  const first = await proposal();
+  expect(first).toMatchObject({ state: "pending", base: "head-1" });
+  // Sent with no answer, then 14 days old: expired.
+  await mark({ state: "unknown", created: NOW - 15 * 86_400 });
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(await proposal()).toMatchObject({ id: first?.id, state: "expired" });
+  // Another edit is offered, and dismissed.
+  line = "Record the check result before each deploy.";
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  const second = await proposal();
+  expect(second).toMatchObject({ state: "pending", edit: { line } });
+  await mark({ state: "dismissed" });
+  // The first edit again: neither comes back.
+  line = "Run the check before each deploy.";
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(await proposal()).toMatchObject({
+    id: second?.id,
+    state: "dismissed",
+  });
+  // Dismissed, then Remove before any other review: still closed.
+  line = "Read the deploy log after each deploy.";
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(await proposal()).toMatchObject({ state: "pending", edit: { line } });
+  await mark({ state: "dismissed" });
+  await removeLessons(t.store, agent.key, r.access, AbortSignal.timeout(1_000));
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(await proposal()).toBeUndefined();
 });
 
 it("lets a later suggestion replace an unconfirmed Apply once it is 14 days old", async () => {
