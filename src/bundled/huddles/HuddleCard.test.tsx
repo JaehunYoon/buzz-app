@@ -19,10 +19,14 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
-it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
+const offsets = [
+  -3603, -3602, -3601, -3600, 86400, -92, -91, -90, -89, -60, -45, -30, -1, 0,
+  1,
+];
+it.each(offsets)(
   "gates Join and View on the card lifecycle (%s)",
   async (offset) => {
-    if (offset === -89) vi.useFakeTimers();
+    if ([-3600, -92, -89].includes(offset)) vi.useFakeTimers();
     const parent = "00000000-0000-4000-8000-000000000001";
     const room = "00000000-0000-4000-8000-000000000002";
     const viewerKey = keypair();
@@ -30,10 +34,13 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
     const store = createRelaySession(null);
     const createdAt = Math.floor(Date.now() / 1000) + offset;
     const cardId = "1".repeat(64);
-    const expiredCard = offset === -3603 || offset === -3602;
+    const expiredCard = [-3603, -3602, -3600].includes(offset);
+    const delayedStart = offset === -3600;
+    const retryWithEnd = offset === -92;
+    const relayKey = keypair();
     const start = signed(viewerKey, {
       kind: 48100,
-      created_at: createdAt,
+      created_at: createdAt + (delayedStart ? 30 : 0),
       tags: [["h", parent]],
       content: JSON.stringify({
         ephemeral_channel_id: room,
@@ -51,6 +58,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
     let startReads = 0;
     const session = {
       ...store.session,
+      relayAuthor: relayKey.pubkey,
       channels: {
         ...store.session.channels,
         list: () => ({
@@ -68,18 +76,22 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
         const [kind] = filters[0]?.kinds ?? [];
         if (
           kind === 48100 &&
-          (offset === -89 || (offset === -91 && startReads === 0))
+          (offset === -89 ||
+            ((offset === -91 || retryWithEnd) && startReads === 0))
         ) {
           startReads++;
           throw new Error("Connection dropped");
         }
-        if (kind === 48100 && (expiredCard || [-91, -45, 1].includes(offset)))
+        if (
+          kind === 48100 &&
+          (expiredCard || [-92, -91, -45, 1].includes(offset))
+        )
           return [start];
-        if (kind === 48103 && offset === -45)
+        if (kind === 48103 && (offset === -45 || retryWithEnd || delayedStart))
           return [
-            signed(viewerKey, {
+            signed(retryWithEnd ? relayKey : viewerKey, {
               kind,
-              created_at: createdAt + 1,
+              created_at: start.created_at + 1,
               tags: [["h", parent]],
               content: JSON.stringify({ ephemeral_channel_id: room }),
             }),
@@ -130,7 +142,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
       },
     );
     const threaded =
-      expiredCard || [-91, -90, -89, -60, -45, 1].includes(offset);
+      expiredCard || [-92, -91, -90, -89, -60, -45, 1].includes(offset);
     const [message] = foldMessages(parent, viewer, [
       {
         id: cardId,
@@ -214,6 +226,11 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
       expect(
         await screen.findByRole("button", { name: "Join" }, { timeout: 2500 }),
       ).toHaveProperty("disabled", false);
+    } else if (retryWithEnd || delayedStart) {
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByRole("region", { name: "Huddle ended" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+      expect(screen.getByRole("button", { name: "View" })).toBeTruthy();
     } else if (offset === -89) {
       await act(async () => vi.advanceTimersByTimeAsync(3100));
       expect(startReads).toBe(3);

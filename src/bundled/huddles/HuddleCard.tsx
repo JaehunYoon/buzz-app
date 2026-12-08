@@ -99,7 +99,8 @@ export function HuddleCard({
       const settled = state.status === "ready" || state.status === "error";
       const linked = lifecycle.cardId === message.id;
       setLoaded(settled);
-      const expired = message.createdAt + 3600 <= Date.now() / 1000;
+      const expiryCutoff = Date.now() / 1000 - 3600;
+      const expired = message.createdAt <= expiryCutoff;
       const ended = lifecycle.endedAt !== undefined;
       if (
         !settled ||
@@ -130,24 +131,29 @@ export function HuddleCard({
           ? [message.authorId, session.relayAuthor]
           : [message.authorId];
       void (async () => {
-        // Load ends first so our own start read cannot briefly offer Join
-        // before an older end has reached the observed view.
-        const ends =
-          ended || expired
-            ? []
-            : await readEventPages(read, {
-                ...scope,
-                kinds: [48103],
-                authors: endAuthors,
-              });
-        fallback = ends;
+        const readEnds = async () => {
+          if (!ended)
+            fallback = await readEventPages(read, {
+              ...scope,
+              kinds: [48103],
+              authors: endAuthors,
+            });
+        };
+        // Check for ends before exposing a recovered start that can offer Join.
+        if (!expired) await readEnds();
         const starts = await readEventPages(read, {
           ...scope,
           until: message.createdAt + 3600,
           kinds: [48100],
           authors: [message.authorId],
         });
-        return [...starts, ...ends];
+        // The card can be timestamped before the start announcement.
+        if (expired) {
+          const start = huddleLifecycle(starts, room, message.channelId);
+          if (start.startedAt !== undefined && start.startedAt > expiryCutoff)
+            await readEnds();
+        }
+        return [...starts, ...fallback];
       })().then(
         (events) => {
           if (abort.signal.aborted) return;
