@@ -172,6 +172,7 @@ export function DocDocument({
   const busy = blocking || refreshing;
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const draftSizeRejected = useRef(false);
   const [composing, setComposing] = useState(false);
   const saveRequest = useRef<Promise<Doc> | null>(null);
   const refreshAfterSave = useRef(false);
@@ -211,7 +212,12 @@ export function DocDocument({
   const edited = !!doc && hasEdits(doc, { title, markdown });
   const dirty = !!doc && (awaitingReceipt || edited);
   useEffect(() => {
-    if (!edited && !restoreFrom && saveError === ARTIFACT_SAVE_LIMIT_ERROR)
+    if (
+      draftSizeRejected.current &&
+      !edited &&
+      !restoreFrom &&
+      saveError === ARTIFACT_SAVE_LIMIT_ERROR
+    )
       setSaveError("");
   }, [edited, restoreFrom, saveError]);
   const wantsEditing = view ? (view.edit ?? true) : localEditing;
@@ -562,6 +568,7 @@ export function DocDocument({
       setSaving(true);
       if (revision) setBlocking(true);
       else setAwaitingReceipt(true);
+      draftSizeRejected.current = false;
       setSaveError("");
       try {
         const next = await request;
@@ -593,6 +600,7 @@ export function DocDocument({
         if (!mounted.current || latest.current.unavailable) return;
         const message = errorText(error);
         if (message === ARTIFACT_SAVE_LIMIT_ERROR && !revision) {
+          draftSizeRejected.current = true;
           setAwaitingReceipt(current.awaitingReceipt);
         } else if (error instanceof DocConflict) setConflict(error.current);
         else if (!revision && !hasEdits(base, latest.current))

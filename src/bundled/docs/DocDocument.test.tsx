@@ -662,6 +662,19 @@ it("restores immediately as a new head and keeps history", async () => {
   expect(history.revisions[0]?.revision).not.toBe(f.doc.revision);
   expect(f.workspace.drafts.size).toBe(0);
 });
+it("keeps the size error visible when restoring a revision is rejected", async () => {
+  const f = await historyFixture();
+  const preview = await previewOriginal();
+  f.save.mockRejectedValueOnce(new ArtifactFrameTooLarge());
+  fireEvent.click(
+    within(preview).getByRole("button", { name: "Restore this version" }),
+  );
+  expect(await within(preview).findByRole("alert")).toHaveTextContent(
+    "This revision exceeds the community’s save limit.",
+  );
+  expect(f.title).toHaveValue("New plan");
+});
+
 it("confirms pending edits, cancels without saving, and keeps the draft on restore failure", async () => {
   const f = await historyFixture();
   f.change("Keep my draft");
