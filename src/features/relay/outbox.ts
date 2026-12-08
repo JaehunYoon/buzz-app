@@ -1432,6 +1432,7 @@ export function createOutbox(
         !(item.event.kind === 9000 && item.acknowledged) &&
         !isWorkflowOperation(item.event) &&
         !attempts.has(id) &&
+        !swaps.has(id) &&
         !dismissing.has(id)
       ) {
         restoredReceipts.delete(id);

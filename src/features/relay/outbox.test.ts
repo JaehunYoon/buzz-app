@@ -1448,6 +1448,7 @@ it("never saves a replacement beside the entry it retires, even from a queued wr
     { kind: 40100, content: "new", tags: [["h", "c"]] },
     [old.id],
   );
+  h.outbox.retry(old.id);
   release();
   const id = (await replacing) ?? "";
   await vi.waitFor(async () =>

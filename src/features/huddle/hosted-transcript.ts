@@ -309,11 +309,10 @@ export function startHostedHuddleTranscript(
                 };
               },
               async (id) => {
-                // An uncertain native send can still be publishing after its deadline.
-                await outbox.waitForPublication?.(id);
-                signal.throwIfAborted();
-                if (!active())
-                  throw new Error("Huddle transcript destination unavailable");
+                const pending = () =>
+                  outbox.snapshot().find((item) => item.event.id === id);
+                const confirmed = (item: ReturnType<typeof pending>) =>
+                  item?.delivery === "accepted" || item?.delivery === "seen";
                 const filters = [
                   {
                     ids: [id],
@@ -323,22 +322,46 @@ export function startHostedHuddleTranscript(
                     consistency: "strong" as const,
                   },
                 ];
-                // The ordinary read projects optimistic outbox messages.
-                const events = await session.readRemote(filters, {
-                  signal,
-                  priority: "foreground",
-                });
-                if (events.some((event) => event.id === id)) return true;
-                const original = outbox
-                  .snapshot()
-                  .find((item) => item.event.id === id);
-                if (
-                  original?.delivery === "accepted" ||
-                  original?.delivery === "seen"
-                )
-                  return true;
-                absentOriginal = original?.event.id;
-                return false;
+                let waited = false;
+                for (;;) {
+                  signal.throwIfAborted();
+                  if (!active())
+                    throw new Error(
+                      "Huddle transcript destination unavailable",
+                    );
+                  const before = pending();
+                  if (confirmed(before)) return true;
+                  // The ordinary read projects optimistic outbox messages.
+                  const events = await session.readRemote(filters, {
+                    signal,
+                    priority: "foreground",
+                  });
+                  const original = pending();
+                  if (
+                    confirmed(original) ||
+                    events.some((event) => event.id === id)
+                  )
+                    return true;
+                  if (
+                    waited &&
+                    before === original &&
+                    original?.delivery !== "sending"
+                  ) {
+                    absentOriginal = original?.event.id;
+                    return false;
+                  }
+                  if (original?.delivery === "sending") {
+                    // Retry can still be signing or waiting for a publication slot.
+                    await session.channelWrites
+                      .delivered(id, active, false, false)
+                      .catch(() => {});
+                    if (confirmed(pending())) return true;
+                  }
+                  signal.throwIfAborted();
+                  // The receipt deadline can elapse before native publication settles.
+                  await outbox.waitForPublication?.(id);
+                  waited = true;
+                }
               },
               async (id) => {
                 signal.throwIfAborted();

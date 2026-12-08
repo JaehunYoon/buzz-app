@@ -138,12 +138,15 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
 });
 
 it.each([
-  [true, "Hello there"],
-  [false, "Hello there"],
-  [false, " "],
+  ["accepted", "Hello there"],
+  ["rejected", "Hello there"],
+  ["rejected", " "],
+  ["stored before receipt", "Hello there"],
+  ["retried", "Hello there"],
+  ["retried", " "],
 ] as const)(
-  "reconciles a stalled microphone transcript (writer accepts it: %s, final: %s)",
-  async (present, final) => {
+  "reconciles a stalled microphone transcript (%s, final: %s)",
+  async (delivery, final) => {
     vi.useFakeTimers();
     const controller = new AbortController();
     const viewer = keypair();
@@ -155,14 +158,26 @@ it.each([
     const partial = new Promise<void>((resolve) => {
       finishPartial = resolve;
     });
+    let partialAttempts = 0;
     const journal = createOutbox(
       viewer.pubkey,
       {
         sign: async (event) => signed(viewer, event),
         async publish(event) {
-          if (event.content === "Hello") {
+          if (event.content === "Hello" && ++partialAttempts === 1) {
+            if (delivery === "stored before receipt") {
+              received.push(event);
+              await partial;
+              return;
+            }
             await partial;
-            if (!present) throw new PublishRejected("Write rejected");
+            if (delivery !== "accepted")
+              throw new PublishRejected("Write rejected");
+          }
+          if (event.kind === 5) {
+            const target = event.tags.find(([name]) => name === "e")?.[1];
+            const index = received.findIndex(({ id }) => id === target);
+            if (index >= 0) received.splice(index, 1);
           }
           received.push(event);
         },
@@ -233,22 +248,34 @@ it.each([
       );
       options?.continuous?.onItem("utterance", { delta: "Hello" });
       await vi.advanceTimersByTimeAsync(41);
-      expect(outbox.snapshot()[0]?.delivery).toBe("unknown");
+      const original = outbox.snapshot()[0];
+      expect(original?.delivery).toBe("unknown");
+      if (!original) throw new Error("Expected a partial transcript");
 
       options?.continuous?.onItem("utterance", { final });
+      let finished = false;
+      const hangup = hosted?.finish().then(() => {
+        finished = true;
+      });
       await vi.advanceTimersByTimeAsync(10);
-      expect(readRemote).not.toHaveBeenCalled();
-      expect(received).toEqual([]);
-
-      finishPartial();
-      await vi.advanceTimersByTimeAsync(0);
-      await hosted?.finish();
+      if (delivery === "stored before receipt") {
+        // Hangup has a three-second budget, and the original receipt is still pending.
+        await vi.advanceTimersByTimeAsync(2990);
+        expect(finished).toBe(true);
+      } else {
+        expect(received).toEqual([]);
+        if (delivery === "retried") outbox.retry(original.event.id);
+        finishPartial();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await hangup;
       const rows = foldMessages("design", viewer.pubkey, received);
       expect(rows.map((row) => row.content)).toEqual(
         final.trim() ? [final] : [],
       );
       expect(report).not.toHaveBeenCalled();
-      if (!final.trim()) expect(outbox.snapshot()).toHaveLength(0);
+      if (delivery === "rejected" && !final.trim())
+        expect(outbox.snapshot()).toHaveLength(0);
     } finally {
       finishPartial();
       controller.abort();
