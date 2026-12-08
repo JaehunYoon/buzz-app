@@ -7,6 +7,8 @@ import {
   truncateSync,
   utimesSync,
   appendFileSync,
+  closeSync,
+  openSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -848,18 +850,22 @@ it("restores the same script text when the first tail byte splits a character", 
   expect(whole).toMatchObject([{ id: "dense", input }]);
 
   const block = Buffer.from(`${JSON.stringify("🎈".repeat(16_383))} \n`);
-  writeFileSync(file, "");
-  for (let i = 0; i < 320; i++) appendFileSync(file, block);
-  appendFileSync(file, `${turnStart("earlier")}\n`);
-  const previous = scriptCall("earlier-script", "🎈".repeat(1_024));
-  const cut = Buffer.from(previous).indexOf("🎈") + 3;
-  const seam = `${previous}\n${records}`;
-  appendFileSync(file, seam);
-  // File size puts the 32 MiB cut inside the balloon in the preceding line.
-  const remaining = (32 << 20) + cut - Buffer.byteLength(seam);
-  for (let i = 0; i < Math.floor(remaining / block.length); i++)
-    appendFileSync(file, block);
-  appendFileSync(file, Buffer.alloc(remaining % block.length, 32));
+  const fd = openSync(file, "w");
+  try {
+    for (let i = 0; i < 320; i++) writeFileSync(fd, block);
+    writeFileSync(fd, `${turnStart("earlier")}\n`);
+    const previous = scriptCall("earlier-script", "🎈".repeat(1_024));
+    const cut = Buffer.from(previous).indexOf("🎈") + 3;
+    const seam = `${previous}\n${records}`;
+    writeFileSync(fd, seam);
+    // File size puts the 32 MiB cut inside the balloon in the preceding line.
+    const remaining = (32 << 20) + cut - Buffer.byteLength(seam);
+    for (let i = 0; i < Math.floor(remaining / block.length); i++)
+      writeFileSync(fd, block);
+    writeFileSync(fd, Buffer.alloc(remaining % block.length, 32));
+  } finally {
+    closeSync(fd);
+  }
   expect((await read())?.turns[0]?.items).toEqual(whole);
 });
 
