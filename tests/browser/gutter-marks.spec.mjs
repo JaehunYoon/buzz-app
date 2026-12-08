@@ -169,6 +169,10 @@ for (const density of ["default", "compact"]) {
       await second.press("Escape");
       await expect(second).toHaveCount(0);
       await virtuaIdle(page, history);
+      // The jump targeted an inner row. Return to the collapsed run's mark
+      // before hovering; hoverRow deliberately never scrolls its target.
+      await marks.first().scrollIntoViewIfNeeded();
+      await virtuaIdle(page, history);
       await hoverRow(page, marks.first(), history);
       await marks.first().click();
       await history
