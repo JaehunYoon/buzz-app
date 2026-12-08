@@ -1934,6 +1934,47 @@ describe("durable read-state owner", () => {
     expect(f.journal()).toEqual(afterIngest);
     expect(owner.state().frontiers[key]).toBe(30);
   });
+  it("does not undo an equal-valued peer receipt saved by another shared-storage owner", async () => {
+    const f = fixture();
+    const options = { broadcastName: `read-equal-peer:${crypto.randomUUID()}` };
+    const owner = f.make(options);
+    const peer = f.make(options);
+    await Promise.all([owner.ready, peer.ready]);
+    const key = "msg:selected";
+    const result = await owner.readMessages(
+      [{ key, timestamp: 30, channelId: "room" }],
+      undefined,
+      () => true,
+      false,
+      undefined,
+      [key],
+      {
+        preserveCapturedSet: true,
+        undo: { keys: new Set([key]), valid: () => true },
+      },
+    );
+    assert(result.undo);
+    const revision = f.journal()?.revision;
+    f.addRemote(
+      signReadState(
+        {
+          slot: "b".repeat(32),
+          createdAt: 90,
+          blob: { v: 1, client_id: "peer", contexts: { [key]: 30 } },
+        },
+        f.key.secret,
+        100,
+      ),
+    );
+    await peer.refresh();
+    expect(f.journal()?.revision).toBe(revision);
+    const afterPeerRead = f.journal();
+    expect(afterPeerRead?.state.frontiers[key]).toBe(30);
+
+    await expect(result.undo()).rejects.toThrow("Reading observation expired");
+    expect(f.journal()).toEqual(afterPeerRead);
+    expect(owner.state().frontiers[key]).toBe(30);
+  });
   it("preserves the reserve through remote replay, local unread and concurrent mutations", async () => {
     const f = fixture();
     f.setJournal({ ...newReadJournal(), reserve: { "msg:old": 20 } });
@@ -2162,7 +2203,7 @@ describe("durable read-state owner", () => {
       readJournal(JSON.parse(JSON.stringify(saved)), f.key.pubkey),
     ).toEqual(saved);
   });
-  it.each([null, "not-a-slot"])(
+  it.each([null, "", "not-a-slot"])(
     "rejects a malformed captured Undo token (%s)",
     (capturedReadUndo) => {
       const f = fixture();

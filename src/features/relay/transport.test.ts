@@ -266,6 +266,7 @@ it.each([
   // A gateway or VPN edge can answer these statuses with JSON `{error}`; text
   // without a NIP-01 prefix is not the relay's, so it is never shown.
   [403, { error: "Forbidden by proxy" }],
+  [401, { error: "Relay request failed (401)" }],
 ])(
   "falls back to the status summary when a %s refusal has no relay text: %j",
   async (status, body) => {

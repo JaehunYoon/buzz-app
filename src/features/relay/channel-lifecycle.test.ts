@@ -1221,6 +1221,8 @@ it.each(
         [
           ["leave", "publication"],
           ["leave", "confirmation read"],
+          ["delete", "publication"],
+          ["delete", "confirmation read"],
           ["join", "confirmation read"],
           ["hide", "confirmation read"],
         ] as const

@@ -29,6 +29,7 @@ it.each([
   ["Alice\u202e", undefined],
   ["\u2066Alice\u2069", undefined],
   ["Alice\ufff9", undefined],
+  ["Alice\ufffb", undefined],
   ["Al\u0000ice", undefined],
   ["Al\nIce", undefined],
   ["Al\u2028ice", undefined],
@@ -38,6 +39,7 @@ it.each([
   ["葛\u{e0100}", "葛\u{e0100}"],
   ["Alice 👩🏽‍💻", "Alice 👩🏽‍💻"],
   ["Zoë 愛麗絲", "Zoë 愛麗絲"],
+  ["Alice  Smith", "Alice  Smith"],
 ])("projects the public name %j without layout controls", (name, expected) => {
   const head = profile(user, { display_name: name, name, about: "Kept" });
   const original = JSON.stringify(head);

@@ -3331,19 +3331,22 @@ it("spreads the reconnect after an authenticated connection drops", async () => 
   }
 });
 
-it("keeps the fast backoff for a connection that never authenticated", async () => {
-  vi.useFakeTimers();
-  const h = setup(["a"], undefined, undefined, () => 0.9);
-  try {
-    h.first.close(1006);
-    await vi.advanceTimersByTimeAsync(474);
-    expect(h.sockets).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(h.sockets).toHaveLength(2);
-  } finally {
-    h.owner.dispose();
-  }
-});
+it.each([1006, undefined])(
+  "keeps the fast backoff for a connection that never authenticated (code %s)",
+  async (code) => {
+    vi.useFakeTimers();
+    const h = setup(["a"], undefined, undefined, () => 0.9);
+    try {
+      h.first.close(code);
+      await vi.advanceTimersByTimeAsync(474);
+      expect(h.sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.sockets).toHaveLength(2);
+    } finally {
+      h.owner.dispose();
+    }
+  },
+);
 
 it.each([
   ["an authenticated", true, 9000],

@@ -59,7 +59,8 @@ it("orders by a valid ms tag, falls back to seconds, and breaks equal ms by asce
   ]);
 });
 
-it("keeps different seconds ordered at the subsecond boundary", () => {
+it("reconstructs a subsecond value and keeps different seconds ordered", () => {
+  expect(eventMs({ created_at: 100, tags: [["ms", "42"]] })).toBe(100_042);
   const last = tagged("last", 100, "999");
   const next = tagged("next", 101, "0");
   expect(ids(foldMessages("c", relay.pubkey, [next, last]))).toEqual([

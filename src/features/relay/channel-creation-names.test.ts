@@ -70,7 +70,7 @@ function fixture(path: (typeof paths)[number]) {
 }
 
 // Every path canonicalizes in `create` before it builds its command, so the
-// ordinary path carries the spellings and the others one case each.
+// ordinary path carries the spellings; kit also keeps the astral length case.
 it.each([
   ...paths.map((path) => ({
     path,
@@ -89,6 +89,11 @@ it.each([
   },
   {
     path: "ordinary" as const,
+    name: `\u0085#${"😀".repeat(120)}\u0085`,
+    expected: "😀".repeat(120),
+  },
+  {
+    path: "kit" as const,
     name: `\u0085#${"😀".repeat(120)}\u0085`,
     expected: "😀".repeat(120),
   },

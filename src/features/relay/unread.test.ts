@@ -197,6 +197,14 @@ function requireCapturedRead(
   return unread.markCapturedMessagesRead(messageIds);
 }
 
+it("keeps older hosts without captured reads structurally compatible", () => {
+  const { markCapturedMessagesRead, ...olderHost } = setup().session.unread;
+
+  expect(markCapturedMessagesRead).toBeTypeOf("function");
+  const currentHost: UnreadCapability = olderHost;
+  expect(currentHost.markCapturedMessagesRead).toBeUndefined();
+});
+
 it("a read reply that needs no conversation lookup is not reported pending", async () => {
   const h = setup();
   h.grant("room");
@@ -706,7 +714,6 @@ it("unread messages list exactly what observedCount counts, newest first", async
   });
   const ownReply = message(h.alice, "room", "in the viewer's thread", 13, [
     ["e", ownRoot.id, "", "reply"],
-    ["broadcast", "1"],
   ]);
   const other = message(h.alice, "room", "someone else's root", 14);
   const otherReply = message(h.alice, "room", "outside the viewer", 15, [
@@ -721,15 +728,34 @@ it("unread messages list exactly what observedCount counts, newest first", async
   ]);
   const own = message(h.viewer, "room", "own later", 19);
   const latest = message(h.alice, "room", "latest", 20);
-  h.emit([latest, own, quiet, mutedReply, mutedRoot, otherReply, other]);
+  const broadcastReply = message(h.alice, "room", "sent to the channel", 21, [
+    ["e", readThrough.id, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  h.emit([
+    broadcastReply,
+    latest,
+    own,
+    quiet,
+    mutedReply,
+    mutedRoot,
+    otherReply,
+    other,
+  ]);
   h.emit([ownReply]);
   h.session.unread.follow("room", mutedRoot.id, false);
 
   const listed = unreadMessages(h.session.unread, "room");
-  expect(h.snapshot().observedCount).toBe(4);
+  expect(h.snapshot().observedCount).toBe(5);
   expect(listed).toEqual({
     channelId: "room",
     items: [
+      {
+        id: broadcastReply.id,
+        createdAt: 21,
+        authorId: h.alice.pubkey,
+        rootId: readThrough.id,
+      },
       { id: latest.id, createdAt: 20, authorId: h.alice.pubkey },
       { id: other.id, createdAt: 14, authorId: h.alice.pubkey },
       {
@@ -744,10 +770,10 @@ it("unread messages list exactly what observedCount counts, newest first", async
   });
 
   await h.session.unread.markMessageRead("room", other.id);
-  expect(h.snapshot().observedCount).toBe(3);
+  expect(h.snapshot().observedCount).toBe(4);
   expect(
     unreadMessages(h.session.unread, "room").items?.map((item) => item.id),
-  ).toEqual([latest.id, ownReply.id, beforeRead.id]);
+  ).toEqual([broadcastReply.id, latest.id, ownReply.id, beforeRead.id]);
 });
 
 it("unread messages stop at the limit and say so", async () => {
