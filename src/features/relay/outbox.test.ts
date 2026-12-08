@@ -383,6 +383,47 @@ it("read-only sessions have no outbox capability", () => {
   expect(h.session.outbox).toBeUndefined();
 });
 
+it("defers hosted transcript readback until a timed-out publish has settled", async () => {
+  vi.useFakeTimers();
+  const h = setup(memoryStorage(), 100);
+  const id = h.outbox.send(
+    {
+      kind: 9,
+      content: "Huddle transcript",
+      tags: [
+        ["h", "c"],
+        ["buzz:message-source", "huddle-transcript"],
+      ],
+    },
+    undefined,
+    () => true,
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  const signature = h.signatures.shift();
+  assert.exists(signature);
+  const event = signed(viewer, signature.event);
+  signature.resolve(event);
+  await vi.advanceTimersByTimeAsync(101);
+  const publication = h.publications.shift();
+  assert.exists(publication);
+  expect(h.outbox.snapshot()[0]).toMatchObject({
+    event: { id },
+    delivery: "unknown",
+  });
+
+  let committed = false;
+  const readback = vi.fn(async () => !committed);
+  const retirement = h.outbox.dismiss(id, undefined, readback);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readback).not.toHaveBeenCalled();
+
+  committed = true;
+  publication.resolve();
+  await retirement;
+  expect(readback).toHaveBeenCalledOnce();
+  expect(h.outbox.snapshot()[0]?.event.id).toBe(id);
+});
+
 it("times out a non-cooperating publisher as unknown, then reconciles a relay observation", async () => {
   vi.useFakeTimers();
   const h = setup(memoryStorage(), 100);

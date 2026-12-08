@@ -144,7 +144,7 @@ export interface Outbox {
   dismiss(
     id: string,
     owner?: OutboxRecovery,
-    /** Recheck delivery under the same lock used for publication. */
+    /** Recheck delivery under the publication lock before removing intent. */
     verify?: () => Promise<boolean>,
   ): Promise<void>;
   /** Durable explicit dismissal, with delivery evidence at removal. */
@@ -808,23 +808,30 @@ export function createOutbox(
       // transport publisher crosses that boundary, including for signed retries.
       if (closed || !find(id)) return;
       signal.throwIfAborted();
+      const hostedTranscript = isHostedTranscriptWrite(current);
       const publish = () =>
         profiling.measureAsync("send.publish", id, () => {
           check?.();
           checkAdmission(id);
           publishing = true;
-          return Promise.race([writer.publish(signed, signal), aborted]);
+          const writing = writer.publish(signed, signal);
+          return hostedTranscript ? writing : Promise.race([writing, aborted]);
         });
-      const receipt = await (storage.lock &&
-      (RETIRABLE_KINDS.has(signed.kind) || isHostedTranscriptWrite(current))
-        ? storage.lock(id, async () => {
-            // Another window may have replaced this save before it took the lock.
-            await forgetRemoved(new Set([id]));
-            if (closed || !find(id)) throw abortError();
-            signal.throwIfAborted();
-            return publish();
-          })
-        : publish());
+      const publication =
+        hostedTranscript || (storage.lock && RETIRABLE_KINDS.has(signed.kind))
+          ? locked(id, async () => {
+              // Another window may have removed the write before we got the lock.
+              if (storage.lock) await forgetRemoved(new Set([id]));
+              if (closed || !find(id)) throw abortError();
+              signal.throwIfAborted();
+              return publish();
+            })
+          : publish();
+      // A native transcript write may outlive the attempt's deadline. Report
+      // the timeout promptly, while holding the lock until transport settles.
+      const receipt = await (hostedTranscript
+        ? Promise.race([publication, aborted])
+        : publication);
       if (closed || signal.aborted) return;
       if (awaitsReceipt(signed))
         onReceipt(signed, typeof receipt === "string" ? receipt : undefined);
