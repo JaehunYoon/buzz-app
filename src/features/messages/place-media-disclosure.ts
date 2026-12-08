@@ -39,6 +39,75 @@ function actionBarBounds(toolbar: HTMLElement | null) {
   );
 }
 
+function surroundingTargets(
+  surface: HTMLElement,
+  overlay: HTMLElement,
+  toolbar: HTMLElement | null,
+  position: (rect: DOMRect) => Position,
+  bounds: Position,
+) {
+  const clips = new Map<Element, Position>();
+  const clipFor = (element: Element): Position => {
+    if (element === surface || !element.parentElement) return bounds;
+    const cached = clips.get(element);
+    if (cached) return cached;
+    const outer = clipFor(element.parentElement);
+    const { overflowX, overflowY } = getComputedStyle(element);
+    if (overflowX === "visible" && overflowY === "visible") {
+      clips.set(element, outer);
+      return outer;
+    }
+    const rect = position(element.getBoundingClientRect());
+    const start =
+      overflowX === "visible" ? outer.start : Math.max(outer.start, rect.start);
+    const end =
+      overflowX === "visible"
+        ? outer.start + outer.width
+        : Math.min(outer.start + outer.width, rect.start + rect.width);
+    const top =
+      overflowY === "visible" ? outer.top : Math.max(outer.top, rect.top);
+    const bottom =
+      overflowY === "visible"
+        ? outer.top + outer.height
+        : Math.min(outer.top + outer.height, rect.top + rect.height);
+    const clipped = { start, top, width: end - start, height: bottom - top };
+    clips.set(element, clipped);
+    return clipped;
+  };
+
+  const targets = surface.querySelectorAll(
+    "a[href], button, input, select, textarea, summary, [role='button'], [role='link'], [role='menuitem']",
+  );
+  return Array.from(targets).flatMap((element) => {
+    if (
+      overlay.contains(element) ||
+      toolbar?.contains(element) ||
+      element.closest("[data-media-preview]")
+    )
+      return [];
+    const { visibility, pointerEvents } = getComputedStyle(element);
+    if (visibility !== "visible" || pointerEvents === "none") return [];
+
+    // Inline links can leave holes between their wrapped fragments. Clip each
+    // fragment separately so folded caption text doesn't reserve invisible space.
+    const clip = clipFor(element.parentElement ?? surface);
+    return Array.from(element.getClientRects(), (rect) => {
+      const target = position(rect);
+      const start = Math.max(target.start, clip.start);
+      const top = Math.max(target.top, clip.top);
+      return {
+        start,
+        top,
+        width:
+          Math.min(target.start + target.width, clip.start + clip.width) -
+          start,
+        height:
+          Math.min(target.top + target.height, clip.top + clip.height) - top,
+      };
+    }).filter(({ width, height }) => width > 0 && height > 0);
+  });
+}
+
 export function placeMediaDisclosure(
   group: HTMLElement,
   list: HTMLElement,
@@ -106,13 +175,33 @@ export function placeMediaDisclosure(
     !controls.some((control) => overlaps(candidate, control));
 
   let placed = normal;
-  if (!clears(normal)) {
+  const fitsOnPreview =
+    normal.start + normal.width <= preview.start + preview.width &&
+    normal.top + normal.height <= preview.top + preview.height;
+  if (!clears(normal) || !fitsOnPreview) {
     const card = group.closest("[data-forwarded-attachments]")?.parentElement;
-    const bounds = position((card ?? row ?? group).getBoundingClientRect());
+    const surface = card ?? row ?? group;
+    const bounds = position(surface.getBoundingClientRect());
     if (!bounds.width) return;
+    const nearby = surroundingTargets(
+      surface,
+      overlay,
+      toolbar,
+      position,
+      bounds,
+    );
+    const clearsNearby = (candidate: Position) =>
+      clears(candidate) && !nearby.some((item) => overlaps(candidate, item));
+    if (clearsNearby(normal)) {
+      updatePosition(overlay, normal);
+      return;
+    }
     const fits = (candidate: Position) =>
       candidate.start >= bounds.start &&
-      candidate.start + candidate.width <= bounds.start + bounds.width;
+      candidate.start + candidate.width <= bounds.start + bounds.width &&
+      (!card ||
+        (candidate.top >= bounds.top &&
+          candidate.top + candidate.height <= bounds.top + bounds.height));
     const beside = {
       ...normal,
       top: preview.top,
@@ -126,13 +215,13 @@ export function placeMediaDisclosure(
       (candidate) =>
         fits(candidate) &&
         !media.some((item) => overlaps(candidate, item)) &&
-        clears(candidate),
+        clearsNearby(candidate),
     );
     if (besidePreview) placed = besidePreview;
     else {
       // This band stays outside the preview without changing the message's
-      // layout. Fit the label in the row, and leave any toolbar in that band
-      // its own space.
+      // layout. Fit the label in the row and leave room for any controls in
+      // that band, including the caption and the forwarded-card toggle.
       const aboveWidth = Math.min(width, bounds.width);
       const start = Math.max(
         bounds.start,
@@ -144,15 +233,19 @@ export function placeMediaDisclosure(
         top: preview.top - height - inset,
         width: aboveWidth,
       };
-      const obstructions = [...media, ...controls];
+      const obstructions = [...media, ...controls, ...nearby];
       const tops = [
         above.top,
         ...obstructions
           .filter((item) => item.top < above.top + height)
           .map((item) => item.top - height - inset),
-      ].sort((a, b) => b - a);
-      placed = above;
-      for (const top of tops) {
+      ];
+      if (card) tops.push(bounds.top);
+      const availableTops = Array.from(new Set(tops))
+        .filter((top) => !card || (top >= bounds.top && top <= above.top))
+        .sort((a, b) => b - a);
+      let freePosition: Position | undefined;
+      for (const top of availableTops) {
         const starts = [
           start,
           ...obstructions
@@ -166,15 +259,26 @@ export function placeMediaDisclosure(
         ].sort((a, b) => Math.abs(a - start) - Math.abs(b - start));
         const free = starts
           .map((start) => ({ ...above, start, top }))
-          .find((candidate) => fits(candidate) && clears(candidate));
+          .find(
+            (candidate) =>
+              fits(candidate) &&
+              clearsNearby(candidate) &&
+              !media.some((item) => overlaps(candidate, item)),
+          );
         if (free) {
-          placed = free;
+          freePosition = free;
           break;
         }
       }
+      if (!freePosition) return;
+      placed = freePosition;
     }
   }
 
+  updatePosition(overlay, placed);
+}
+
+function updatePosition(overlay: HTMLElement, placed: Position) {
   const geometry = {
     "--disclosure-start": placed.start,
     "--disclosure-top": placed.top,

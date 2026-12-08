@@ -484,68 +484,146 @@ test("keeps both centers in a small mixed gallery clickable", async ({
   });
 });
 
-test("keeps both top tiles clickable when a forwarded card has no space beside its preview", async ({
-  page,
-  app,
-}, info) => {
-  await page.setViewportSize({ width: 480, height: 1100 });
-  await page.addInitScript(() =>
-    localStorage.setItem("buzz-font-scale.v1", "2"),
-  );
-  const { row, append } = await openMediaFixture(page, app);
-  const tags = [
-    ...["first", "second", "third"].map((name) => imageTag(name, 48, 32)),
-    videoTag,
-  ];
-  const snapshot = {
-    id: "d".repeat(64),
-    channelId: "original",
-    authorId: "e".repeat(64),
-    authorName: "Original Author",
-    createdAt: 1700000000,
-    content: "Still frames and a clip",
-    attachmentUrls: tags
-      .filter((tag) => tag[0] === "imeta")
-      .map((tag) => tag[1].slice(4)),
-  };
-  const quote = `Forwarded message from ${snapshot.authorName} · ${new Date(snapshot.createdAt * 1000).toISOString()}\n\n> ${snapshot.content}`;
-  const target = row(
-    append(quote, [["buzz:forward", "1", JSON.stringify(snapshot)], ...tags]),
-  );
-  const card = target.getByRole("group", {
-    name: /Forwarded message from Original Author/,
+for (const adjacent of ["expand control", "wrapped caption link"]) {
+  test(`keeps the forwarded gallery and its ${adjacent} clickable at narrow width`, async ({
+    page,
+    app,
+  }, info) => {
+    await page.setViewportSize({ width: 480, height: 1100 });
+    await page.addInitScript(() =>
+      localStorage.setItem("buzz-font-scale.v1", "2"),
+    );
+    const { row, append } = await openMediaFixture(page, app);
+    const tags = [
+      ...["first", "second", "third"].map((name) => imageTag(name, 48, 32)),
+      videoTag,
+    ];
+    const snapshot = {
+      id: "d".repeat(64),
+      channelId: "original",
+      authorId: "e".repeat(64),
+      authorName: "Original Author",
+      createdAt: 1700000000,
+      content:
+        adjacent === "expand control"
+          ? "The still frames show changes in the light over the water. In the first image a cloud passes over the lake. A second image catches the last light, and the clip follows the water as the sky grows dark."
+          : "[Open the photo album](https://example.org/gallery)",
+      attachmentUrls: tags
+        .filter((tag) => tag[0] === "imeta")
+        .map((tag) => tag[1].slice(4)),
+    };
+    const quote = `Forwarded message from ${snapshot.authorName} · ${new Date(snapshot.createdAt * 1000).toISOString()}\n\n> ${snapshot.content}`;
+    const target = row(
+      append(quote, [["buzz:forward", "1", JSON.stringify(snapshot)], ...tags]),
+    );
+    const card = target.getByRole("group", {
+      name: /Forwarded message from Original Author/,
+    });
+    const previews = card.locator(mediaPreview);
+    const hide = button(card, "Hide 4 photos and videos");
+    const viewer = page.getByRole("dialog", { name: "Image viewer" });
+    await expect(previews).toHaveCount(4);
+    await expect(previews.first()).toHaveAttribute("data-image-ready", "true");
+
+    const link = adjacent === "wrapped caption link";
+    const nearby = link
+      ? card.getByRole("link", {
+          name: "Open the photo album",
+        })
+      : button(card, "Show full message");
+    await nearby.scrollIntoViewIfNeeded();
+    await previews.first().hover();
+    const fragments = await nearby.evaluate((node) =>
+      Array.from(node.getClientRects(), (rect) => rect.toJSON()),
+    );
+    if (link) {
+      expect(fragments.length).toBeGreaterThan(1);
+      await nearby.evaluate((node) =>
+        node.addEventListener(
+          "click",
+          (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            node.dataset.clicked = "true";
+          },
+          { capture: true, once: true },
+        ),
+      );
+    }
+    const { left, top, width, height } = fragments.at(-1);
+    const point = { x: left + width / 2, y: top + height / 2 };
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => opacity(hide)).toBe(1);
+    const hit = await nearby.evaluate((target, { x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      const control = hit?.closest("button, a");
+      return {
+        belongsToTarget: target.contains(hit),
+        label: control?.textContent,
+      };
+    }, point);
+    const cardBounds = await box(card);
+    const disclosureBounds = await box(hide);
+    await info.attach("adjacent click geometry", {
+      body: JSON.stringify({
+        adjacent,
+        fragments,
+        point,
+        hit,
+        card: cardBounds,
+        control: disclosureBounds,
+        previews: await previews.evaluateAll((nodes) =>
+          nodes.map((node) => node.getBoundingClientRect().toJSON()),
+        ),
+      }),
+      contentType: "application/json",
+    });
+    await page.mouse.click(point.x, point.y);
+    await expect(previews).toHaveCount(4);
+    for (const preview of await previews.all())
+      await expect(preview).toBeVisible();
+    if (link) await expect(nearby).toHaveAttribute("data-clicked", "true");
+    else {
+      const collapse = button(card, "Show less");
+      await expect(collapse).toHaveAttribute("aria-expanded", "true");
+      await collapse.click();
+    }
+
+    expect(hit.belongsToTarget).toBe(true);
+    expect(
+      fragments.some((fragment) => overlaps(disclosureBounds, fragment)),
+    ).toBe(false);
+    expect(disclosureBounds.left).toBeGreaterThanOrEqual(cardBounds.left);
+    expect(disclosureBounds.right).toBeLessThanOrEqual(cardBounds.right);
+    expect(disclosureBounds.top).toBeGreaterThanOrEqual(cardBounds.top);
+    expect(disclosureBounds.bottom).toBeLessThanOrEqual(cardBounds.bottom);
+
+    for (const preview of [previews.first(), previews.nth(1)]) {
+      await preview.scrollIntoViewIfNeeded();
+      await clickPreviewCenter(page, preview, hide);
+      await expect(viewer).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(viewer).toHaveCount(0);
+    }
+    await previews.first().scrollIntoViewIfNeeded();
+    await previews.first().hover();
+    await expect.poll(() => opacity(hide)).toBe(1);
+    const control = await box(hide);
+    const media = await box(previews.first());
+    const toolbar = target.locator("[data-message-actions]:popover-open");
+    const actions = (await toolbar.count()) ? await box(toolbar) : null;
+    await info.attach("above gallery geometry", {
+      body: JSON.stringify({ card: await box(card), media, control, actions }),
+      contentType: "application/json",
+    });
+    expect(control.bottom).toBeLessThanOrEqual(media.top);
+    if (actions) expect(overlaps(control, actions)).toBe(false);
+    await hide.click();
+    await expect(previews).toHaveCount(0);
+    await button(card, "4 photos and videos").click();
+    await expect(previews).toHaveCount(4);
   });
-  const previews = card.locator(mediaPreview);
-  const hide = button(card, "Hide 4 photos and videos");
-  const viewer = page.getByRole("dialog", { name: "Image viewer" });
-  await expect(previews).toHaveCount(4);
-  await expect(previews.first()).toHaveAttribute("data-image-ready", "true");
-  for (const preview of [previews.first(), previews.nth(1)]) {
-    await preview.scrollIntoViewIfNeeded();
-    await hoverMessage(target);
-    await clickPreviewCenter(page, preview, hide);
-    await expect(viewer).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(viewer).toHaveCount(0);
-  }
-  await previews.first().scrollIntoViewIfNeeded();
-  await previews.first().hover();
-  await expect.poll(() => opacity(hide)).toBe(1);
-  const control = await box(hide);
-  const media = await box(previews.first());
-  const toolbar = target.locator("[data-message-actions]:popover-open");
-  const actions = (await toolbar.count()) ? await box(toolbar) : null;
-  await info.attach("above gallery geometry", {
-    body: JSON.stringify({ card: await box(card), media, control, actions }),
-    contentType: "application/json",
-  });
-  expect(control.bottom).toBeLessThanOrEqual(media.top);
-  if (actions) expect(overlaps(control, actions)).toBe(false);
-  await hide.click();
-  await expect(previews).toHaveCount(0);
-  await button(card, "4 photos and videos").click();
-  await expect(previews).toHaveCount(4);
-});
+}
 
 test.describe("without hover", () => {
   test.use({
