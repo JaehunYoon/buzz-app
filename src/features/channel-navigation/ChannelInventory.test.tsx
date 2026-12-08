@@ -4262,11 +4262,13 @@ it("updates decorated unread data and a selected unread sort without rewriting p
       "data-observed-count",
       "unknown",
     );
+    renderRow.mockClear();
     publish(2);
     expect(document.querySelector('[data-unread-row="beta"]')).toHaveAttribute(
       "data-observed-count",
       "2",
     );
+    expect(renderRow.mock.calls.map(([row]) => row.id)).toEqual(["beta"]);
     expect(order()).toEqual(["alpha", "beta", "gamma"]);
     const user = userEvent.setup();
     await chooseView(user, "Team", "Unread first");

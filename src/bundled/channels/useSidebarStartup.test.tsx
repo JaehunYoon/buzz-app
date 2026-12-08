@@ -141,6 +141,22 @@ it.each(["recent", "plugin:example.plugin/rows/oldest"] as const)(
   },
 );
 
+it("does not render again when only live heads change", () => {
+  const h = fixture();
+  let renders = 0;
+  function Counted() {
+    renders += 1;
+    useSidebarStartup(h.session, list, preferences);
+    return null;
+  }
+  render(<Counted />);
+  const before = renders;
+  act(() => h.heads());
+  expect(renders).toBe(before);
+  act(() => h.names());
+  expect(renders).toBe(before + 1);
+});
+
 it("caps cold presentation waiting after authorization without needing optional reads to finish", async () => {
   vi.useFakeTimers();
   const h = fixture();

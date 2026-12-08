@@ -2242,7 +2242,7 @@ it("a page withholds one pane's thread content and hosts it again afterwards", (
   expect(hosted()).toEqual(["thread:alpha:r1", "thread:alpha:r2"]);
 });
 
-it("a hidden retained thread tab's rows reach the latest link opener and new panels", () => {
+it("a hidden retained thread tab's rows re-render for new panels, not channel-list changes", () => {
   setThreadPlacementPreference("side");
   const thread = (id: string) => ({
     id,
@@ -2364,11 +2364,13 @@ it("a hidden retained thread tab's rows reach the latest link opener and new pan
   act(() => state.select(`thread:alpha:${roots.r2}`));
   // r1 is hidden but stays mounted for the visit.
   expect(rowRenders).toContain(`${roots.r1}:reply`);
+  rowRenders.length = 0;
   // A preview change replaces the list and the changed channel's summary.
   channels = [{ id: "alpha", name: "Alpha" }];
   list = { status: "ready", channels };
   const latest = vi.fn(() => true);
   view.rerender(<Harness list={channels} openLink={latest} />);
+  expect(rowRenders).toEqual([]);
   // The retained row's stable opener still reaches the page's latest handler.
   expect(rowOpeners.get(`${roots.r1}:reply`)?.("https://example.com/")).toBe(
     true,
@@ -2376,7 +2378,6 @@ it("a hidden retained thread tab's rows reach the latest link opener and new pan
   expect(latest).toHaveBeenCalledWith("https://example.com/", "side");
   expect(first).not.toHaveBeenCalled();
   // Rows decide which links are openable while rendering, so new panels reach them.
-  rowRenders.length = 0;
   available = [{ key: "app", title: "App" } as RegisteredPanel];
   act(() => {
     for (const listener of panelListeners) listener();

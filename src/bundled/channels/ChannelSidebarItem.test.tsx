@@ -10,7 +10,7 @@ import {
   screen,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -610,7 +610,7 @@ it("marks a temporary channel with its lifetime and yields the slot to working a
   expect(document.querySelector("[data-channel-temporary]")).toBeNull();
 });
 
-it("renames a working row's agent when its profile changes", () => {
+it("re-renders a working row for its agents' profiles, not every profile", () => {
   const agent = "a".repeat(64);
   let profiles = new Map<string, Profile>([
     [agent, { name: "Buzzy", isAgent: true }],
@@ -631,10 +631,18 @@ it("renames a working row's agent when its profile changes", () => {
       profiles = next;
       for (const listener of listeners) listener();
     });
-  render(<ChannelSidebarItem {...itemProps(session, true)} />);
+  let commits = 0;
+  render(
+    <Profiler id="row" onRender={() => commits++}>
+      <ChannelSidebarItem {...itemProps(session, true)} />
+    </Profiler>,
+  );
   expect(
     screen.getByRole("img", { name: "Buzzy working in Alpha" }),
   ).toBeInTheDocument();
+  const settled = commits;
+  publish(new Map([...profiles, ["b".repeat(64), { name: "Bystander" }]]));
+  expect(commits).toBe(settled);
   publish(
     new Map([...profiles, [agent, { name: "Buzzy Two", isAgent: true }]]),
   );

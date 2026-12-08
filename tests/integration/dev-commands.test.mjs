@@ -708,45 +708,48 @@ test("desktop refuses me after other arguments", () => {
 // build inputs such as the FI descriptor can live there. Both launchers share
 // launchEnvironment, so desktop-bundle only checks that it is wired in.
 const descriptor = '{"version":1,"id":"example"}';
+const envCases = [
+  [
+    "local value",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\nLOCAL_ONLY_SECRET=local\nBUZZ_UPDATER_ENDPOINT=https://updates.example\n`,
+    },
+    { fi: descriptor },
+  ],
+  [
+    "process override",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
+      env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "process" },
+    },
+    { fi: "process" },
+  ],
+  [
+    "explicit empty override",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
+      env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "" },
+    },
+    { fi: "" },
+  ],
+  [
+    "literal dollar",
+    {
+      local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='{"organization":"$LOCAL_ONLY_SECRET"}'\nLOCAL_ONLY_SECRET=local\n`,
+    },
+    { fi: '{"organization":"$LOCAL_ONLY_SECRET"}' },
+  ],
+  [
+    "mode file ignored",
+    { mode: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n` },
+    {},
+  ],
+  ["unset", {}, {}],
+];
 for (const target of ["desktop", "desktop-bundle"])
-  for (const [name, settings, expected] of [
-    [
-      "local value",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\nLOCAL_ONLY_SECRET=local\nBUZZ_UPDATER_ENDPOINT=https://updates.example\n`,
-      },
-      { fi: descriptor },
-    ],
-    [
-      "process override",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
-        env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "process" },
-      },
-      { fi: "process" },
-    ],
-    [
-      "explicit empty override",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n`,
-        env: { BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: "" },
-      },
-      { fi: "" },
-    ],
-    [
-      "literal dollar",
-      {
-        local: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='{"organization":"$LOCAL_ONLY_SECRET"}'\nLOCAL_ONLY_SECRET=local\n`,
-      },
-      { fi: '{"organization":"$LOCAL_ONLY_SECRET"}' },
-    ],
-    [
-      "mode file ignored",
-      { mode: `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG='${descriptor}'\n` },
-      {},
-    ],
-    ["unset", {}, {}],
-  ].slice(0, target === "desktop" ? undefined : 1))
+  for (const [name, settings, expected] of target === "desktop"
+    ? envCases
+    : envCases.slice(0, 1))
     test(`${target} passes .env.local BUZZ_ values to Tauri: ${name}`, () => {
       const result = recipe(target, settings);
       assert.equal(result.status, 0, result.stderr);

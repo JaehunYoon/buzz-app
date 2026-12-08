@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, expect, test } from "vitest";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -92,6 +93,38 @@ test("a layer's visit that names another thread selects the tab the layer is rea
   // not retire this visit.
   expect(h.result.current.threadVisits("alpha", "routed")).toEqual(["layer"]);
   expect(h.result.current.threadVisits("alpha", "host")).toEqual([]);
+});
+
+test("selection readers stay stable during local updates and change with the channel", () => {
+  const session = {} as RelaySession;
+  const observations: unknown[] = [];
+  const h = renderHook(
+    ({ channel }) => {
+      const state = useChannelTabState(session, channel);
+      useEffect(() => {
+        observations.push([state.getSelected(), state.getMainSelected()]);
+      }, [state.getSelected, state.getMainSelected]);
+      return state;
+    },
+    { initialProps: { channel: "alpha" } },
+  );
+  const { getSelected, getMainSelected } = h.result.current;
+  act(() => {
+    h.result.current.select("side");
+    h.result.current.selectMain("main");
+    expect(getSelected()).toBe("side");
+    expect(getMainSelected()).toBe("main");
+  });
+  expect(observations).toEqual([["thread", undefined]]);
+  expect(h.result.current.getSelected).toBe(getSelected);
+  expect(h.result.current.getMainSelected).toBe(getMainSelected);
+  h.rerender({ channel: "beta" });
+  expect(observations).toEqual([
+    ["thread", undefined],
+    ["thread", undefined],
+  ]);
+  expect(h.result.current.getSelected()).toBe("thread");
+  expect(h.result.current.getMainSelected()).toBeUndefined();
 });
 
 test("page remount restores each channel's tabs, selection and closed pane", () => {
@@ -983,6 +1016,24 @@ test("new ordinary and routed threads follow the device choice; existing tabs an
   expect(mounted.result.current.tabs[2]).toMatchObject({ pane: "main" });
   act(() => mounted.result.current.moveTab("thread:alpha:two", "side", 0));
   expect(threadPlacementPreference()).toBe("main");
+});
+
+test("the returned state keeps its identity across unrelated re-renders", () => {
+  const session = {} as RelaySession;
+  const mounted = renderHook(
+    ({ channel }) => useChannelTabState(session, channel),
+    { initialProps: { channel: "alpha" } },
+  );
+  const initial = mounted.result.current;
+  mounted.rerender({ channel: "alpha" });
+  expect(mounted.result.current).toBe(initial);
+  act(() => mounted.result.current.select("beta-tab"));
+  const selected = mounted.result.current;
+  expect(selected).not.toBe(initial);
+  expect(selected.selected).toBe("beta-tab");
+  expect(selected.select).toBe(initial.select);
+  mounted.rerender({ channel: "beta" });
+  expect(mounted.result.current).not.toBe(selected);
 });
 
 test("agents open thread tabs in the background and never close a shown one", () => {

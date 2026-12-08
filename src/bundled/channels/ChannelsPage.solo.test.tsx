@@ -1508,6 +1508,8 @@ it.each(["Chat actions", "Actions for Planning"])(
 
 it.each([
   ["Chat actions", "Cancel"],
+  ["Chat actions", "Retry"],
+  ["Actions for Planning", "Cancel"],
   ["Actions for Planning", "Retry"],
 ] as const)(
   "keeps a paused Solo delete recoverable after departure from %s (%s)",
@@ -1566,6 +1568,8 @@ it.each([
 
 it.each([
   ["Chat actions", true],
+  ["Chat actions", false],
+  ["Actions for Planning", true],
   ["Actions for Planning", false],
 ] as const)(
   "retires a reopened deleted chat from %s, preserving other destinations (%s)",
@@ -1619,8 +1623,11 @@ it.each([
 
 it.each([
   ["Chat actions", "confirmation"],
-  ["Actions for Planning", "pending"],
+  ["Chat actions", "pending"],
   ["Chat actions", "all-hidden"],
+  ["Actions for Planning", "confirmation"],
+  ["Actions for Planning", "pending"],
+  ["Actions for Planning", "all-hidden"],
 ] as const)(
   "chooses visible successors from %s on delete submission (%s)",
   async (trigger, phase) => {

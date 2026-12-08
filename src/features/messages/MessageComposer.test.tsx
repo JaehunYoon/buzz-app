@@ -1766,8 +1766,16 @@ it("still closes the popup when the query closes, on Escape, and on a Space that
 
 it.each([
   { key: "," },
+  { key: "." },
+  { key: ";" },
+  { key: "'" },
   { key: "!", shiftKey: true },
+  { key: "?", shiftKey: true },
+  { key: ":", shiftKey: true },
+  { key: ")", shiftKey: true },
+  { key: '"', shiftKey: true },
   // A Mac types curly quotes with Option and Shift held.
+  { key: "’", altKey: true, shiftKey: true },
   { key: "”", altKey: true, shiftKey: true },
 ])(
   "selects the exact match on closing punctuation and keeps it after the mention: %j",
