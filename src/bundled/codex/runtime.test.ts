@@ -14666,6 +14666,87 @@ it("reports an interrupt failure without attaching voice or replacing the sessio
   await f.complete(1);
 });
 
+it("keeps a rerouting continuation in its lane when Huddle startup is cancelled", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const first = pluginWake(f, root);
+  const second = pluginWake(f, root);
+  if (second.trigger.type !== "plugin")
+    throw new Error("Expected a plugin wake");
+  const { config, agent } = scoped(first, "channel");
+  const conversation = { channelId: "channel" };
+  const seat = new AbortController();
+  const routing = deferred<void>();
+  const route = deferred<{ model: string }>();
+  const preparing = deferred<void>();
+  const prepare = deferred<void>();
+  const mediaError = new Error("Microphone unavailable");
+  let firstIsCurrent = true;
+  try {
+    await f.runtime.run({ ...first, config, current: () => firstIsCurrent });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await f.runtime.run({
+      ...second,
+      trigger: { ...second.trigger, id: "9".repeat(64) },
+      config,
+      route: () => {
+        routing.resolve();
+        return route.promise;
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.sent.some((wire) => wire.method === "turn/steer")).toBe(true),
+    );
+    f.core.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      preparing.resolve();
+      await prepare.promise;
+      return null;
+    });
+    vi.mocked(openVoice).mockRejectedValueOnce(mediaError);
+    await expect(join(f, first, { config, conversation })).rejects.toBe(
+      mediaError,
+    );
+    await preparing.promise;
+    firstIsCurrent = false;
+    prepare.resolve();
+    await routing.promise;
+
+    const opening = join(f, first, {
+      config,
+      conversation,
+      signal: seat.signal,
+    });
+    void opening.catch(() => {});
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    seat.abort(new Error("Huddle cancelled"));
+    await expect(opening).rejects.toBe(seat.signal.reason);
+    expect(f.runtime.sessionState(agent, conversation)).toBe("active");
+
+    route.resolve({ model: "test-model" });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    await f.tool("send", { audience: "everyone", text: "Checks passed." }, 1);
+    expect(f.publish.mock.calls.map(([event]) => event)).toContainEqual(
+      expect.objectContaining({ content: "Checks passed." }),
+    );
+    await f.runtime.run({ ...f.delivery("Check the totals"), config });
+    await vi.waitFor(() =>
+      expect(
+        f.sent.filter((wire) => wire.method === "turn/steer").at(-1)?.params,
+      ).toMatchObject({ threadId: "thread-1", expectedTurnId: "turn-2" }),
+    );
+    expect(f.starts()).toHaveLength(2);
+    await f.complete(1);
+    await vi.waitFor(() =>
+      expect(f.runtime.sessionState(agent, conversation)).toBe("idle"),
+    );
+  } finally {
+    seat.abort();
+    prepare.resolve();
+    route.resolve({ model: "test-model" });
+    await f.runtime.dispose();
+  }
+});
+
 it.each(["cancelled", "failed"] as const)(
   "allows Compact in an idle conversation after a %s Huddle startup",
   async (outcome) => {

@@ -2521,15 +2521,21 @@ export class CodexRuntime {
     });
     const continuations: VoiceContinuation[] = [];
     const dropIdleLane = () => {
-      if (
-        !lane.active &&
-        !lane.queued.length &&
-        !lane.behind &&
-        !lane.voice &&
-        !lane.voiceOpening &&
-        entry.lanes.get(key) === lane
-      )
-        entry.lanes.delete(key);
+      // A retry can own the lane between turns without an active or queued turn.
+      const tail = lane.tail;
+      const retire = () => {
+        if (
+          lane.tail === tail &&
+          !lane.active &&
+          !lane.queued.length &&
+          !lane.behind &&
+          !lane.voice &&
+          !lane.voiceOpening &&
+          entry.lanes.get(key) === lane
+        )
+          entry.lanes.delete(key);
+      };
+      void tail.then(retire, retire);
     };
     const finishOpening = () => {
       delete lane.voiceOpening;
