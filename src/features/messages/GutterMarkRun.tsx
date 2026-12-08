@@ -264,6 +264,7 @@ export function GutterMarkRun({
                 type="button"
                 data-buzz-ui=""
                 data-gutter-side={side}
+                data-single={items.length === 1 || undefined}
                 data-preview-message-id={
                   expanded ? undefined : items.at(-1)?.id
                 }
@@ -308,9 +309,11 @@ export function GutterMarkRun({
                     </span>
                   ))}
                 </span>
-                <span className={styles.badge} aria-hidden="true">
-                  <ThreadIcon />
-                </span>
+                {items.length === 1 && (
+                  <span className={styles.badge} aria-hidden="true">
+                    <ThreadIcon />
+                  </span>
+                )}
                 {items.length > 2 && (
                   <span className={styles.count} aria-hidden="true">
                     +{items.length - 2}

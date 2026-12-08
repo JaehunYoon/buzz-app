@@ -23,6 +23,9 @@
   cursor: pointer;
   z-index: 2;
 }
+.mark[data-single] {
+  padding: var(--space-half);
+}
 .mark[data-gutter-side="right"] {
   left: auto;
   right: var(--gutter-center);
@@ -70,11 +73,25 @@
 .count {
   @apply text-caption;
   position: absolute;
-  top: calc(100% - var(--space-1));
+  bottom: calc(-1 * var(--space-1));
+  height: calc(var(--space-3) + 1px);
+  display: grid;
+  place-items: center;
   right: calc(-1 * var(--space-2));
   padding-inline: var(--space-half);
   border-radius: var(--radius-pill);
-  background: var(--surface-panel);
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
+}
+.mark[data-gutter-side="right"] .count {
+  right: auto;
+  left: calc(-1 * var(--space-2));
+}
+:where(html[data-message-density="compact"])
+  .mark[data-gutter-side="right"]
+  .count {
+  left: auto;
+  right: calc(-1 * var(--space-2));
 }
 .mark[aria-expanded="true"] {
   box-shadow: 0 0 0 var(--space-half) var(--border-accent);
