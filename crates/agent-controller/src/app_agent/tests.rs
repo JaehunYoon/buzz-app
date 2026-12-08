@@ -521,6 +521,11 @@ fn signs_canvas_and_artifacts_up_to_their_content_and_complete_event_limits() {
     assert!(serde_json::to_vec(&event).unwrap().len() <= CANVAS_MAX_EVENT_BYTES);
     assert!(built("x".repeat(LIVE_CANVAS_BYTES + 1)).is_err());
     assert!(built("\"".repeat(LIVE_CANVAS_BYTES)).is_err());
+    let built_artifact =
+        |content: String| agent.sign_built(&key, 45010, content, h(), 1_800_000_000);
+    assert!(built_artifact("x".repeat(ARTIFACT_CONTENT_BYTES)).is_ok());
+    assert!(built_artifact("x".repeat(ARTIFACT_CONTENT_BYTES + 1)).is_err());
+    assert!(built_artifact("\"".repeat(ARTIFACT_CONTENT_BYTES)).is_err());
 }
 
 #[test]

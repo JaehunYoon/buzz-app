@@ -4566,6 +4566,18 @@ async fn snapshot_media_read_preserves_auth_and_enforces_the_tighter_file_cap() 
     }
 }
 
+#[test]
+fn artifact_limits_mirror_the_shared_policy() {
+    let policy = include_str!("../../../src/features/relay/artifact-event-limits.ts");
+    assert_eq!(ARTIFACT_CONTENT_BYTES, 256 * 1024);
+    assert!(policy.contains("export const ARTIFACT_RELAY_CONTENT_BYTES = 256 * 1024;"));
+    assert_eq!(ARTIFACT_MAX_EVENT_BYTES, 512 * 1024 - 16);
+    assert!(policy.contains("export const ARTIFACT_MAX_FRAME_BYTES = 512 * 1024;"));
+    assert!(
+        policy.contains("export const ARTIFACT_MAX_EVENT_BYTES = ARTIFACT_MAX_FRAME_BYTES - 16;")
+    );
+}
+
 #[tokio::test]
 async fn artifact_signing_through_ipc_admits_a_maximum_config_event_and_bounds_the_full_event() {
     use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
@@ -4619,6 +4631,12 @@ async fn artifact_signing_through_ipc_admits_a_maximum_config_event_and_bounds_t
         tags: tags.clone(),
         content: content.clone(),
     };
+    let mut doc = event(45010, &vec![]);
+    doc.content = "x".repeat(ARTIFACT_CONTENT_BYTES);
+    assert!(sign(&doc).is_ok());
+    doc.content.push('x');
+    assert!(sign(&doc).is_err());
+
     let largest = event(45010, &tags);
     let signed = sign(&largest).unwrap();
     verify(&signed);

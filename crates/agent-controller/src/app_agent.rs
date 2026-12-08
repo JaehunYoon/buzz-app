@@ -30,6 +30,8 @@ pub const LIVE_CANVAS_BYTES: usize = 256 * 1024;
 /// The largest complete signed Canvas event: the relay's 512 KiB frame less
 /// the `["EVENT",…]` wrapper. Mirrors `CANVAS_MAX_EVENT_BYTES`.
 pub const CANVAS_MAX_EVENT_BYTES: usize = 512 * 1024 - 16;
+/// Maximum UTF-8 content for a NIP-AR revision.
+pub const ARTIFACT_CONTENT_BYTES: usize = 256 * 1024;
 /// The corresponding signed NIP-AR artifact limit.
 pub const ARTIFACT_MAX_EVENT_BYTES: usize = 512 * 1024 - 16;
 
@@ -47,7 +49,7 @@ pub fn signing_limit(kind: u16) -> usize {
 pub fn bounded(kind: u16, content: &str, tags: &[Vec<String>]) -> Result<()> {
     let content_limit = match kind {
         40100 => LIVE_CANVAS_BYTES,
-        45010 => 256 * 1024,
+        45010 => ARTIFACT_CONTENT_BYTES,
         _ => 64 * 1024,
     };
     if content.len() > content_limit

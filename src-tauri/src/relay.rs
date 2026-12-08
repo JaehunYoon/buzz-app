@@ -11,7 +11,7 @@ pub(crate) use agent::{
     relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use buzz_agent_controller::ARTIFACT_MAX_EVENT_BYTES;
+use buzz_agent_controller::{ARTIFACT_CONTENT_BYTES, ARTIFACT_MAX_EVENT_BYTES};
 pub(crate) use huddle::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -390,6 +390,10 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         if !valid_canvas(event) {
             return Err("Malformed Canvas save".into());
         }
+    } else if event.kind == 45010 {
+        if event.content.len() > ARTIFACT_CONTENT_BYTES {
+            return Err("Artifact content is too large".into());
+        }
     } else if event.kind == 28936 {
         // A NIP-43 leave request revokes the signer's own membership: empty
         // content and exactly the NIP-70 protected tag, nothing else.
@@ -470,7 +474,7 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         }
     } else if !matches!(
         event.kind,
-        0 | 7 | 9 | 1984 | 9000 | 9001 | 20001 | 30030 | 30177 | 30315 | 40003 | 42000 | 45010
+        0 | 7 | 9 | 1984 | 9000 | 9001 | 20001 | 30030 | 30177 | 30315 | 40003 | 42000
     ) {
         return Err("This event is not supported by the packaged relay connection".into());
     }

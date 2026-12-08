@@ -14,7 +14,8 @@ mod secret;
 
 pub use app_agent::{
     bounded, framed, signing_limit, AppAgent, AppAgents, NewAppAgent, Published, Removal,
-    ARTIFACT_MAX_EVENT_BYTES, CANVAS_MAX_EVENT_BYTES, JOINED, LIVE_CANVAS_BYTES,
+    ARTIFACT_CONTENT_BYTES, ARTIFACT_MAX_EVENT_BYTES, CANVAS_MAX_EVENT_BYTES, JOINED,
+    LIVE_CANVAS_BYTES,
 };
 mod protection;
 pub use create::CreationProfile;
