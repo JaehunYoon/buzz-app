@@ -1008,7 +1008,16 @@ test("another window's Recover moves focus from this window's Recover to Edit", 
     context,
     app,
   );
-  await recover.focus();
+  // A refused Recover here keeps its button, focused.
+  await reopened.evaluate(() => {
+    window.failRowWrite = true;
+  });
+  await row.hover();
+  await recover.click();
+  await expect(row.getByRole("alert")).toHaveText(
+    "Could not save queued message delivery. Try again.",
+  );
+  await expect(recover).toBeFocused();
   const peer = await context.newPage();
   await openChat(peer, app);
   const peerRow = peer

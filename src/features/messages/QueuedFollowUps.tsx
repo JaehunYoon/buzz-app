@@ -182,11 +182,10 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   }
                   // A failure is shown on the row, which stays interrupted.
                   onClick={() => {
+                    // The row's own error reports a failure; its Recover
+                    // stays, so a later recovery still moves focus to Edit.
                     recovered.current = entry.id;
-                    void queue.recover(entry.id).catch(() => {
-                      if (recovered.current === entry.id)
-                        recovered.current = undefined;
-                    });
+                    void queue.recover(entry.id).catch(() => {});
                   }}
                 />
               )}
