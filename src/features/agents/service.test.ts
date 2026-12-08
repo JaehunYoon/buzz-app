@@ -10902,10 +10902,30 @@ it("lists a wake its classifier is checking as held, and never runs it once canc
   // Gone from the list at once, though its classifier still settles.
   expect(attention.wakes().wakes).toEqual([]);
   expect(() => attention.cancelWake(held?.id ?? "")).toThrow(/not-found/);
+  // Its Interest's room is free at once: a full Interest's worth of new
+  // events is classified while the cancelled one's classifier still runs.
+  const answers: ((result: DecisionResult) => void)[] = [];
+  jev.decide.mockImplementation(
+    () => new Promise((resolve) => answers.push(resolve)),
+  );
+  emit({
+    events: Array.from({ length: 8 }, (_, index) =>
+      event(`n${index}`, { content: "shipping v3" }),
+    ),
+  });
+  await vi.waitFor(() => expect(jev.decide).toHaveBeenCalledTimes(9));
   answer(yes);
+  for (const next of answers) next(yes);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(9));
   await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(run).toHaveBeenCalledOnce();
-  expect(attention.wakes().wakes).toEqual([]);
+  // Its handle's mention, and the eight new events: the cancelled wake never ran.
+  expect(
+    run.mock.calls.some(([input]) =>
+      input.trigger.type === "watch"
+        ? input.trigger.event.content === "shipping v2"
+        : false,
+    ),
+  ).toBe(false);
 });
 
 it("drops an event every answer rejects, and does not classify an event the selectors reject", async () => {

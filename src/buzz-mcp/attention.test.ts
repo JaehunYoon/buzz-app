@@ -230,12 +230,12 @@ describe("the tool list", () => {
     const { api, call } = agent();
     const cancel = vi.spyOn(api, "cancelWake");
     const wakes = vi.spyOn(api, "wakes");
-    expect(await call("wake_list", { interest: "triage", id: "asks" })).toEqual(
-      {
-        classifier: "unavailable",
-        wakes: [],
-      },
-    );
+    expect(
+      await call("wake_list", { interest: "triage", watch: "asks" }),
+    ).toEqual({
+      classifier: "unavailable",
+      wakes: [],
+    });
     expect(wakes).toHaveBeenCalledWith({ interest: "triage", watch: "asks" });
     await expect(
       call("wake_cancel", { wake: "wake-1", interest: "triage" }),

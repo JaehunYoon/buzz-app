@@ -517,8 +517,10 @@ type Runner = {
   readonly busy: Set<string>;
   /** The job each attention lane in `busy` runs, and when it started. */
   readonly active: Map<string, { job: Job; at: number }>;
-  /** Watch jobs waiting on their classifier, counted in `classifyingIn`. */
-  readonly classifyingJobs: Set<Job>;
+  /** Jobs waiting on their classifier, counted in `classifyingIn`: whether
+   * its result can still queue, and how to give back the queue and Interest
+   * room it holds when it is cancelled. */
+  readonly classifyingJobs: Map<Job, { live(): boolean; release(): void }>;
   /** The last classified event's release: results queue in arrival order. */
   classified: Promise<void>;
   compiled?: {
@@ -1634,7 +1636,7 @@ export class AgentRunners {
       classifyingIn: new Map(),
       busy: new Set(),
       active: new Map(),
-      classifyingJobs: new Set(),
+      classifyingJobs: new Map(),
       classified: Promise.resolve(),
     };
   }
@@ -2985,15 +2987,22 @@ export class AgentRunners {
       else runner.classifyingIn.delete(interest);
     };
     count(1);
-    if (trigger.type !== "source") runner.classifyingJobs.add(job);
-    // Hands the room it holds to its queued job, or gives it back.
-    let reserved = true;
-    const unreserve = () => {
-      if (!reserved) return;
-      reserved = false;
-      runner.classifying -= inputs.length;
+    // Hands the queue and Interest room it holds to its queued job, or gives
+    // it back. Cancelled, it gives that back at once; its classifier keeps
+    // its in-flight place until it settles.
+    let roomHeld = true;
+    const release = () => {
+      if (!roomHeld) return;
+      roomHeld = false;
       count(-1);
       runner.classifyingJobs.delete(job);
+    };
+    let classifying = true;
+    const unreserve = () => {
+      release();
+      if (!classifying) return;
+      classifying = false;
+      runner.classifying -= inputs.length;
     };
     const lifetime = runner.controller.signal;
     // Source output belongs to its watch registration, which can survive a
@@ -3005,6 +3014,7 @@ export class AgentRunners {
       sameRunner() &&
       !this.cancelled.has(job) &&
       this.stillCurrent(runner, job);
+    runner.classifyingJobs.set(job, { live, release });
     // Checked as non-null by the caller.
     const classifier = trigger.watch.classifier as NonNullable<
       EventWatch["classifier"]
@@ -3395,8 +3405,14 @@ export class AgentRunners {
   private wakesPaused(runner: Runner | undefined, agent: Agent | undefined) {
     if (!runner || !agent)
       return "This copy of the app is not running this agent.";
+    // The attention tools run only while Attention is shown, so from one
+    // this means its attention on the relay is not read yet or can't be.
     if (!agent.attentionEnabled)
-      return "Attention is off; no watch or timer wakes.";
+      return agent.attentionPending
+        ? "Its attention is still loading; no watch or timer wakes until it is."
+        : agent.attentionProblem
+          ? `${agent.attentionProblem.replace(/\.$/, "")}. No watch or timer wakes until then.`
+          : "Attention is off; no watch or timer wakes.";
     if (!this.host.ready(runner.key))
       return "Its community is not connected; wakes start once it is.";
     if (runner.transitioning)
@@ -3453,8 +3469,9 @@ export class AgentRunners {
       add(job, "queued", "Waits for room in the agent's queue.");
     const timers = this.dueTimers(runner, agent);
     wakes.push(...timers.filter((wake) => wake.state === "queued"));
-    for (const job of runner.classifyingJobs)
-      add(job, "held", "Its watch's classifier is checking it.");
+    // One whose run ended has its result discarded: it never runs.
+    for (const [job, { live }] of runner.classifyingJobs)
+      if (live()) add(job, "held", "Its watch's classifier is checking it.");
     for (const { jobs } of runner.waiting.values())
       for (const job of jobs)
         add(job, "held", "Waits for its watch to finish catching up.");
@@ -3605,7 +3622,7 @@ export class AgentRunners {
       if (paused)
         throw new AttentionError(
           "invalid-operation",
-          `${paused} Try cancelling wake ${id} again once it can.`,
+          `can't cancel wake ${id} now: ${paused}`,
         );
       // A pending change may rearm, restart or remove it, as in dueTimer.
       if (this.host.changing(key))
@@ -3632,20 +3649,20 @@ export class AgentRunners {
     const found = ready && this.findWake(runner, ready, id);
     if (found) this.take(runner, found);
     else {
-      const classifying = [...runner.classifyingJobs].find(
+      const classifying = [...runner.classifyingJobs.keys()].find(
         (job) => job.wake === id,
       );
       // Listed, it still waits, but only a ready agent's can be taken out.
       if (!classifying && listed && !ready)
         throw new AttentionError(
           "invalid-operation",
-          `${this.wakesPaused(runner, agent) ?? "This agent can't take wakes now."} Try cancelling wake ${id} again once it can.`,
+          `can't cancel wake ${id} now: ${this.wakesPaused(runner, agent) ?? "this agent can't take wakes now."}`,
         );
       if (!classifying || !listed)
         throw new AttentionError("not-found", `no wake ${id}`);
       // Its classifier still settles in order; its result is then dropped.
       this.cancelled.add(classifying);
-      runner.classifyingJobs.delete(classifying);
+      runner.classifyingJobs.get(classifying)?.release();
     }
     if (!listed) throw new AttentionError("not-found", `no wake ${id}`);
     // Room it took may let held work, or a due timer behind it, in.

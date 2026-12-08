@@ -303,7 +303,7 @@ ${WRITES}`,
     "Wakes your watches and timers have running, queued or held on this device now (running, then queued oldest first, then held), each with its wake id and, while it waits, why. A timer is listed once an occurrence is due. paused says why none can start; unmatched counts events not yet matched to a watch. Check it before removing or replacing a watch.",
     {
       interest: { ...str, description: "Only this Interest's wakes." },
-      id: { ...str, description: "Only this watch's or timer's wakes." },
+      watch: { ...str, description: "Only this watch's or timer's wakes." },
     },
   ),
   tool(
@@ -553,7 +553,7 @@ async function run(
     case "wake_list":
       return attention.wakes({
         ...(scoped ? { interest: scoped } : {}),
-        ...(text(args.id) ? { watch: text(args.id) as string } : {}),
+        ...(text(args.watch) ? { watch: text(args.watch) as string } : {}),
       });
     case "wake_cancel":
       return {
