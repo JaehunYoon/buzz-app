@@ -777,15 +777,10 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   position: absolute;
   z-index: 1;
   pointer-events: none;
-  inset-inline-start: calc(var(--disclosure-media-start, 0px) + var(--space-1));
-  inset-block-start: calc(var(--disclosure-media-top, 0px) + var(--space-1));
-  /* Keep the caret and its padding at any preview size. The full label is
-     still the button's accessible name when the rendered text elides. */
-  min-inline-size: var(--space-6);
-  max-inline-size: max(
-    var(--space-6),
-    calc(var(--disclosure-media-width, 100%) - 2 * var(--space-1))
-  );
+  inset-inline-start: var(--disclosure-start, var(--space-1));
+  inset-block-start: var(--disclosure-top, var(--space-1));
+  inline-size: var(--disclosure-width, max-content);
+  max-inline-size: none;
 }
 .mediaDisclosure > button {
   pointer-events: auto;

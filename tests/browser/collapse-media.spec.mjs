@@ -14,7 +14,7 @@ const opacity = (element) =>
 function imageTag(name, width = 320, height = 180) {
   return [
     "imeta",
-    `url ${mediaOrigin}${name}.svg`,
+    `url ${mediaOrigin}${name}-${width}x${height}.svg`,
     "m image/svg+xml",
     `dim ${width}x${height}`,
   ];
@@ -26,11 +26,11 @@ async function openMediaFixture(page, app) {
   await page.route("**/api/relay/primary/media?**", (route) => {
     const url = new URL(route.request().url()).searchParams.get("url");
     if (url.endsWith(".svg")) {
-      const tiny = url.endsWith("/tiny.svg");
-      const color = url.endsWith("/white.svg") ? "white" : "black";
+      const [, width, height] = url.match(/-(\d+)x(\d+)\.svg$/);
+      const color = url.includes("/white-") ? "white" : "black";
       return route.fulfill({
         contentType: "image/svg+xml",
-        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${tiny ? 24 : 320}" height="${tiny ? 24 : 180}"><rect width="100%" height="100%" fill="${color}"/></svg>`,
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="${color}"/></svg>`,
       });
     }
     const gif = url.endsWith(".gif");
@@ -104,6 +104,7 @@ test("a GIF stays collapsed after reload and collapsing a playing clip stops it"
   const gifBox = await box(image);
   await page.mouse.move(gifBox.left + gifBox.width / 2, gifBox.bottom - 2);
   await button(imageRow, "Hide image").click();
+  await expect(showImage).toHaveAttribute("aria-expanded", "false");
   await page.reload();
   await expect(showImage).toHaveAttribute("aria-expanded", "false");
   await expect(image).toHaveCount(0);
@@ -285,45 +286,266 @@ test("reveals one control per group in the channel and in a thread reply", async
   await expect(replyRow.locator(mediaPreview)).toHaveCount(2);
 });
 
-for (const scale of [0.8, 2]) {
-  test(`keeps a small image's disclosure reachable at the minimum width and ${scale * 100}% interface size`, async ({
+async function clickPreviewCenter(page, preview, hide, mouseButton = "left") {
+  const media = await box(preview);
+  const x = media.left + media.width / 2;
+  const y = media.top + media.height / 2;
+  await page.mouse.move(x, y);
+  await expect.poll(() => opacity(hide)).toBe(1);
+  await page.mouse.click(x, y, { button: mouseButton });
+}
+
+for (const [width, scale] of [
+  [1280, 1],
+  [480, 0.8],
+  [480, 2],
+]) {
+  test(`keeps 48×32 preview centers clickable at ${width}px and ${scale * 100}% interface size`, async ({
     page,
     app,
   }, info) => {
-    await page.setViewportSize({ width: 480, height: 800 });
+    await page.setViewportSize({ width, height: 800 });
     await page.addInitScript(
       (scale) => localStorage.setItem("buzz-font-scale.v1", String(scale)),
       scale,
     );
-    const { row, append } = await openMediaFixture(page, app);
-    const target = row(append("A tiny still", [imageTag("tiny", 24, 24)]));
-    const preview = target.locator(mediaPreview);
-    await expect(preview).toBeVisible();
-    await hoverMessage(target);
-    const hide = button(target, "Hide image");
-    await expect.poll(() => opacity(hide)).toBe(1);
-    await expect(hide).toHaveAccessibleName("Hide image");
-    const toolbar = target.locator("[data-message-actions]:popover-open");
-    await expect(toolbar).toBeVisible();
-    const control = await box(hide);
-    const icon = await box(hide.locator("svg"));
-    const media = await box(preview);
-    const actions = await box(toolbar);
-    await info.attach("narrow geometry", {
-      body: JSON.stringify({ scale, media, control, icon, actions }),
+    const { row, append, history } = await openMediaFixture(page, app);
+    const viewer = page.getByRole("dialog", { name: "Image viewer" });
+    const report = [];
+    for (const own of [false, true]) {
+      const target = row(
+        append(
+          own ? "A small sent still" : "A small received still",
+          [imageTag("small", 48, 32)],
+          own,
+        ),
+      );
+      const preview = target.locator(mediaPreview);
+      await expect(preview).toHaveAttribute("data-image-ready", "true");
+      await preview.scrollIntoViewIfNeeded();
+      await settle(page, history);
+      const before = {
+        row: await box(rowBody(target)),
+        media: await box(preview),
+      };
+      const hide = button(target, "Hide image");
+      await hoverMessage(target);
+      await expect.poll(() => opacity(hide)).toBe(1);
+      await clickPreviewCenter(page, preview, hide);
+      await expect(viewer).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(viewer).toHaveCount(0);
+      await hoverMessage(target);
+      const toolbar = target.locator("[data-message-actions]:popover-open");
+      await expect(toolbar).toBeVisible();
+      const control = await box(hide);
+      const icon = await box(hide.locator("svg"));
+      const media = await box(preview);
+      const actions = await box(toolbar);
+      report.push({ own, width, scale, media, control, icon, actions });
+      expect(media).toEqual(before.media);
+      expect(await box(rowBody(target))).toEqual(before.row);
+      expect(overlaps(control, actions)).toBe(false);
+      expect(icon.right).toBeLessThanOrEqual(control.right);
+      expect(icon.left).toBeGreaterThanOrEqual(control.left);
+      expect(
+        await hide.evaluate((node) => {
+          const label = node.querySelector("span.truncate");
+          return label.scrollWidth <= label.clientWidth;
+        }),
+      ).toBe(true);
+      expect(own ? control.right : media.right).toBeLessThanOrEqual(
+        own ? media.left : control.left,
+      );
+      expect(control.top).toBeCloseTo(media.top, 0);
+
+      await clickPreviewCenter(page, preview, hide, "right");
+      await expect(
+        page.getByRole("menuitem", { name: "Open image" }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      // A pointer traveling from the preview must also be able to reach the
+      // button on its side while the row is hovered.
+      await hoverMessage(target);
+      await page.mouse.move(
+        media.left + media.width / 2,
+        media.top + media.height / 2,
+      );
+      await page.mouse.move(
+        control.left + control.width / 2,
+        control.top + control.height / 2,
+        { steps: Math.ceil(media.width + control.width) },
+      );
+      await expect.poll(() => opacity(hide)).toBe(1);
+      await hide.click();
+      const show = button(target, "Image");
+      await expect(show).toHaveAttribute("aria-expanded", "false");
+      const hiddenIcon = await box(show.locator("svg"));
+      expect([hiddenIcon.width, hiddenIcon.height]).toEqual([
+        icon.width,
+        icon.height,
+      ]);
+      await show.click();
+      await expect(preview).toBeVisible();
+    }
+    await info.attach("small preview geometry", {
+      body: JSON.stringify(report),
       contentType: "application/json",
     });
-    expectInset(control, media);
-    expect(icon.right).toBeLessThanOrEqual(control.right);
-    expect(icon.left).toBeGreaterThanOrEqual(control.left);
-    expect(overlaps(control, actions)).toBe(false);
-    await hide.click();
-    await expect(button(target, "Image")).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
   });
 }
+
+test("keeps corner placement on wide short and narrow tall previews, including RTL", async ({
+  page,
+  app,
+}, info) => {
+  const { row, append } = await openMediaFixture(page, app);
+  await page.locator("html").evaluate((html) => {
+    html.dir = "rtl";
+  });
+  const viewer = page.getByRole("dialog", { name: "Image viewer" });
+  const report = [];
+  for (const [name, width, height, own] of [
+    ["wide", 320, 32, false],
+    ["tall", 48, 180, true],
+    ["small", 48, 32, false],
+    ["small", 48, 32, true],
+  ]) {
+    const target = row(
+      append(`A ${name} still`, [imageTag(name, width, height)], own),
+    );
+    const preview = target.locator(mediaPreview);
+    const hide = button(target, "Hide image");
+    await expect(preview).toHaveAttribute("data-image-ready", "true");
+    await preview.scrollIntoViewIfNeeded();
+    await hoverMessage(target);
+    await clickPreviewCenter(page, preview, hide);
+    await expect(viewer).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    await hoverMessage(target);
+    const media = await box(preview);
+    const control = await box(hide);
+    report.push({ name, own, media, control });
+    if (name === "small") {
+      expect(own ? media.right : control.right).toBeLessThanOrEqual(
+        own ? control.left : media.left,
+      );
+      expect(control.top).toBeCloseTo(media.top, 0);
+    } else {
+      expect(media.right - control.right).toBeGreaterThan(0);
+      expect(media.right - control.right).toBeLessThan(16);
+      expect(control.top - media.top).toBeGreaterThan(0);
+      expect(control.top - media.top).toBeLessThan(16);
+    }
+  }
+  await info.attach("RTL geometry", {
+    body: JSON.stringify(report),
+    contentType: "application/json",
+  });
+});
+
+test("keeps both centers in a small mixed gallery clickable", async ({
+  page,
+  app,
+}, info) => {
+  const { row, append } = await openMediaFixture(page, app);
+  const target = row(
+    append("A small image with a clip", [imageTag("small", 48, 32), videoTag]),
+  );
+  const previews = target.locator(mediaPreview);
+  const image = previews.first();
+  const clip = previews.last();
+  const hide = button(target, "Hide 2 photos and videos");
+  await expect(previews).toHaveCount(2);
+  await expect(image).toHaveAttribute("data-image-ready", "true");
+  await hoverMessage(target);
+  await clickPreviewCenter(page, image, hide);
+  const viewer = page.getByRole("dialog", { name: "Image viewer" });
+  await expect(viewer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  const play = button(target, "Play video");
+  await play.scrollIntoViewIfNeeded();
+  await hoverMessage(target);
+  const control = await box(hide);
+  const media = await box(clip);
+  expect(overlaps(control, await box(play))).toBe(false);
+  expect(
+    overlaps(control, await box(clip.locator("[data-video-controls]"))),
+  ).toBe(false);
+  await clickPreviewCenter(page, clip, hide);
+  await expect(clip.locator("video")).toHaveJSProperty("paused", false);
+  await button(target, "Pause video").click();
+  await expect(clip.locator("video")).toHaveJSProperty("paused", true);
+  await info.attach("mixed gallery geometry", {
+    body: JSON.stringify({ image: await box(image), clip: media, control }),
+    contentType: "application/json",
+  });
+});
+
+test("keeps both top tiles clickable when a forwarded card has no space beside its preview", async ({
+  page,
+  app,
+}, info) => {
+  await page.setViewportSize({ width: 480, height: 1100 });
+  await page.addInitScript(() =>
+    localStorage.setItem("buzz-font-scale.v1", "2"),
+  );
+  const { row, append } = await openMediaFixture(page, app);
+  const tags = [
+    ...["first", "second", "third"].map((name) => imageTag(name, 48, 32)),
+    videoTag,
+  ];
+  const snapshot = {
+    id: "d".repeat(64),
+    channelId: "original",
+    authorId: "e".repeat(64),
+    authorName: "Original Author",
+    createdAt: 1700000000,
+    content: "Still frames and a clip",
+    attachmentUrls: tags
+      .filter((tag) => tag[0] === "imeta")
+      .map((tag) => tag[1].slice(4)),
+  };
+  const quote = `Forwarded message from ${snapshot.authorName} · ${new Date(snapshot.createdAt * 1000).toISOString()}\n\n> ${snapshot.content}`;
+  const target = row(
+    append(quote, [["buzz:forward", "1", JSON.stringify(snapshot)], ...tags]),
+  );
+  const card = target.getByRole("group", {
+    name: /Forwarded message from Original Author/,
+  });
+  const previews = card.locator(mediaPreview);
+  const hide = button(card, "Hide 4 photos and videos");
+  const viewer = page.getByRole("dialog", { name: "Image viewer" });
+  await expect(previews).toHaveCount(4);
+  await expect(previews.first()).toHaveAttribute("data-image-ready", "true");
+  for (const preview of [previews.first(), previews.nth(1)]) {
+    await preview.scrollIntoViewIfNeeded();
+    await hoverMessage(target);
+    await clickPreviewCenter(page, preview, hide);
+    await expect(viewer).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+  }
+  await previews.first().scrollIntoViewIfNeeded();
+  await previews.first().hover();
+  await expect.poll(() => opacity(hide)).toBe(1);
+  const control = await box(hide);
+  const media = await box(previews.first());
+  const toolbar = target.locator("[data-message-actions]:popover-open");
+  const actions = (await toolbar.count()) ? await box(toolbar) : null;
+  await info.attach("above gallery geometry", {
+    body: JSON.stringify({ card: await box(card), media, control, actions }),
+    contentType: "application/json",
+  });
+  expect(control.bottom).toBeLessThanOrEqual(media.top);
+  if (actions) expect(overlaps(control, actions)).toBe(false);
+  await hide.click();
+  await expect(previews).toHaveCount(0);
+  await button(card, "4 photos and videos").click();
+  await expect(previews).toHaveCount(4);
+});
 
 test.describe("without hover", () => {
   test.use({

@@ -19,6 +19,7 @@ import {
   subscribeCollapsedMedia,
 } from "./collapsed-media";
 import styles from "./Messages.module.css";
+import { placeMediaDisclosure } from "./place-media-disclosure";
 
 export function CollapsibleMediaGroup({
   scope,
@@ -64,41 +65,62 @@ export function CollapsibleMediaGroup({
     if (collapsed || !container || !images || !overlay) return;
     if (typeof ResizeObserver === "undefined") return;
 
-    // The first item can be smaller than an end-aligned group, and decoding
-    // can resize it after the row has been laid out.
-    let media: Element | null = null;
+    const row = container.closest<HTMLElement>(`.${styles.message}`);
+    let toolbar: HTMLElement | null = null;
     const place = () => {
-      const first = images.firstElementChild;
-      if (media !== first) {
-        if (media) resize.unobserve(media);
-        if (first) resize.observe(first);
-        media = first;
+      const next =
+        row?.querySelector<HTMLElement>("[data-message-actions]") ?? null;
+      if (next !== toolbar) {
+        if (toolbar) resize.unobserve(toolbar);
+        actionPosition.disconnect();
+        toolbar = next;
+        if (toolbar) {
+          resize.observe(toolbar);
+          actionPosition.observe(toolbar, {
+            attributes: true,
+            attributeFilter: ["style"],
+          });
+        }
       }
-      if (!media) return;
-      const frame = container.getBoundingClientRect();
-      const preview = media.getBoundingClientRect();
-      const rtl = getComputedStyle(container).direction === "rtl";
-      const start = rtl
-        ? frame.right - preview.right
-        : preview.left - frame.left;
-      const geometry = {
-        "--disclosure-media-start": `${start}px`,
-        "--disclosure-media-top": `${preview.top - frame.top}px`,
-        "--disclosure-media-width": `${preview.width}px`,
-      };
-      for (const [key, value] of Object.entries(geometry)) {
-        if (overlay.style.getPropertyValue(key) !== value)
-          overlay.style.setProperty(key, value);
-      }
+      placeMediaDisclosure(container, images, overlay, row, toolbar);
     };
     const resize = new ResizeObserver(place);
-    const replacePreview = new MutationObserver(place);
+    const actionPosition = new MutationObserver(place);
+    let previews: Element[] = [];
+    const refreshPreviews = () => {
+      const next = Array.from(images.children);
+      for (const preview of previews) {
+        if (!next.includes(preview)) resize.unobserve(preview);
+      }
+      for (const preview of next) {
+        if (!previews.includes(preview)) resize.observe(preview);
+      }
+      previews = next;
+      place();
+    };
     resize.observe(container);
-    replacePreview.observe(images, { childList: true });
-    place();
+    if (row) resize.observe(row);
+    const mutations = new MutationObserver(refreshPreviews);
+    mutations.observe(images, { childList: true, subtree: true });
+    mutations.observe(overlay, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    // The floating action bar mounts on demand. Capture its toggle even
+    // before the first toolbar element has been measured.
+    row?.addEventListener("toggle", place, true);
+    row?.addEventListener("animationend", place);
+    const fonts = container.ownerDocument.fonts;
+    fonts?.addEventListener("loadingdone", place);
+    refreshPreviews();
     return () => {
+      fonts?.removeEventListener("loadingdone", place);
       resize.disconnect();
-      replacePreview.disconnect();
+      mutations.disconnect();
+      actionPosition.disconnect();
+      row?.removeEventListener("toggle", place, true);
+      row?.removeEventListener("animationend", place);
     };
   }, [collapsed]);
   const groupLabel = label === "Image" ? "1 image" : label;
