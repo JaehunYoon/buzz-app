@@ -79,14 +79,25 @@ test("Solo local rename applies immediately without suppressing a later incoming
     .click();
   await expect(settings).toBeHidden();
   await expect(titlesFor(localTitle)).toHaveText([localTitle, localTitle]);
+  const oldHeader = await header(localTitle).elementHandle();
 
   rename(title);
+  const renamedHeader = header(title);
   const titles = titlesFor(title);
   await expect(row).toHaveAccessibleName(title);
+  expect(
+    await renamedHeader.evaluate((node, old) => node === old, oldHeader),
+  ).toBe(true);
+  await expect(composer).toBeFocused();
   await expect(titles).toHaveText([localTitle, localTitle]);
+  await page.keyboard.type("Still typing");
+  await expect(composer).toHaveText("Still typing");
   await finishPhase(titles);
+  await page.keyboard.type(" through the rename");
   await finishPhase(titles);
   await expect(titles).toHaveText([title, title]);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Still typing through the rename");
 
   rename(localTitle);
   await expect(
