@@ -259,9 +259,10 @@ are there.
   Apply that closed before signing waits for the owner again. Apply needs
   Bestie's instructions readable here, and saves only them, not this device's
   settings. Any suggestion, an unconfirmed one too, goes 14 days after it was
-  made, so a later one can follow; an edit sent or dismissed is never
-  offered again on the same instructions, after another suggestion or Remove
-  too. An app without this card shows no
+  made, so a later one can follow. The last 20 edits sent or dismissed on
+  the same instructions aren't offered again, after another suggestion or
+  Remove too; an older one can be, and it is sent only if the owner applies
+  it again. An app without this card shows no
   suggestion. Off stops reviews and removes the Interest
   only, so the lessons stay. Its id is `review.daily`.
 
