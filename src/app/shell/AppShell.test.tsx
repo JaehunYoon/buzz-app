@@ -1138,7 +1138,7 @@ function holdFrames() {
   };
 }
 
-function laterSidebarShell(current: AppServices) {
+function laterSidebarShell(current: AppServices, navigationAttempt = "same") {
   vi.stubGlobal("isTauri", true);
   // jsdom lays nothing out; hidden and inert elements still read as hidden.
   vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
@@ -1163,7 +1163,7 @@ function laterSidebarShell(current: AppServices) {
           component: () => null,
         }))}
         selected="buzz.channels/channels"
-        navigationAttempt="same"
+        navigationAttempt={navigationAttempt}
         onSelect={() => {}}
         tone="default"
         communities={current.communities}
@@ -1247,4 +1247,25 @@ it("a sidebar hidden and shown again by hand stays shown when Escape leaves Go t
   await waitFor(() => expect(draft).toHaveFocus());
   expect(nav).toHaveAttribute("aria-hidden", "false");
   expect(screen.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+});
+
+it("Back before Go to Plugins enters hides the wide sidebar the press showed", async () => {
+  const current = createServices();
+  services = current;
+  const { rerender } = render(laterSidebarShell(current));
+  const nav = document.getElementById("shell-navigation");
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  const release = holdFrames();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  // Back moves on before the list is entered. Navigating closes only the
+  // narrow drawer, so the wide sidebar's restore still applies.
+  fireEvent.keyDown(draft, { key: "[", code: "BracketLeft", ctrlKey: true });
+  rerender(laterSidebarShell(current, "back"));
+  await release();
+  await waitFor(() => expect(nav).toHaveAttribute("aria-hidden", "true"));
+  expect(screen.getByRole("button", { name: "Show sidebar" })).toBeVisible();
 });
