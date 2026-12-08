@@ -1821,10 +1821,13 @@ impl FederatedIdentity {
                 })
                 .await;
             // A kept ending of the record this removal won is recorded now.
-            removed.map(|removed| {
-                if let Some(record) = removed {
-                    self.ending_settled(&record, true);
-                }
+            // A record already removed or replaced, by another copy or by a
+            // removal of this copy's still settling (a recheck's): the
+            // endings are shown as saved, since whoever removed it may have
+            // saved one, and a kept ending stays for that removal to record.
+            removed.map(|removed| match removed {
+                Some(record) => self.ending_settled(&record, true),
+                None => self.refresh_endings(),
             })
         };
         if let Err(failure) = result {

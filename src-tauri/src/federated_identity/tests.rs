@@ -2193,7 +2193,10 @@ async fn a_session_the_server_ended_for_every_copy_is_one_entry() {
     assert_eq!(saved_reasons(&marker), [endings::Reason::EndedByServer]);
 }
 
-/// Signing out in both copies is one sign-out.
+/// Signing out in both copies is one sign-out. So is one copy's sign-out
+/// that couldn't remove the record, whose Try again then finds it gone
+/// because the other copy signed out: that copy shows the entry the other
+/// one saved without Settings being reopened.
 #[tokio::test]
 async fn a_sign_out_in_every_copy_is_one_entry() {
     let root = tempfile::tempdir().unwrap();
@@ -2207,6 +2210,19 @@ async fn a_sign_out_in_every_copy_is_one_entry() {
     for (copy, _) in &copies {
         assert_eq!(shown_reasons(copy), [endings::Reason::SignedOut]);
     }
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let [(stuck, _), (other, _)] = two_copies(&store, UNREACHABLE, &marker, &record());
+    store.contended.store(true, Ordering::SeqCst);
+    assert!(stuck.sign_out(None).await.cleanup);
+    store.contended.store(false, Ordering::SeqCst);
+    assert!(other.sign_out(None).await.status == Status::SignedOut);
+    assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
+    assert!(shown_reasons(&stuck).is_empty());
+    let retried = stuck.sign_out(None).await;
+    assert!(retried.status == Status::SignedOut && !retried.cleanup);
+    assert_eq!(shown_reasons(&stuck), [endings::Reason::SignedOut]);
 }
 
 /// Two copies sign out at once. The winner's removal lands first, so the
