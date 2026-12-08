@@ -221,9 +221,34 @@ pub(crate) fn reply(status: u16, body: &[u8]) -> Option<Outcome> {
 /// Longest reply body read for its code; the relay's refusals are short.
 const CODE_BODY_BYTES: usize = 4096;
 
+/// The relay's fixed reasons for refusing a read that carry no code, by their
+/// fixed start, each with the code kept for it. Only the start is compared,
+/// so any detail after it is never read.
+const READ_REASONS: &[(&str, &str)] = &[
+    ("invalid filters", "invalid_filters"),
+    ("invalid JSON body", "invalid_json"),
+    ("too many explicit channels", "too_many_channels"),
+    ("thread_window cannot mix", "thread_window_mixed"),
+    ("at most four thread windows", "too_many_thread_windows"),
+    ("mixed search and non-search", "mixed_search"),
+    ("search_from ", "invalid_search_from"),
+    ("consistency must be", "invalid_consistency"),
+    ("before_id ", "invalid_before_id"),
+    // As the prefix of its `top_level: ...` reasons.
+    ("top_level", "top_level"),
+    ("count filter requires", "count_too_broad"),
+    ("artifact queries require", "invalid_artifact_query"),
+    ("membership", "invalid_membership_query"),
+    (
+        "read_state_snapshot requires",
+        "invalid_read_state_snapshot",
+    ),
+    ("resolve_thread_roots", "invalid_thread_roots"),
+];
+
 /// The relay's error code in a refusal body: a JSON `code`, else the prefix
 /// of a JSON `error` or of a plain-text body before its first `:`, as NIP-01
-/// prefixes its reasons.
+/// prefixes its reasons, else the code of a known reason (`READ_REASONS`).
 fn code(body: &[u8]) -> Option<Code> {
     if body.len() > CODE_BODY_BYTES {
         return None;
@@ -235,10 +260,13 @@ fn code(body: &[u8]) -> Option<Code> {
             .and_then(serde_json::Value::as_str)
             .and_then(Code::parse)
             .or_else(|| {
-                fields
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|error| prefix(error).or_else(|| Code::parse(error)))
+                let error = fields.get("error")?.as_str()?;
+                prefix(error).or_else(|| Code::parse(error)).or_else(|| {
+                    READ_REASONS
+                        .iter()
+                        .find(|(start, _)| error.starts_with(start))
+                        .and_then(|(_, code)| Code::parse(code))
+                })
             }),
         Ok(_) => None,
         Err(_) => std::str::from_utf8(body).ok().and_then(prefix),
@@ -627,6 +655,27 @@ mod tests {
             Some("relay_membership_required")
         );
         assert_eq!(named("blocked: you are banned").as_deref(), Some("blocked"));
+        // The relay's fixed read refusals without a code, never their detail.
+        for (body, expected) in [
+            (
+                r#"{"error":"invalid filters: unknown variant `x`, expected y"}"#,
+                "invalid_filters",
+            ),
+            (
+                r#"{"error":"too many explicit channels"}"#,
+                "too_many_channels",
+            ),
+            (
+                r#"{"error":"top_level cursor requires both until and before_id"}"#,
+                "top_level",
+            ),
+            (
+                r#"{"error":"mixed search and non-search filters not supported"}"#,
+                "mixed_search",
+            ),
+        ] {
+            assert_eq!(named(body).as_deref(), Some(expected), "{body}");
+        }
         // Text, numbers, identifiers and long words are not codes.
         for body in [
             r#"{"error":"Something went wrong"}"#,
