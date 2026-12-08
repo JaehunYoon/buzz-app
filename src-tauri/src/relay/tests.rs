@@ -304,6 +304,7 @@ async fn native_http_records_only_the_failure_class_and_status() {
         (503, "fixture body with https://example.test/"),
         (503, "authorization unavailable\n"),
         (429, "slow down"),
+        (400, r#"{"error":"invalid: fixture-filter is not allowed"}"#),
     ] {
         let (url, task) = fixture_server(format!(
             "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -313,6 +314,7 @@ async fn native_http_records_only_the_failure_class_and_status() {
         let response = record_request(
             &log,
             Kind::WindowRead,
+            Some(failure_record::request("/query", Some(request_body))),
             send_request(
                 &host,
                 None,
@@ -337,10 +339,17 @@ async fn native_http_records_only_the_failure_class_and_status() {
     assert_eq!(
         rows,
         serde_json::json!([
-            {"kind": "window-read", "outcome": "http", "status": 302},
-            {"kind": "window-read", "outcome": "http", "status": 503},
-            {"kind": "window-read", "outcome": "authorization-unavailable", "status": 503},
-            {"kind": "window-read", "outcome": "rate-limited", "status": 429}
+            {"kind": "window-read", "outcome": "http", "status": 302, "request": "query"},
+            {"kind": "window-read", "outcome": "http", "status": 503, "request": "query"},
+            {
+                "kind": "window-read", "outcome": "authorization-unavailable", "status": 503,
+                "request": "query"
+            },
+            {"kind": "window-read", "outcome": "rate-limited", "status": 429, "request": "query"},
+            {
+                "kind": "window-read", "outcome": "http", "status": 400, "request": "query",
+                "code": "invalid"
+            }
         ])
     );
 }
@@ -374,6 +383,7 @@ async fn native_http_records_a_relay_body_timeout() {
     let result = record_request(
         &log,
         Kind::WindowRead,
+        None,
         read_response(response, MAX_RESPONSE),
     )
     .await;
@@ -5065,7 +5075,7 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
             true,
             MAX_RESPONSE,
         );
-        let observed = record_request(&log, Kind::WindowRead, request);
+        let observed = record_request(&log, Kind::WindowRead, None, request);
         let result = cancellable(Some(id), "POST", "/query", observed).await;
         (result, log)
     });

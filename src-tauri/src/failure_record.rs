@@ -1,6 +1,7 @@
 //! Keep a bounded, local record of failed, slow and stalled native relay work.
-//! The file contains only fixed classes, timestamps, durations, counts and
-//! status codes. The native writer owns all file access.
+//! The file contains only fixed classes, timestamps, durations, counts, status
+//! codes and the relay's short error codes. The native writer owns all file
+//! access.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -50,6 +51,77 @@ pub(crate) enum Outcome {
     Other,
 }
 
+/// What a window request asked the relay for, from its path and the keys of
+/// its filters: never their values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Request {
+    Query,
+    /// A filter with a `search` term.
+    Search,
+    /// An incremental artifact sync page or current-rows read.
+    ArtifactSync,
+    /// Another artifact view: current heads, history or a head.
+    Artifact,
+    Invite,
+    /// The relay's information document or join policy.
+    Info,
+    Other,
+}
+
+/// Longest error code kept; longer ones are not codes.
+const CODE_BYTES: usize = 32;
+
+/// The relay's short error code for a refused request, such as
+/// `incremental_reset` or the NIP-01 prefix `invalid`: lowercase ASCII
+/// letters, `_` and `-` only, so no identifier, number or text fits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Code {
+    bytes: [u8; CODE_BYTES],
+    len: u8,
+}
+
+impl Code {
+    fn parse(text: &str) -> Option<Self> {
+        let valid = (1..=CODE_BYTES).contains(&text.len())
+            && text.as_bytes()[0].is_ascii_lowercase()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_' || byte == b'-');
+        valid.then(|| {
+            let mut bytes = [0; CODE_BYTES];
+            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            Self {
+                bytes,
+                len: u8::try_from(text.len()).unwrap_or(0),
+            }
+        })
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Code {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Code {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Code {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("invalid error code"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
@@ -62,6 +134,12 @@ pub(crate) struct Entry {
     outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
+    /// What a window request asked for; see [`Request`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<Request>,
+    /// The relay's error code for a refused request; see [`Code`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<Code>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +155,8 @@ impl Entry {
             kind,
             outcome,
             status: None,
+            request: None,
+            code: None,
             ms: None,
             active: None,
         }
@@ -87,9 +167,28 @@ impl Entry {
         self
     }
 
+    /// Names what the request asked for and, from a refusal's body, the
+    /// relay's error code.
+    pub(crate) fn request(mut self, request: Option<Request>, body: Option<&[u8]>) -> Self {
+        self.request = request;
+        self.code = body.and_then(code);
+        self
+    }
+
     fn merges(&self, other: &Self) -> bool {
-        (self.kind, self.outcome, self.status) == (other.kind, other.outcome, other.status)
-            && other.at.saturating_sub(self.at) < MERGE_WINDOW_MS
+        (
+            self.kind,
+            self.outcome,
+            self.status,
+            self.request,
+            self.code,
+        ) == (
+            other.kind,
+            other.outcome,
+            other.status,
+            other.request,
+            other.code,
+        ) && other.at.saturating_sub(self.at) < MERGE_WINDOW_MS
     }
 
     fn elapsed(mut self, elapsed: Duration) -> Self {
@@ -116,6 +215,61 @@ pub(crate) fn reply(status: u16, body: &[u8]) -> Option<Outcome> {
             Some(Outcome::Refused)
         }
         _ => Some(Outcome::Http),
+    }
+}
+
+/// Longest reply body read for its code; the relay's refusals are short.
+const CODE_BODY_BYTES: usize = 4096;
+
+/// The relay's error code in a refusal body: a JSON `code`, else the prefix
+/// of a JSON `error` or of a plain-text body before its first `:`, as NIP-01
+/// prefixes its reasons.
+fn code(body: &[u8]) -> Option<Code> {
+    if body.len() > CODE_BODY_BYTES {
+        return None;
+    }
+    let prefix = |text: &str| text.split_once(':').and_then(|(head, _)| Code::parse(head));
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(fields)) => fields
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Code::parse)
+            .or_else(|| {
+                fields
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|error| prefix(error).or_else(|| Code::parse(error)))
+            }),
+        Ok(_) => None,
+        Err(_) => std::str::from_utf8(body).ok().and_then(prefix),
+    }
+}
+
+/// What a window request to `path` with `body` asks for. Only the keys of its
+/// filters and the artifact view are read.
+pub(crate) fn request(path: &str, body: Option<&str>) -> Request {
+    match path {
+        "/query" => {
+            let filters: Vec<serde_json::Map<String, serde_json::Value>> = body
+                .and_then(|body| serde_json::from_str(body).ok())
+                .unwrap_or_default();
+            let view = |filter: &serde_json::Map<String, serde_json::Value>| {
+                filter.get("artifact").map(|view| view == "incremental")
+            };
+            if filters.iter().any(|filter| view(filter) == Some(true)) {
+                Request::ArtifactSync
+            } else if filters.iter().any(|filter| view(filter).is_some()) {
+                Request::Artifact
+            } else if filters.iter().any(|filter| filter.contains_key("search")) {
+                Request::Search
+            } else {
+                Request::Query
+            }
+        }
+        "/profiles/search" | "/gifs/search" => Request::Search,
+        "/" | "/api/join-policy" => Request::Info,
+        _ if path == "/api/invites" || path.starts_with("/api/invites/") => Request::Invite,
+        _ => Request::Other,
     }
 }
 
@@ -452,6 +606,116 @@ pub(crate) fn directory(app_data: PathBuf, dev_port: Option<u16>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_only_the_relay_error_code_of_a_refusal() {
+        let named = |body: &str| code(body.as_bytes()).map(|code| code.as_str().to_owned());
+        assert_eq!(
+            named(r#"{"code":"incremental_reset","reason":"checkpoint_expired"}"#).as_deref(),
+            Some("incremental_reset")
+        );
+        assert_eq!(
+            named(r#"{"error":"invalid: unknown filter field \"x\""}"#).as_deref(),
+            Some("invalid")
+        );
+        assert_eq!(
+            named(r#"{"error":"rate-limited: quota exceeded; retry in 5s"}"#).as_deref(),
+            Some("rate-limited")
+        );
+        assert_eq!(
+            named(r#"{"error":"relay_membership_required"}"#).as_deref(),
+            Some("relay_membership_required")
+        );
+        assert_eq!(named("blocked: you are banned").as_deref(), Some("blocked"));
+        // Text, numbers, identifiers and long words are not codes.
+        for body in [
+            r#"{"error":"Something went wrong"}"#,
+            r#"{"error":"event 0f3a: not found"}"#,
+            r#"{"code":"E400"}"#,
+            "authorization unavailable\n",
+            "<html>Bad Gateway</html>",
+            "[]",
+            "",
+        ] {
+            assert_eq!(named(body), None, "{body}");
+        }
+        assert_eq!(named(&format!("{}: x", "a".repeat(33))), None);
+        assert_eq!(
+            named(&format!(r#"{{"error":"invalid: {}"}}"#, "x".repeat(5000))),
+            None
+        );
+    }
+
+    #[test]
+    fn names_what_a_window_request_asked_for() {
+        let query = |body: &str| request("/query", Some(body));
+        assert_eq!(
+            query(r##"[{"kinds":[9],"#h":["a"],"limit":5}]"##),
+            Request::Query
+        );
+        assert_eq!(
+            query(r#"[{"artifact":"incremental","query":{"type":"x"},"checkpoint":"c"}]"#),
+            Request::ArtifactSync
+        );
+        assert_eq!(
+            query(r#"[{"kinds":[30500],"artifact":"current","limit":5}]"#),
+            Request::Artifact
+        );
+        assert_eq!(
+            query(r#"[{"kinds":[9],"search":"hello","limit":5}]"#),
+            Request::Search
+        );
+        assert_eq!(request("/query", Some("not json")), Request::Query);
+        assert_eq!(request("/profiles/search", Some("{}")), Request::Search);
+        assert_eq!(request("/api/invites/redeem", Some("{}")), Request::Invite);
+        assert_eq!(request("/api/invites", Some("{}")), Request::Invite);
+        assert_eq!(request("/api/invitesx", None), Request::Other);
+        assert_eq!(request("/", None), Request::Info);
+    }
+
+    #[test]
+    fn saves_the_request_and_code_and_merges_only_like_ones() {
+        let log = Log::default();
+        let refused = |body: &str| {
+            Entry::new(Kind::WindowRead, Outcome::Http)
+                .status(400)
+                .request(Some(Request::ArtifactSync), Some(body.as_bytes()))
+        };
+        log.begin(Kind::WindowRead)
+            .finish(Some(refused(r#"{"code":"incremental_invalid"}"#)));
+        log.begin(Kind::WindowRead)
+            .finish(Some(refused(r#"{"code":"incremental_invalid"}"#)));
+        log.begin(Kind::WindowRead)
+            .finish(Some(refused(r#"{"error":"invalid: bad filter"}"#)));
+        let saved = log.snapshot();
+        let fields: serde_json::Value = saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                ["count", "kind", "status", "request", "code"]
+                    .iter()
+                    .map(|field| row[*field].clone())
+                    .collect::<serde_json::Value>()
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            serde_json::json!([
+                [
+                    2,
+                    "window-read",
+                    400,
+                    "artifact-sync",
+                    "incremental_invalid"
+                ],
+                [null, "window-read", 400, "artifact-sync", "invalid"]
+            ])
+        );
+        let mut text = saved[1].clone();
+        text["code"] = "private message".into();
+        assert!(serde_json::from_value::<Entry>(text).is_err());
+    }
 
     #[test]
     fn parallel_development_launches_keep_independent_files() {

@@ -1067,9 +1067,11 @@ pub(crate) async fn relay_http(
     } else {
         Kind::WindowRead
     };
+    let asked = (kind == Kind::WindowRead).then(|| failure_record::request(&path, body.as_deref()));
     let request = record_request(
         failure_record::log(),
         kind,
+        asked,
         send_request(
             host.inner(),
             Some(fi.inner()),
@@ -1088,14 +1090,20 @@ pub(crate) async fn relay_http(
 async fn record_request(
     log: &failure_record::Log,
     kind: Kind,
+    asked: Option<failure_record::Request>,
     request: impl std::future::Future<Output = std::result::Result<RelayResponse, RequestError>>,
 ) -> Result<RelayResponse> {
     let pending = log.begin(kind);
     let result = request.await;
     pending.finish(match &result {
-        Ok(response) => failure_record::reply(response.status, response.body.as_bytes())
-            .map(|outcome| Entry::new(kind, outcome).status(response.status)),
-        Err(error) => Some(error.entry(kind)),
+        Ok(response) => {
+            failure_record::reply(response.status, response.body.as_bytes()).map(|outcome| {
+                Entry::new(kind, outcome)
+                    .status(response.status)
+                    .request(asked, Some(response.body.as_bytes()))
+            })
+        }
+        Err(error) => Some(error.entry(kind).request(asked, None)),
     });
     result.map_err(Into::into)
 }
