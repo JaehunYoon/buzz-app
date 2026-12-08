@@ -141,8 +141,13 @@ function createQueue(session: RelaySession) {
     passing.delete(entry.id);
     entry.interrupted = false;
     if (!entry.deliveryId) entry.sending = false;
+    entry.restored = true;
     entry.recoveredSend = true;
     entry.resumeCancelled = true;
+    // It shows "Recovered" now, not an earlier reason or notice.
+    delete entry.error;
+    delete entry.predecessorRemoved;
+    delete entry.deliveryNotice;
   }
   function restore() {
     if (!storage) return;
@@ -361,6 +366,7 @@ function createQueue(session: RelaySession) {
     entry.deliveryId = undefined;
     entry.dismissedDelivery = undefined;
     entry.sending = false;
+    delete entry.deliveryNotice;
     entries = [...entries];
     emit();
     return true;
@@ -639,10 +645,10 @@ function createQueue(session: RelaySession) {
       ) {
         if (saved.held === true) held(entry);
         else {
+          entry.restored = true;
           entry.recoveredSend = true;
           entry.resumeCancelled = true;
         }
-        entry.restored = true;
         entries = [...entries];
         emit();
         return;
@@ -765,6 +771,8 @@ function createQueue(session: RelaySession) {
         storage.sending(entry.id, true);
       }
       entry.sending = true;
+      // A notice about an earlier delivery does not describe this one.
+      delete entry.deliveryNotice;
       entries = [...entries];
       emit();
       try {
@@ -1384,8 +1392,6 @@ function createQueue(session: RelaySession) {
         if (adopted) return;
         // A Send started before the interruption does not carry over.
         held(entry);
-        entry.restored = true;
-        delete entry.error;
         entries = [...entries];
         emit();
       })();

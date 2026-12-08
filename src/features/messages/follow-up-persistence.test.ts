@@ -1096,6 +1096,26 @@ it("drops a Send pressed while a recovered row was interrupted again", async () 
   await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
 });
 
+it("shows another window's recovery at once while this window's agent works", async () => {
+  const first = fixture();
+  cleanup.push(first.queue.subscribe(() => {}));
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  // A peer window's Send of it was cut short, then another window recovers it.
+  followUpStorage(scope).sending(id, true);
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(first.queue.snapshot()[0]?.sending).toBe(true);
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  // The agent is still working, so no automatic release reaches the row.
+  expect(first.queue.snapshot()[0]).toMatchObject({
+    restored: true,
+    recoveredSend: true,
+    sending: false,
+  });
+  expect(first.queue.snapshot()[0]?.error).toBeUndefined();
+  expect(first.send).not.toHaveBeenCalled();
+});
+
 it("recovers only a send that was interrupted", async () => {
   const first = fixture();
   const id = first.enqueue();
