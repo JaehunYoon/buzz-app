@@ -352,10 +352,13 @@ export function startHostedHuddleTranscript(
                   }
                   if (original?.delivery === "sending") {
                     // Retry can still be signing or waiting for a publication slot.
-                    await session.channelWrites
+                    const delivered = await session.channelWrites
                       .delivered(id, active, false, false)
-                      .catch(() => {});
-                    if (confirmed(pending())) return true;
+                      .then(
+                        () => true,
+                        () => false,
+                      );
+                    if (delivered) return true;
                   }
                   signal.throwIfAborted();
                   // The receipt deadline can elapse before native publication settles.

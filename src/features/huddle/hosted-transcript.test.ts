@@ -144,6 +144,7 @@ it.each([
   ["stored before receipt", "Hello there"],
   ["retried", "Hello there"],
   ["retried", " "],
+  ["retry seen before receipt", "Hello there"],
 ] as const)(
   "reconciles a stalled microphone transcript (%s, final: %s)",
   async (delivery, final) => {
@@ -158,21 +159,33 @@ it.each([
     const partial = new Promise<void>((resolve) => {
       finishPartial = resolve;
     });
+    let finishRetry!: () => void;
+    const retryReceipt = new Promise<void>((resolve) => {
+      finishRetry = resolve;
+    });
     let partialAttempts = 0;
     const journal = createOutbox(
       viewer.pubkey,
       {
         sign: async (event) => signed(viewer, event),
         async publish(event) {
-          if (event.content === "Hello" && ++partialAttempts === 1) {
-            if (delivery === "stored before receipt") {
-              received.push(event);
+          if (event.content === "Hello") {
+            if (++partialAttempts === 1) {
+              if (delivery === "stored before receipt") {
+                received.push(event);
+                await partial;
+                return;
+              }
               await partial;
+              if (delivery !== "accepted")
+                throw new PublishRejected("Write rejected");
+            } else if (delivery === "retry seen before receipt") {
+              await new Promise((resolve) => setTimeout(resolve, 5));
+              received.push(event);
+              journal.observe([event]);
+              await retryReceipt;
               return;
             }
-            await partial;
-            if (delivery !== "accepted")
-              throw new PublishRejected("Write rejected");
           }
           if (event.kind === 5) {
             const target = event.tags.find(([name]) => name === "e")?.[1];
@@ -264,9 +277,14 @@ it.each([
         expect(finished).toBe(true);
       } else {
         expect(received).toEqual([]);
-        if (delivery === "retried") outbox.retry(original.event.id);
+        if (delivery === "retried" || delivery === "retry seen before receipt")
+          outbox.retry(original.event.id);
         finishPartial();
         await vi.advanceTimersByTimeAsync(0);
+        if (delivery === "retry seen before receipt") {
+          await vi.advanceTimersByTimeAsync(2990);
+          expect(finished).toBe(true);
+        }
       }
       await hangup;
       const rows = foldMessages("design", viewer.pubkey, received);
@@ -278,6 +296,7 @@ it.each([
         expect(outbox.snapshot()).toHaveLength(0);
     } finally {
       finishPartial();
+      finishRetry();
       controller.abort();
       journal.dispose();
       relay.dispose();
