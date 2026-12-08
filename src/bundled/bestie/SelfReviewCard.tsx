@@ -39,7 +39,7 @@ export function SelfReviewCard({
           : proposal.state === "applying"
             ? "Applying…"
             : proposal.state === "unknown"
-              ? "Buzz couldn't confirm whether this was saved, and won't send it again. It updates once the relay shows it."
+              ? "Buzz couldn't confirm whether this was saved, and won't send it again. It updates once the relay shows it, or you can close it."
               : undefined;
   return (
     <section
@@ -79,7 +79,7 @@ export function SelfReviewCard({
             Apply this edit
           </Button>
         )}
-        {proposal.state !== "unknown" && proposal.state !== "applying" && (
+        {proposal.state !== "applying" && (
           <Button
             variant="outline"
             disabled={busy}

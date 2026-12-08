@@ -29999,7 +29999,9 @@ describe("reload in place", () => {
 /** Bestie's plugin, which alone may use Self-review's host access. */
 const asBestie = (ctx: Context) =>
   ctx.extend({
-    pluginOwner: Object.freeze({ id: "buzz.bestie", revision: "one" }),
+    pluginOwner: bundledOwner(
+      Object.freeze({ id: "buzz.bestie", revision: "one" }),
+    ),
   });
 
 it("gives Self-review's host access to Bestie alone, reading mem/lessons strongly and writing only it, within its limit", async () => {
@@ -30010,6 +30012,19 @@ it("gives Self-review's host access to Bestie alone, reading mem/lessons strongl
   expect(() => f.plugin.agents.selfReviewAccess?.(bot)).toThrow(
     "Only Bestie's Self-review uses this",
   );
+  // So is a plugin that claims Bestie's id without being the build's own.
+  const claimed = f.ctx.extend({
+    pluginOwner: Object.freeze({ id: "buzz.bestie", revision: "bundled" }),
+  });
+  expect(() => claimed.agents.selfReviewAccess?.(bot)).toThrow(
+    "Only Bestie's Self-review uses this",
+  );
+  expect(() => claimed.agents.addCoreLine?.(() => "x")).toThrow(
+    "Only Bestie's Self-review uses this",
+  );
+  await expect(
+    claimed.agents.applyInstructions?.(bot, "a", "b"),
+  ).rejects.toThrow("Only Bestie's Self-review uses this");
   const bestie = asBestie(f.ctx).agents;
   // Only for an agent this copy of the app holds.
   expect(bestie.selfReviewAccess?.("d".repeat(64))).toBeUndefined();
@@ -30093,6 +30108,40 @@ it("adds Bestie's fixed core line to the core every turn reads, once, while it s
   await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
   fork.dispose();
   await expect(f.service.core(bot)).resolves.toBe("My own core.");
+  await f.ctx.fiber.dispose();
+});
+
+it("gives Self-review nothing for a protected agent: no access, no core line and no Apply", async () => {
+  const identities: AgentIdentity[] = [];
+  const f = await setup({ identities, protection: true });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
+  const LINE = "- [[mem/lessons]]: lessons.";
+  const fork = asBestie(f.ctx).plugin({
+    inject: ["agents"],
+    apply: (scope: Context) => scope.agents.addCoreLine?.(() => LINE),
+  });
+  await fork;
+  const bestie = asBestie(f.ctx).agents;
+  f.memories.set(bot, "My own core.");
+  await expect(f.service.core(bot)).resolves.toBe(`My own core.\n${LINE}`);
+  expect(bestie.selfReviewAccess?.(bot)).toBeDefined();
+  const identity = identities[0];
+  if (!identity) throw new Error("Missing native identity");
+  identities[0] = {
+    ...identity,
+    protection: { provider: "example", policy: {} },
+    protectionRevision: 1,
+  };
+  await f.service.refresh();
+  await vi.waitFor(() => expect(f.service.find(bot)?.protection).toBeDefined());
+  expect(bestie.selfReviewAccess?.(bot)).toBeUndefined();
+  await expect(f.service.core(bot)).resolves.toBe("My own core.");
+  await expect(bestie.applyInstructions?.(bot, "a", "b")).resolves.toEqual({
+    status: "refused",
+    message: "This agent is protected",
+  });
+  fork.dispose();
   await f.ctx.fiber.dispose();
 });
 
@@ -30223,6 +30272,7 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
     expect.anything(),
     expect.objectContaining({ instructions: "Be brief.\nNew rule." }),
     { instructions: head.id },
+    expect.any(Function),
   );
   // How the relay answered decides what the card says.
   for (const [result, expected] of [
@@ -30301,6 +30351,51 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
     ),
   ).resolves.toEqual({ status: "refused", message: expect.any(String) });
   expect(delivered).not.toHaveBeenCalled();
+  // Signed and handed on, then an error with no outcome: the revision is
+  // kept, for the relay's record of it to settle.
+  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
+    await beforeSend("instructions", signed);
+    throw new Error("Lost");
+  });
+  await expect(
+    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
+  ).resolves.toEqual({ status: "unknown", revision: signed });
+  // Only the instructions revision is sent: the device's own copy of the
+  // agent's settings is not written.
+  const before = internals(f.service).records[bot];
+  outcome.mockResolvedValueOnce({
+    instructions: { status: "saved", head: saved },
+  });
+  await expect(
+    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
+  ).resolves.toEqual({ status: "saved" });
+  expect(internals(f.service).records[bot]).toBe(before);
+  // A head this build can't read shows no instructions to add a line to:
+  // nothing is sent.
+  const unreadable = finalizeEvent(
+    {
+      kind: 45010,
+      created_at: 3,
+      content: JSON.stringify({ version: 99 }),
+      tags: [["op", "create"]],
+    },
+    generateSecretKey(),
+  ) as RelayEvent;
+  store.applyRead(subject, store.capture(subject), {
+    kind: "head",
+    event: unreadable,
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.configBase?.instructions).toBe(unreadable.id),
+  );
+  outcome.mockClear();
+  await expect(
+    bestie.applyInstructions?.(bot, unreadable.id, "New rule."),
+  ).resolves.toEqual({
+    status: "refused",
+    message: "Its instructions can't be read here now",
+  });
+  expect(outcome).not.toHaveBeenCalled();
   // Another plugin can't.
   await expect(
     f.plugin.agents.applyInstructions?.(bot, head.id, "x"),

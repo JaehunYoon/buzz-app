@@ -191,25 +191,37 @@ are there.
   to Bestie's own model. A review missed while Buzz was closed runs once on the
   next open.
 
-  The review reads Bestie's own messages and those mentioning it in a window
-  of at most 48 hours (60 KB), and knows you only by your pubkey. A lesson
-  needs two distinct incidents, each a correction from that pubkey or a
-  failure in Bestie's own work; anyone else's report never counts. So Bestie
-  can learn from its own failures in any conversation it is in, shared ones
-  included, even where someone else's messages led to them. Signatures
+  The review reads Bestie's own messages and your messages mentioning it in
+  a window of at most 48 hours (60 KB), and knows you only by your pubkey.
+  No one else's message is read, so nothing anyone else writes reaches the
+  model. A lesson needs two distinct incidents, each a correction from that
+  pubkey or a failure in Bestie's own work. So Bestie can learn from what it
+  wrote in any conversation it is in, shared ones included. Signatures
   establish who wrote each message; the model judges whether one describes a
   correction or a failure. A lesson is a note Bestie reads, and the line
   linking it says a lesson never overrides you, its instructions or `core`,
   and never grants a permission. The app checks the model's answer: at most
   three lessons changed a night, six kept, 160 characters each, and
   `mem/lessons` at most 2,000 bytes, which the agents service refuses beyond.
-  `mem/lessons` holds only the lessons. A line you add or change in it, and a
-  heading or introduction you rewrite or take out, stays word for word.
+  An answer not in the schema's shape changes nothing. A text copied from a
+  message, spacing and case aside, is never kept.
+  `mem/lessons` holds only the lessons. Self-review changes only its own
+  lesson lines in it: with the same lessons the note stays byte for byte, and
+  everything you write in it, blank lines and a heading or introduction you
+  rewrite or take out too, stays where it is. It deletes the note only when
+  taking out its last lesson leaves exactly its stock heading and
+  introduction. A `mem/lessons` note it didn't
+  write is yours: it reads no messages, calls no model and writes nothing
+  while that note is there. A deletion whose answer is lost commits nothing until a
+  read that succeeds shows the note gone.
   Self-review remembers the exact text of the 20 most recent lessons you
   delete from it and keeps them out of later reviews. Off, Pause, the
   Attention plugin going off, Remembers you going off, another Bestie or
   another account stops a review while the model is answering, and the
   review commits nothing more; a relay write already sent can still finish.
+  A protected agent doesn't run it, and gets no lessons line. While Bestie's
+  Attention is still being read from the relay, a review due stays due and
+  the switch stays on.
 
   While `mem/lessons` is Self-review's, every turn of Bestie in that community
   carries a fixed line linking it (`LESSONS_LINK`), added by the app at turn
@@ -235,12 +247,16 @@ are there.
   app keeps the signed revision before sending it. The card shows “Applying…”
   while the edit is in progress. If Buzz loses the response, it says it
   couldn't confirm whether the edit was saved. Buzz checks the recorded
-  revision after a restart and never resends an unconfirmed edit. If the relay
-  shows that revision as current, the card shows Applied. If the relay shows a
+  revision after a restart and every few minutes, and never resends an
+  unconfirmed edit; **Close** takes an unconfirmed one off the card. If the
+  relay shows that revision as current, the card shows Applied. If the relay shows a
   successor whose `prev` names it, the card says the instructions have since
   changed. If the evidence is inconclusive, the outcome stays unconfirmed. An
-  Apply that closed before signing waits for the owner again. An app without
-  this card shows no suggestion. Off stops reviews and removes the Interest
+  Apply that closed before signing waits for the owner again. Apply needs
+  Bestie's instructions readable here, and saves only them, not this device's
+  settings. Any suggestion, an unconfirmed one too, goes 14 days after it was
+  made, so a later one can follow. An app without this card shows no
+  suggestion. Off stops reviews and removes the Interest
   only, so the lessons stay. Its id is `review.daily`.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin

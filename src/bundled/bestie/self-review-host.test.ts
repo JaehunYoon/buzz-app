@@ -900,3 +900,102 @@ it("refuses a runtime that can't run the review before it is turned on", async (
     "Self-review needs a Claude API key saved in Claude's settings.",
   );
 });
+
+it("runs nothing for a protected agent and adds no core link for it", async () => {
+  const store = memoryStorage();
+  await saveRecord(store, BOT, {
+    ...(JSON.parse(due()) as SelfReviewRecord),
+    written: true,
+  });
+  const c = community();
+  const h = host(
+    store,
+    bestie({
+      protection: { provider: "example", policy: {} },
+    } as unknown as Partial<Agent>),
+  );
+  const { review, model } = start(c, h);
+  await vi.waitFor(() =>
+    expect(readRecord(store, BOT).nextDue).toBeUndefined(),
+  );
+  review.tick();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.hooks.schedule?.(BOT)).toBe(
+    "Run by Buzz, not a timer. Protected agents can't run it.",
+  );
+  expect(model.complete).not.toHaveBeenCalled();
+  expect(h.hooks.core.map((line) => line(BOT))).toEqual([undefined]);
+});
+
+it("keeps a run missed while Buzz was closed, and its switch on, while the agent's Attention is still being read", async () => {
+  const store = memoryStorage();
+  const missed = JSON.parse(due({ interestSeen: true })) as SelfReviewRecord;
+  await saveRecord(store, BOT, missed);
+  const c = community();
+  // As Attention reads before the relay answers: no Interest, and off.
+  const h = host(
+    store,
+    bestie({
+      attention: {},
+      attentionEnabled: false,
+      attentionPending: true,
+    } as Partial<Agent>),
+  );
+  const { review, model } = start(c, h);
+  review.tick();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.hooks.schedule?.(BOT)).toBe(
+    "Run by Buzz, not a timer. Reading its Attention.",
+  );
+  expect(readRecord(store, BOT)).toMatchObject({
+    enabledAt: missed.enabledAt,
+    nextDue: missed.nextDue,
+    interestSeen: true,
+  });
+  expect(model.complete).not.toHaveBeenCalled();
+  // Read: the missed run runs once.
+  h.set({ ...bestie(), attentionPending: undefined } as unknown as Agent);
+  await vi.waitFor(() => expect(model.complete).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(h.lessons()).toContain(`- ${LESSON}`));
+});
+
+it("looks up an unconfirmed Apply again on the clock, and lets the owner close it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  {
+    const { store, h, review } = await unlocked();
+    h.applyInstructions.mockImplementationOnce(
+      async (_key, _base, _text, beforeSend) => {
+        await beforeSend?.(REVISION);
+        return { status: "unknown", revision: REVISION };
+      },
+    );
+    await expect(review.apply(DM, proposal(store).id)).resolves.toBe("unknown");
+    // No change to the agents, only the clock: looked up, and again once
+    // `SETTLE_MS` has passed.
+    vi.advanceTimersByTime(61_000);
+    await vi.waitFor(() =>
+      expect(h.instructionsRevision).toHaveBeenCalledWith(BOT, REVISION),
+    );
+    expect(proposal(store).state).toBe("unknown");
+    const looked = h.instructionsRevision.mock.calls.length;
+    h.instructionsRevision.mockResolvedValue("current");
+    vi.advanceTimersByTime(11 * 60_000);
+    await vi.waitFor(() => expect(proposal(store).state).toBe("applied"));
+    expect(h.instructionsRevision.mock.calls.length).toBeGreaterThan(looked);
+    expect(h.applyInstructions).toHaveBeenCalledTimes(1);
+  }
+  {
+    const { store, h, review } = await unlocked();
+    h.applyInstructions.mockImplementationOnce(
+      async (_key, _base, _text, beforeSend) => {
+        await beforeSend?.(REVISION);
+        return { status: "unknown", revision: REVISION };
+      },
+    );
+    await review.apply(DM, proposal(store).id);
+    expect(review.card(DM)?.proposal.state).toBe("unknown");
+    await review.dismiss(DM, proposal(store).id);
+    expect(review.card(DM)).toBeUndefined();
+    expect(proposal(store).state).toBe("dismissed");
+  }
+});

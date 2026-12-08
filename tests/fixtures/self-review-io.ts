@@ -1,6 +1,7 @@
 // The production agents service for one owner and one agent, over a community
 // and native layer held in memory. Its Bestie is that agent, and its type's id
 // is Claude's, so Self-review can be turned on. No model is reachable.
+import { bundledOwner } from "../../src/plugins/provenance";
 import { Context } from "@deepseek-ai/cordis";
 import { AgentsService } from "../../src/features/agents/service";
 import type {
@@ -180,8 +181,11 @@ export async function start(instructions: string) {
     native,
     memoryStorage(),
   );
+  // As the runtime marks the plugins it bundles.
   const as = (id: string) =>
-    ctx.extend({ pluginOwner: Object.freeze({ id, revision: "bundled" }) });
+    ctx.extend({
+      pluginOwner: bundledOwner(Object.freeze({ id, revision: "bundled" })),
+    });
   as("buzz.claude-code").agents.register({
     id: "claude-code",
     title: "Claude",

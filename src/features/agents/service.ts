@@ -5982,6 +5982,8 @@ export class AgentsService extends Service implements Agents {
     this.inbox(key)?.reads ?? ownerReads(this.relay(key), pubkeyOf(key));
   core = async (key: AgentKey, signal?: AbortSignal) => {
     const core = await this.coreMemory.core(key, signal);
+    // A protected agent's core is its own: no plugin adds to it.
+    if (this.liveMember(key)?.protection) return core;
     // Lines a plugin adds follow the agent's own, unless core has them
     // already, as when the agent copied one into it.
     const lines = [...this.coreLines].flatMap((line) => {
@@ -6020,7 +6022,10 @@ export class AgentsService extends Service implements Agents {
   >();
   /** Self-review's host access is Bestie's alone. */
   private bestieOnly() {
-    if (this.ctx.pluginOwner?.id !== "buzz.bestie")
+    // The build's own Bestie: any plugin can claim its id through
+    // ctx.extend, but only the runtime marks the owner it bundles.
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || owner.id !== "buzz.bestie")
       throw new Error("Only Bestie's Self-review uses this");
   }
   addCoreLine(line: (agent: AgentKey) => string | undefined) {
@@ -6082,6 +6087,9 @@ export class AgentsService extends Service implements Agents {
   }
   selfReviewAccess(key: AgentKey): SelfReviewAccess | undefined {
     this.bestieOnly();
+    // A protected agent's context goes through its protection, which this
+    // read and model call would skip.
+    if (this.liveMember(key)?.protection) return undefined;
     // Held by this copy of the app, whatever plugin runs its type.
     const handle = runnersOf(this).handle(key);
     if (!handle) return undefined;
@@ -6122,6 +6130,8 @@ export class AgentsService extends Service implements Agents {
     const identity = this.liveMember(key);
     if (!identity)
       return { status: "refused", message: "The agent isn't on this device" };
+    if (identity.protection)
+      return { status: "refused", message: "This agent is protected" };
     const current = this.view(identity, this.recordOf(identity));
     const head = current.configBase?.instructions;
     if (typeof head !== "string")
@@ -6130,19 +6140,37 @@ export class AgentsService extends Service implements Agents {
         message: "Its instructions aren't synced here yet",
       };
     if (head !== base) return { status: "conflict", head };
+    // The text was made from the instructions the editor shows, which are
+    // the head's own only while its copy is readable here.
+    const shown = (current.config as { instructions?: unknown } | undefined)
+      ?.instructions;
+    if (current.configProblem || typeof shown !== "string")
+      return {
+        status: "refused",
+        message: "Its instructions can't be read here now",
+      };
+    if (runnersOf(this).transitioning(key))
+      return {
+        status: "refused",
+        message: `${identity.name}'s provider is already changing`,
+      };
     const config = { ...(current.config as object), instructions };
     let revision: string | undefined;
     try {
-      await this.saveAs(
-        key,
-        { config, base: { instructions: base } },
+      // Only the instructions revision, on the relay: device settings and
+      // the local copy stay as they are, so nothing here can fail after the
+      // relay accepted it.
+      await this.saveSynced(
+        identity,
+        config,
+        { instructions: base },
         undefined,
-        beforeSend &&
-          (async (side, signed) => {
-            if (side !== "instructions") return;
-            await beforeSend(signed);
-            revision = signed;
-          }),
+        "instructions",
+        async (side, signed) => {
+          if (side !== "instructions") return;
+          await beforeSend?.(signed);
+          revision = signed;
+        },
       );
       return { status: "saved", ...(revision && { revision }) };
     } catch (error) {
@@ -6164,7 +6192,11 @@ export class AgentsService extends Service implements Agents {
         case "unknown":
           return { status: "unknown", ...(sent && { revision: sent }) };
         default:
-          return { status: "refused", message: message(error) };
+          // Signed and handed on with no outcome to show: only the relay's
+          // record of that revision settles it.
+          return sent
+            ? { status: "unknown", revision: sent }
+            : { status: "refused", message: message(error) };
       }
     }
   }

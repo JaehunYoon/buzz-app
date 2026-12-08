@@ -119,11 +119,16 @@ export function startSelfReview(
       return "It runs only for your Bestie.";
     if (!agents.selfReviewAccess?.(agent.key))
       return "Runs where this agent runs.";
+    // Until its Interests are read from the relay, none shows and Attention
+    // reads as off: a review due stays due, and its Interest isn't gone.
+    if (agent.attentionPending) return "Reading its Attention.";
     return undefined;
   };
   /** Why Self-review can't run for `agent` now, or undefined when it can,
    * without asking the runtime for its models. */
   const blocked = (agent: Agent | undefined) => {
+    // Its context would skip the protection its own turns go through.
+    if (agent?.protection) return "Protected agents can't run it.";
     const wait = waiting(agent);
     if (wait || !agent) return wait;
     if (!featureOn(agent, selfReview)) return "Off.";
@@ -631,7 +636,7 @@ export function startSelfReview(
     await exclusive(shown.agent.key, () =>
       updateRecord(store, shown.agent.key, (record) =>
         record.proposal?.id === id &&
-        ["pending", "conflict", "applied", "superseded"].includes(
+        ["pending", "unknown", "conflict", "applied", "superseded"].includes(
           record.proposal.state,
         )
           ? { ...record, proposal: { ...record.proposal, state: "dismissed" } }
@@ -652,7 +657,9 @@ export function startSelfReview(
   }
 
   agents.addCoreLine?.((key) =>
-    readRecord(store, key).written ? LESSONS_LINK : undefined,
+    readRecord(store, key).written && !fresh(key)?.protection
+      ? LESSONS_LINK
+      : undefined,
   );
   if (selfReview.marker)
     scheduleChanged = agents.registerHostSchedule?.(
@@ -671,7 +678,12 @@ export function startSelfReview(
     },
     { once: true },
   );
-  const timer = setInterval(tick, TICK_MS);
+  // A lost Apply result is looked up on the clock too, not only when the
+  // agents change: at most every `SETTLE_MS` while its head stays the same.
+  const timer = setInterval(() => {
+    tick();
+    settleAll();
+  }, TICK_MS);
   stops.push(() => clearInterval(timer));
   const stopAdmitted = agents.onAdmitted?.(admitted);
   if (stopAdmitted) stops.push(stopAdmitted);
