@@ -155,8 +155,8 @@ test.describe("member scrolling", () => {
     });
     await expect(list).toHaveAttribute("data-refreshing", "false");
     await animationsSettled(dialog, { subtree: true });
-    const before = await memberGeometry(dialog);
     await list.hover();
+    const before = await memberGeometry(dialog);
     await page.mouse.wheel(0, 100000);
     await expect
       .poll(() =>
