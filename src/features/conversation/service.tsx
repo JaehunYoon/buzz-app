@@ -37,6 +37,7 @@ import type {
   LinkRenderer,
   LinkPreviewRenderer,
   LinkPreviewSettings,
+  GutterMark,
   MessageRenderer,
   IdentityMark,
   MessageAction,
@@ -98,6 +99,9 @@ export type Conversation = {
   registerAttachment(renderer: AttachmentRenderer): void;
   messages: ContributionReader<MessageRenderer>;
   registerMessage(renderer: MessageRenderer): void;
+  gutterMarks: ContributionReader<GutterMark>;
+  /** Optional on older hosts: plugins feature-detect before registering. */
+  registerGutterMark(mark: GutterMark): void;
   accessories: ContributionReader<ComposerAccessory>;
   registerAccessory(accessory: ComposerAccessory): void;
   tools: ContributionReader<ComposerTool>;
@@ -233,6 +237,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly attachmentEntries;
   readonly messages;
   private readonly messageEntries;
+  readonly gutterMarks;
+  private readonly gutterMarkEntries;
   readonly tools;
   readonly accessories;
   private readonly accessoryEntries;
@@ -275,6 +281,12 @@ export class ConversationService extends Service implements Conversation {
     this.messages = {
       snapshot: messages.snapshot,
       subscribe: messages.subscribe,
+    };
+    const gutterMarks = createContributions<GutterMark>(ctx);
+    this.gutterMarkEntries = gutterMarks;
+    this.gutterMarks = {
+      snapshot: gutterMarks.snapshot,
+      subscribe: gutterMarks.subscribe,
     };
     const accessories = createContributions<ComposerAccessory>(ctx);
     this.accessoryEntries = accessories;
@@ -494,6 +506,23 @@ export class ConversationService extends Service implements Conversation {
       throw new Error("A message renderer's ownsAttachment must be a function");
     this.messageEntries.register(this.ctx, value);
   }
+  registerGutterMark(value: GutterMark) {
+    if (
+      !value ||
+      typeof value.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.matches !== "function" ||
+      !gutterComponent(value.badge) ||
+      (value.preview !== undefined && !gutterComponent(value.preview)) ||
+      (value.open !== undefined && typeof value.open !== "function")
+    )
+      throw new Error(
+        "A gutter mark needs an id, title, matcher and badge, with optional preview and open handler",
+      );
+    this.gutterMarkEntries.register(this.ctx, value);
+  }
   registerAccessory(value: ComposerAccessory) {
     validate(value);
     if (
@@ -622,4 +651,16 @@ export class ConversationService extends Service implements Conversation {
     fullTimestamp: formatFullTimestamp,
     relativeTimestamp,
   });
+}
+
+// Host icons are forwardRef components; plugins may also memoize their badge.
+function gutterComponent(value: unknown) {
+  return (
+    typeof value === "function" ||
+    (typeof value === "object" &&
+      value !== null &&
+      "$$typeof" in value &&
+      (value.$$typeof === Symbol.for("react.forward_ref") ||
+        value.$$typeof === Symbol.for("react.memo")))
+  );
 }

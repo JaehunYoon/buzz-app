@@ -255,6 +255,30 @@ if (result?.status === "available") {
 
 Equal recorded digests mean the catalogued revisions have the same package digest. They do not verify current file bytes or prove a common source, publisher, trust level, or version order.
 
+### Customize a thread-title gutter mark
+
+On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind
+badge, a preview section, and a Command/Control-click destination for a
+thread-title message. Feature-detect the method for older hosts:
+
+```tsx
+ctx.conversation.registerGutterMark?.({
+  id: "task",
+  title: "Task",
+  matches: (message) => isTaskRoot(message),
+  badge: TaskIcon,
+  preview: ({ message }) => <TaskPreview message={message} />,
+  open: (message) => openTask(message),
+});
+```
+
+The first active matching contribution wins. The viewer must choose **Gutter
+marks** in the channel menu; contributions do not make other messages eligible.
+Only single marks show the kind badge or use `open`; return `false` to open the
+host thread instead. Preview sections supplement the host's author, title,
+time and reply summary. Tray rows still open their threads. Without a matching
+contribution, the host uses its thread badge and thread destination.
+
 ### Route a message link to your page
 
 A versioned page route can define `route.resolveMessageLink(link, signal)`.

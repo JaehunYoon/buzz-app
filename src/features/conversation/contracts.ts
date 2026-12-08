@@ -380,7 +380,21 @@ export type LinkPreviewSettings = Readonly<{
   subscribe(listener: () => void): () => void;
   open(section: string): void;
 }>;
+/** Optional presentation for an eligible thread-title message. The host still
+ * owns grouping, reading state, the tray and the default thread destination. */
+export type GutterMark = Readonly<{
+  id: string;
+  title: string;
+  matches(message: ChannelMessage): boolean;
+  /** The host draws the kind badge at 13px, on single marks only. */
+  badge: ComponentType<{ className?: string }>;
+  preview?: ComponentType<{ message: ChannelMessage }>;
+  /** Command/Control-click on a single mark. False falls back to its thread. */
+  open?(message: ChannelMessage): boolean;
+}>;
+
 export type ConversationExtensions = Readonly<{
+  gutterMarks?: ContributionReader<GutterMark>;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;

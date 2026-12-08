@@ -1,7 +1,13 @@
+import type {
+  ContributionReader,
+  GutterMark,
+} from "../../src/features/conversation/contracts";
+import type { Contribution } from "../../src/plugins/contributions";
+import { IconSubtask } from "../../src/shared/design-system/icons";
 import { ChannelHeaderMenu } from "../../src/bundled/channels/ChannelHeaderMenu";
 // Real timeline and Virtua, with local data and no broker or live credentials.
 import { createRoot } from "react-dom/client";
-import { useState, useRef } from "react";
+import { useState, useRef, useMemo } from "react";
 import { ChannelTimeline } from "../../src/features/messages/ChannelTimeline";
 import { createRelaySession } from "../../src/features/relay/session";
 import { keypair, metadata, roster } from "../../src/features/relay/testing";
@@ -17,6 +23,12 @@ const titles = new URLSearchParams(location.search).has("thread-title");
 const gutter = new URLSearchParams(location.search).has("gutter");
 const splitDays = new URLSearchParams(location.search).has("split-days");
 const tailHistory = new URLSearchParams(location.search).has("tail-history");
+const api = new URLSearchParams(location.search).has("gutter-api");
+const noEntries: readonly never[] = [];
+const emptyContributions = {
+  snapshot: () => noEntries,
+  subscribe: () => () => {},
+};
 // Follows the system scheme, so its screenshots can show both themes.
 const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
@@ -59,6 +71,29 @@ function Fixture() {
   useKeyboardFocusVisibility();
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState<string>();
+  const [openedTask, setOpenedTask] = useState<string>();
+  const [pluginEnabled, setPluginEnabled] = useState(true);
+  const gutterMarks = useMemo<ContributionReader<GutterMark>>(() => {
+    const entries: readonly Contribution<GutterMark>[] = pluginEnabled
+      ? [
+          {
+            id: "task",
+            key: "example.tasks/task",
+            pluginId: "example.tasks",
+            revision: "one",
+            title: "Task",
+            matches: () => true,
+            badge: IconSubtask,
+            preview: ({ message }) => <p>Task preview: {message.content}</p>,
+            open: (message) => {
+              setOpenedTask(message.id);
+              return true;
+            },
+          },
+        ]
+      : [];
+    return { snapshot: () => entries, subscribe: () => () => {} };
+  }, [pluginEnabled]);
   const [rows, setRows] = useState<ChannelMessage[]>(
     titles
       ? [
@@ -147,6 +182,11 @@ function Fixture() {
       }}
     >
       <nav style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {api && (
+          <Button onClick={() => setPluginEnabled(false)}>
+            Disable gutter plugin
+          </Button>
+        )}
         {gutter && (
           <>
             <Button onClick={() => appearance?.setDensity("default")}>
@@ -226,6 +266,11 @@ function Fixture() {
           Prepend history
         </Button>
       </nav>
+      {openedTask && (
+        <output style={{ overflowWrap: "anywhere" }}>
+          Opened task {openedTask}
+        </output>
+      )}
       {opened && (
         <output style={{ overflowWrap: "anywhere" }}>
           Opened thread {opened}
@@ -233,6 +278,15 @@ function Fixture() {
       )}
       <div className={styles.thread} style={{ flex: 1 }}>
         <ChannelTimeline
+          {...(api
+            ? {
+                extensions: {
+                  tools: emptyContributions,
+                  inline: emptyContributions,
+                  gutterMarks,
+                },
+              }
+            : {})}
           transient
           viewer={viewer.pubkey}
           channelId="solo"

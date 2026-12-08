@@ -197,7 +197,7 @@ if that desktop app is up and running.
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview it, or click to
   show its title rows inline. **Collapse** or Escape closes the rows.
-  Command- or Control-click a single mark to open its thread directly.
+  Command- or Control-click a single mark to open it directly.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a
