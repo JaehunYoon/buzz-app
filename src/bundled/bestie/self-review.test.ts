@@ -925,37 +925,91 @@ it("takes a note it saved without seeing the result as its own, its lessons too,
   }
 });
 
-it("sends no lessons save when it is stopped while it records what it is about to save", async () => {
-  for (const stop of ["abort", "off"] as const) {
+it("sends no lessons save, and claims none, when it is stopped or its last read fails as it records what it is about to save", async () => {
+  const reply = () =>
+    answer({
+      lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+      watch: [],
+      suggestion: null,
+    });
+  // The note it would have saved.
+  const reference = relay(twoMistakes());
+  await runSelfReview(deps(reference, reply).deps);
+  const would = reference.lessons() ?? "";
+  expect(would).toContain(LESSON);
+  for (const stop of ["abort", "off", "read"] as const) {
     const r = relay(twoMistakes());
     let on = true;
-    const t = deps(
-      r,
-      () =>
-        answer({
-          lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
-          watch: [],
-          suggestion: null,
-        }),
-      { live: () => on },
-    );
+    const t = deps(r, reply, { live: () => on });
     const controller = new AbortController();
     const set = t.store.set.bind(t.store);
+    let recorded = false;
     vi.spyOn(t.store, "set").mockImplementation(
       async (...args: Parameters<typeof set>) => {
         if (/"writing"/.test(String(args[1]))) {
+          recorded = true;
           if (stop === "abort") controller.abort(new Error("Stopped"));
-          else on = false;
+          if (stop === "off") on = false;
         }
         return set(...args);
       },
     );
+    const read = r.access.lessons;
+    r.access.lessons = async (signal) => {
+      if (stop === "read" && recorded) throw new Error("Unreadable");
+      return read(signal);
+    };
     await expect(
       runSelfReview({ ...t.deps, signal: controller.signal }),
     ).rejects.toThrow();
     expect(r.write).not.toHaveBeenCalled();
     expect(r.lessons()).toBeNull();
+    // Nothing sent, nothing claimed: the owner saving those same bytes
+    // later, from a copy, keeps a note of their own.
+    expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
+    r.access.lessons = read;
+    on = true;
+    r.edit(would);
+    await expect(runSelfReview(t.deps)).resolves.toMatch(/someone else/);
+    expect(r.write).not.toHaveBeenCalled();
+    expect(r.lessons()).toBe(would);
   }
+});
+
+it("keeps a save it sent earlier, still unconfirmed, when it leaves before sending again", async () => {
+  const reply = () =>
+    answer({
+      lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+      watch: [],
+      suggestion: null,
+    });
+  const reference = relay(twoMistakes());
+  await runSelfReview(deps(reference, reply).deps);
+  const would = reference.lessons() ?? "";
+  const r = relay(twoMistakes());
+  const t = deps(r, reply);
+  // An earlier night sent that note and never saw it arrive.
+  const { cursor: _, ...record } = await loadRecord(t.store, agent.key);
+  const earlier = {
+    digest: await digest(would),
+    lessons: [{ text: LESSON, incidents: [], at: 0 }],
+  };
+  await saveRecord(t.store, agent.key, { ...record, writing: earlier });
+  const read = r.access.lessons;
+  let reads = 0;
+  r.access.lessons = async (signal) => {
+    if (++reads === 3) throw new Error("Unreadable");
+    return read(signal);
+  };
+  await expect(runSelfReview(t.deps)).rejects.toThrow("Unreadable");
+  expect(r.write).not.toHaveBeenCalled();
+  expect((await loadRecord(t.store, agent.key)).writing).toEqual(earlier);
+  // That earlier save arrives late: the note is still Self-review's.
+  r.access.lessons = read;
+  r.edit(would);
+  await freshWindow(t.store);
+  await expect(runSelfReview(t.deps)).resolves.not.toMatch(/someone else/);
+  expect((await loadRecord(t.store, agent.key)).written).toBe(true);
 });
 
 it("sends nothing over a note the owner saves while it records what it is about to save", async () => {

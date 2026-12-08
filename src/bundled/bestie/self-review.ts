@@ -674,23 +674,34 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
     if (checked && body !== saved && (body !== null || record.written)) {
       // Kept before it is sent, so a save whose result is lost, or a record
       // that doesn't save after it, is still known as Self-review's.
-      await saveRecord(store, key, {
-        ...record,
-        writing: {
-          digest: body === null ? null : await digest(body),
-          lessons: kept,
-        },
-      });
+      const intent = {
+        digest: body === null ? null : await digest(body),
+        lessons: kept,
+      };
+      await saveRecord(store, key, { ...record, writing: intent });
+      // Leaving before it sends, it takes that back: only a save it sent
+      // can make a note that reads as one Self-review's.
+      const unsent = async () => {
+        const stored = await loadRecord(store, key);
+        if (stored.writing?.digest === intent.digest)
+          await saveRecord(store, key, { ...stored, writing: record.writing });
+      };
       // Off, Remove or a stop while that saved sends nothing, nor does a
       // note the owner saved meanwhile, even with the same bytes: theirs
       // stays as they saved it, and the next review starts from it.
-      const latest = await access.lessons(signal);
-      fence((await loadRecord(store, key)).generation);
+      let latest: Awaited<ReturnType<typeof access.lessons>>;
+      try {
+        latest = await access.lessons(signal);
+        fence((await loadRecord(store, key)).generation);
+      } catch (error) {
+        await unsent().catch(() => undefined);
+        throw error;
+      }
       if (
         (latest?.body ?? null) !== saved ||
         latest?.createdAt !== current?.createdAt
       ) {
-        await saveRecord(store, key, { ...record, writing: undefined });
+        await unsent();
         return CHANGED;
       }
       try {
