@@ -343,6 +343,9 @@ async function nativeImports(
             "export function apply() {}"
           );
         if (command === "credential_pairing_communities") return;
+        // Deleting a plugin first checks the protection defaults it may hold.
+        if (command === "app_agent_protection_defaults")
+          return { revision: 0, defaults: null };
         // A journey can also have a downloaded Buzz update ready to install.
         if (window.appUpdate) {
           if (command === "plugin:app|version") return "1.0.0";

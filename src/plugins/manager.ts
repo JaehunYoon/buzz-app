@@ -296,14 +296,24 @@ export function createPluginManager(
   // Set by agents: what each plugin protects, released before it's deleted.
   let protection: RemovalProtection | undefined;
   const change = async (action: ManagementAction, id: string) => {
-    if (action === "remove" && protection && !busy && !closed)
+    if (action === "remove" && protection && !busy && !closed) {
+      // Holds busy so no other edit starts between the release and the delete;
+      // the release can take longer than update's timeout.
+      busy = true;
+      changes++;
+      error = null;
+      publish();
       try {
         await protection.release(id);
       } catch (reason) {
         error = `Plugin not deleted: ${reason instanceof Error ? reason.message : String(reason)}`;
-        publish();
         return false;
+      } finally {
+        busy = false;
+        changes++;
+        publish();
       }
+    }
     return update(() => storage.changePlugin(action, id));
   };
   const requests = createPluginRequests({

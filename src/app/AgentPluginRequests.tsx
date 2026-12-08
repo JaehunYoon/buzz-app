@@ -251,7 +251,7 @@ function ChangeReview({
     return (
       <AlertDialog
         title={`Delete ${name}?`}
-        description={`Requested by ${request.requester.name}. Removes this plugin and its rollback history from Buzz. You can install it again later.${protection}`}
+        description={`Requested by ${request.requester.name}. Removes this plugin and its rollback history from Buzz. You can install it again later.${protection ?? ""}`}
         pending={working}
         initialFocus={cancel}
         finalFocus={returnFocus}
@@ -263,7 +263,7 @@ function ChangeReview({
             </Button>
             <Button
               variant="destructive"
-              disabled={working || !plugin}
+              disabled={working || !plugin || protection === undefined}
               onClick={() => void confirm()}
             >
               Delete plugin

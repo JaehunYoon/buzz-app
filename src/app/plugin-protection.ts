@@ -11,26 +11,33 @@ export function protectionNotice(names: readonly string[]) {
   return ` It protects ${list}. Deleting it removes their protection, so they run without security checks.`;
 }
 
-/** What plugin `id` protects while its delete confirmation is open. */
+/** What plugin `id` protects while its delete confirmation is open, or
+ * `undefined` until that is known, so the delete waits for the warning. */
 export function useProtectionNotice(
   plugins: PluginManager,
   id: string,
   open: boolean,
 ) {
-  const [names, setNames] = useState<readonly string[]>([]);
+  const [notice, setNotice] = useState<string>();
   useEffect(() => {
-    setNames([]);
     if (!open) return;
     let current = true;
-    plugins.protects?.(id).then(
-      (next) => {
-        if (current) setNames(next);
+    // Mocks without protection have nothing to name.
+    (plugins.protects?.(id) ?? Promise.resolve([])).then(
+      (names) => {
+        if (current) setNotice(protectionNotice(names));
       },
-      () => {},
+      (reason) => {
+        if (current)
+          setNotice(
+            ` Buzz couldn’t check which agents it protects: ${reason instanceof Error ? reason.message : String(reason)}`,
+          );
+      },
     );
     return () => {
       current = false;
+      setNotice(undefined);
     };
   }, [plugins, id, open]);
-  return protectionNotice(names);
+  return notice;
 }

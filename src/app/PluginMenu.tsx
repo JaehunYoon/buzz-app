@@ -200,7 +200,7 @@ export function PluginMenu({
       {confirmDelete && (
         <AlertDialog
           title={`Delete ${plugin.manifest.name}?`}
-          description={`Removes this plugin and its rollback history from Buzz. You can install it again later.${protection}`}
+          description={`Removes this plugin and its rollback history from Buzz. You can install it again later.${protection ?? ""}`}
           pending={busy || deleting}
           finalFocus={deleteTrigger}
           initialFocus={cancelDelete}
@@ -216,7 +216,7 @@ export function PluginMenu({
               </Button>
               <Button
                 variant="destructive"
-                disabled={busy || deleting}
+                disabled={busy || deleting || protection === undefined}
                 onClick={async () => {
                   if (busy || deleting) return;
                   setDeleting(true);

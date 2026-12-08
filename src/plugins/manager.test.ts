@@ -274,6 +274,28 @@ it("deletes a plugin only once what it protects has been released", async () => 
   expect(release).toHaveBeenCalledTimes(2);
 });
 
+it("holds other plugin edits until a delete's release and delete finish", async () => {
+  const { plugins, installation } = harness();
+  await vi.advanceTimersByTimeAsync(0);
+  let released = () => {};
+  plugins.protectRemoval({
+    protects: async () => [],
+    release: () =>
+      new Promise<void>((resolve) => {
+        released = resolve;
+      }),
+  });
+  const removing = plugins.change("remove", "example");
+  expect(plugins.snapshot().busy).toBe(true);
+  await expect(plugins.change("disable", "example")).resolves.toBe(false);
+  released();
+  await expect(removing).resolves.toBe(true);
+  expect(installation.changePlugin).toHaveBeenCalledExactlyOnceWith(
+    "remove",
+    "example",
+  );
+});
+
 it("prevents overlapping edits and exposes their failure without dropping configuration", async () => {
   const change = vi.fn(async () => {
     throw new Error("Write failed");
