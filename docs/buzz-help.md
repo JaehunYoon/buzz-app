@@ -365,7 +365,7 @@ if that desktop app is up and running.
 
 Huddles need the desktop app. Use the headphone button in a channel or DM, or start a Huddle from a thread. Before starting, use **Transcription by default** to set your own initial setting and suggest a choice to people joining. Each participant chooses whether to transcribe their microphone. Typed chat and enabled transcripts post in the original conversation. In channels, they appear in a thread on the Huddle card or in the thread where the Huddle started. People with access to that conversation can read the messages. The Huddle ends when the last person leaves.
 
-Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. When Buzz can verify the transcript destination, the join prompt shows a **Transcribe my audio** toggle that starts at the host’s suggested setting. Joining from the separate incoming-call window leaves your microphone transcription off. If you have no speech-to-text provider set up, Buzz hides the transcription controls and you can still start or join the Huddle.
+Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. When Buzz can verify the transcript destination, the join prompt’s **Transcribe my audio and post in …** toggle names the transcript destination and starts at the host’s suggested setting. Joining from the separate incoming-call window leaves your microphone transcription off. If you have no speech-to-text provider set up, Buzz hides the transcription controls and you can still start or join the Huddle.
 
 Voice-enabled Codex and Goose agents can join Huddles.
 Use the Huddle member controls to add people or agents already in the

@@ -30,7 +30,7 @@ export function HuddleJoinDialog({
   return (
     <AlertDialog
       title="Join Huddle?"
-      description={`With transcription on, Buzz sends your microphone audio to your speech-to-text provider and posts your transcript to ${destination}.`}
+      description="With transcription on, Buzz sends your microphone audio to your speech-to-text provider."
       initialFocus={cancel}
       finalFocus={
         returnFocus &&
@@ -52,7 +52,7 @@ export function HuddleJoinDialog({
       }
     >
       <Switch
-        label="Transcribe my audio"
+        label={`Transcribe my audio and post in ${destination}`}
         checked={transcribe}
         onCheckedChange={setTranscribe}
       />

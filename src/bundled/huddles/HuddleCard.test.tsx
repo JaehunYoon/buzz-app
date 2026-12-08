@@ -182,13 +182,9 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
       expect(
         await screen.findByRole("alertdialog", { name: "Join Huddle?" }),
       ).toBeTruthy();
-      expect(
-        screen.getByText(
-          /speech-to-text provider.*original conversation in Parent/,
-        ),
-      ).toBeTruthy();
+      expect(screen.getByText(/speech-to-text provider/)).toBeTruthy();
       const toggle = screen.getByRole("switch", {
-        name: "Transcribe my audio",
+        name: "Transcribe my audio and post in the original conversation in Parent",
       });
       expect(toggle.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(toggle);
@@ -203,7 +199,7 @@ it.each([-3603, -3602, -3601, 86400, -91, -90, -89, -60, -45, -30, -1, 0, 1])(
       verify.mockResolvedValue(offPolicy);
       fireEvent.click(screen.getByRole("button", { name: "Join" }));
       const offToggle = await screen.findByRole("switch", {
-        name: "Transcribe my audio",
+        name: "Transcribe my audio and post in the original conversation in Parent",
       });
       expect(offToggle.getAttribute("aria-checked")).toBe("false");
       fireEvent.click(offToggle);

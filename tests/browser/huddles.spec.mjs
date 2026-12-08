@@ -1858,7 +1858,9 @@ test("transcription stays in sync between the call and main window controls", as
     .click();
   const joinDialog = page.getByRole("alertdialog", { name: "Join Huddle?" });
   await expect(
-    joinDialog.getByRole("switch", { name: "Transcribe my audio" }),
+    joinDialog.getByRole("switch", {
+      name: "Transcribe my audio and post in the original conversation in Design",
+    }),
   ).not.toBeChecked();
   await joinDialog.getByRole("button", { name: "Join Huddle" }).click();
   const capsule = page.getByRole("group", {
