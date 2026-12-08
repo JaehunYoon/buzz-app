@@ -96,6 +96,7 @@ function createQueue(session: RelaySession) {
             existing.interrupted = false;
             existing.restored = true;
             existing.recoveredSend = true;
+            existing.resumeCancelled = true;
             delete existing.error;
           }
           return existing;
@@ -1190,6 +1191,8 @@ function createQueue(session: RelaySession) {
         entry.interrupted = false;
         entry.restored = true;
         entry.recoveredSend = true;
+        // Only its own Send sends it, not a later Resume.
+        entry.resumeCancelled = true;
         delete entry.error;
         entries = [...entries];
         emit();

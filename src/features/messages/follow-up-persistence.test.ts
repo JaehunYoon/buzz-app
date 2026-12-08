@@ -705,6 +705,20 @@ it("shows another window's recovery without a reload", async () => {
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
+it("holds a recovered row through Resume until its own Send", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  restarted.finish();
+  restarted.queue.resumeAfter(agent, { original: "chat" });
+  restarted.work("original", "working");
+  restarted.work("original", "done");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(restarted.send).not.toHaveBeenCalled();
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ id, restored: true });
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+});
+
 it("finishes a recover that another window already made", async () => {
   const { restarted, id } = await interruptedRow();
   followUpStorage(scope).sending(id, false);
