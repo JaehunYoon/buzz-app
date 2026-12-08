@@ -27,6 +27,7 @@ import {
 } from "./wake-ledger";
 import {
   localStore,
+  mergeRestoredRetryFences,
   savedKeys,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
@@ -143,7 +144,8 @@ export const MOVED_KEY = "buzz.agents.state-moved.v1";
  * localStorage are the newer copy and replace what agent storage has. After
  * it, agent storage is the full copy: agent keys in localStorage come from a
  * start that could not use agent storage and began with none, so they fill
- * in only keys agent storage does not have. Agent keys leave localStorage
+ * in keys agent storage does not have and reconcile durable wake state.
+ * Agent keys leave localStorage
  * only once every one is saved; if agent storage cannot be read, a copy
  * fails, or this takes longer than `timeoutMs`, the app uses localStorage
  * until the next start. */
@@ -182,7 +184,10 @@ export async function loadAgentStorage(
       const value = local.getItem(key);
       const saved = storage.get(key);
       if (value === null || saved === value) continue;
-      if (await mergeTimerCheckpoint(storage, key, value)) {
+      if (
+        (await mergeRestoredRetryFences(storage, key, value)) ||
+        (await mergeTimerCheckpoint(storage, key, value))
+      ) {
         copied.push(key);
         continue;
       }

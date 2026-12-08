@@ -316,6 +316,52 @@ function mergeRetryFences(
   };
 }
 
+export async function mergeRestoredRetryFences(
+  storage: AgentStore,
+  key: string,
+  value: string,
+) {
+  if (!key.startsWith(TIMER_RETRY_FENCES_PREFIX)) return false;
+  const fallback = readRetryFences(value);
+  if (!fallback) return false;
+  const restoredId = (native: unknown, local: unknown) =>
+    typeof local !== "string" || local === native
+      ? native
+      : typeof native === "string"
+        ? newGeneration()
+        : local;
+  let held = await storage.read(key);
+  while (true) {
+    const native = readRetryFences(held) ?? {};
+    // Different IDs describe independent cancellations. Keep both copies'
+    // prepared retries fenced out by giving that scope a fresh ID.
+    const global = restoredId(
+      native.timerRetryCancellationId,
+      fallback.timerRetryCancellationId,
+    );
+    const interests = { ...native.interestPauseIds };
+    for (const [slug, local] of Object.entries(
+      fallback.interestPauseIds ?? {},
+    )) {
+      const id = restoredId(interests[slug], local);
+      if (typeof id === "string") interests[slug] = id;
+    }
+    const merged = JSON.stringify({
+      ...(typeof global === "string" && { timerRetryCancellationId: global }),
+      ...((native.interestPauseIds || Object.keys(interests).length) && {
+        interestPauseIds: interests,
+      }),
+    });
+    if (merged === held) return true;
+    if (!storage.compareAndSwap) {
+      await storage.set(key, merged);
+      return true;
+    }
+    held = await storage.compareAndSwap(key, held, merged);
+    if (held === merged) return true;
+  }
+}
+
 function withRetryFences(record: AgentRecord, text: string | null) {
   const saved = readRetryFences(text);
   if (!saved) return record;

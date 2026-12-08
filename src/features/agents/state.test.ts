@@ -5,11 +5,25 @@ import {
   loadAgentStorage,
   MOVED_KEY,
 } from "./state";
-import { storeMemo } from "./store";
+import {
+  cancelTimerReservations,
+  readSavedRecord,
+  setAttention,
+  storeMemo,
+  writeRecord,
+  type AgentRecord,
+} from "./store";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams, teamSources } from "./team-config";
 import { TeamMoves } from "./team-migration";
-import { stateOf, WAKE_PREFIX, WakeLedger, wakeId } from "./wake-ledger";
+import {
+  stateOf,
+  timerRetryCurrent,
+  timerRetryInterestPauseId,
+  WAKE_PREFIX,
+  WakeLedger,
+  wakeId,
+} from "./wake-ledger";
 
 const files = (items: Record<string, string> = {}) => {
   const saved = new Map(Object.entries(items));
@@ -125,6 +139,120 @@ it("keeps the moved state when a later start without agent storage saves", async
   expect(native.saved.get("buzz.claude-code.sessions.v1")).toBe("all sessions");
   expect(local.length).toBe(0);
 });
+
+it.each(["Attention", "Interest"] as const)(
+  "keeps a retry cancelled by %s when native storage returns",
+  async (setting) => {
+    const agent = "a".repeat(64);
+    const local = memoryStorage();
+    const disk = files();
+    const native = {
+      ...disk,
+      compareAndSwap: async (
+        key: string,
+        expected: string | null,
+        value: string,
+      ) => {
+        const held = disk.saved.get(key) ?? null;
+        if (held !== expected) return held;
+        disk.saved.set(key, value);
+        return value;
+      },
+    };
+    const storage = await loadAgentStorage(local, native);
+    const interest = { type: "interest", instructions: "Check in." } as const;
+    const primary = "interest/default";
+    const other = "interest/other";
+    const base: AgentRecord = { pubkey: agent, attention: {}, config: {} };
+    const pauseAndResume = (record: AgentRecord, slug: string, at: number) =>
+      setAttention(
+        setAttention(record, slug, { ...interest, paused: true }, at),
+        slug,
+        interest,
+        at + 1,
+      );
+    const saved = cancelTimerReservations(
+      pauseAndResume(pauseAndResume(base, other, 1), primary, 2),
+    );
+    await writeRecord(storage, saved);
+    const timer = {
+      type: "timer",
+      interest_id: "default",
+      prompt: "Check in.",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 3,
+      max_occurrences: 1,
+      expires_at: null,
+    } as const;
+    const retry = {
+      v: 1,
+      agent,
+      occurrence: "retry:check",
+      anchor: { id: agent, at: 3 },
+      route: {},
+      retryOf: "original",
+      at: 3,
+      timer: {
+        slug: "watch/tick",
+        generation: "schedule",
+        n: 1,
+        armedAt: 3,
+        nextDue: 63,
+        revision: "revision",
+        content: { timer },
+      },
+      timerRetryCancellationId: saved.timerRetryCancellationId ?? null,
+      timerRetryInterestPauseId: timerRetryInterestPauseId(saved, timer),
+    } as const;
+    expect(timerRetryCurrent(retry, saved)).toBe(true);
+    await new WakeLedger(storage).prepare(retry);
+
+    native.load.mockRejectedValueOnce(new Error("denied"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fallback = await loadAgentStorage(local, native);
+    error.mockRestore();
+    const { interestPauseIds: _, ...fallbackRecord } = setAttention(
+      base,
+      primary,
+      interest,
+      3,
+    );
+    const cancelled =
+      setting === "Attention"
+        ? cancelTimerReservations(fallbackRecord)
+        : pauseAndResume(fallbackRecord, primary, 4);
+    await writeRecord(fallback, cancelled, fallbackRecord);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const restored = await loadAgentStorage(local, native);
+    warn.mockRestore();
+    const record = await readSavedRecord(restored, agent);
+    const [entry] = await new WakeLedger(restored).load(agent);
+    if (!record || !entry?.record || !("timer" in entry.record))
+      throw new Error("Expected native settings and prepared timer retry");
+    expect(timerRetryCurrent(entry.record, record)).toBe(false);
+    expect(record.interestPauseIds?.[other]).toBe(
+      saved.interestPauseIds?.[other],
+    );
+    expect(
+      record.timerRetryCancellationId === saved.timerRetryCancellationId,
+    ).toBe(setting === "Interest");
+    expect(
+      record.interestPauseIds?.[primary] === saved.interestPauseIds?.[primary],
+    ).toBe(setting === "Attention");
+    const otherCopyRetry = {
+      ...retry,
+      timerRetryCancellationId:
+        cancelled.timerRetryCancellationId ?? retry.timerRetryCancellationId,
+      timerRetryInterestPauseId:
+        cancelled.interestPauseIds?.[primary] ??
+        retry.timerRetryInterestPauseId,
+    };
+    expect(timerRetryCurrent(otherCopyRetry, record)).toBe(false);
+    expect(local.length).toBe(0);
+  },
+);
 
 it("keeps synced team rosters a start without agent storage saved", async () => {
   const local = memoryStorage();
