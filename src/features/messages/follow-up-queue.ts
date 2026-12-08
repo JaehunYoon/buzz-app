@@ -153,6 +153,9 @@ function createQueue(session: RelaySession) {
           if (saved.held && !existing.recoveredSend) {
             existing.recoveredSend = true;
             existing.resumeCancelled = true;
+            // A Send deferred here before another window recovered it.
+            requested.delete(existing.id);
+            passing.delete(existing.id);
           }
           return existing;
         }
