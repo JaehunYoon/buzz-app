@@ -343,6 +343,7 @@ mod platform {
         let capture_id = CAPTURES.fetch_add(1, Ordering::SeqCst) + 1;
         let current = move || CAPTURES.load(Ordering::SeqCst) == capture_id;
         std::thread::spawn(move || {
+            let mut error = String::new();
             for _ in 0..10 {
                 // Let a burst of device changes settle.
                 std::thread::sleep(Duration::from_millis(150));
@@ -364,18 +365,19 @@ mod platform {
                     }
                     return;
                 };
-                let failed = result.is_err();
+                let failed = result.as_ref().err().cloned();
                 let previous = std::mem::replace(&mut held.engine, result.ok().flatten());
                 drop(holder);
                 if let Some(previous) = previous {
                     stop_capture(&previous);
                 }
-                if !failed {
+                let Some(failed) = failed else {
                     return;
-                }
+                };
+                error = failed;
                 std::thread::sleep(Duration::from_millis(850));
             }
-            eprintln!("headset mute gestures are unavailable: no input capture");
+            eprintln!("headset mute gestures are unavailable: {error}");
         });
     }
 
