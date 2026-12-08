@@ -17,7 +17,7 @@ import { ThreadIcon } from "../../shared/design-system/icons";
 import { avatarMedia } from "../../shared/avatar-source";
 import { formatFullTimestamp, formatTime } from "../../shared/datetime";
 import { useMessageDensity } from "../../shared/theme/message-density";
-import { plainText } from "../markdown/plain-text";
+import { threadTitleText } from "./thread-title-line";
 import styles from "./GutterMarkRun.module.css";
 
 /** Text boxes at the edge of a compact row, rather than its full-width block.
@@ -96,7 +96,7 @@ export function GutterMarkRun({
       row.authorId,
       profiles.get(row.authorId)?.name ?? row.authorId.slice(0, 10),
     );
-  const title = (row: ChannelMessage) => plainText(row.content, { limit: 280 });
+  const title = (row: ChannelMessage) => threadTitleText(row.content);
   const groups = compact
     ? [{ side: "right" as const, rows }]
     : [
@@ -132,13 +132,12 @@ export function GutterMarkRun({
       }
       return next;
     };
-    let applied = appliedGap.current;
     const update = () => {
       if (expanded) return;
       before = watch(before, find(previousId));
       after = watch(after, find(nextId));
       const y = node.getBoundingClientRect().top;
-      const total = applied.before + applied.after;
+      const total = appliedGap.current.before + appliedGap.current.after;
       const result = { ...emptyGap };
       for (const side of sides.split(",") as ("left" | "right")[]) {
         const faceEdge = (row: HTMLElement | undefined, last: boolean) => {
@@ -176,7 +175,6 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
-      applied = result;
       appliedGap.current = result;
       setGap((current) =>
         Object.keys(result).every(
@@ -219,12 +217,13 @@ export function GutterMarkRun({
   const first = rows[0],
     last = rows.at(-1);
   if (!first || !last) return null;
+  const updatesLabel = `${rows.length} ${rows.length === 1 ? "update" : "updates"}`;
   return (
     <section
       aria-label="Thread updates"
       ref={root}
       className={styles.run}
-      data-gutter-run={rows[0]?.id}
+      data-gutter-run={first.id}
       data-expanded={expanded || undefined}
       style={
         {
@@ -286,8 +285,7 @@ export function GutterMarkRun({
                   opener.current = event.currentTarget;
                   setPreview(undefined);
                   if ((event.metaKey || event.ctrlKey) && items.length === 1) {
-                    const row = item;
-                    onOpenThread?.(row.id, row.id);
+                    onOpenThread?.(item.id, item.id);
                     return;
                   }
                   onToggle();
@@ -356,15 +354,11 @@ export function GutterMarkRun({
         );
       })}
       {expanded && (
-        <section
-          id={trayId}
-          className={styles.tray}
-          aria-label={`${rows.length} ${rows.length === 1 ? "update" : "updates"}`}
-        >
+        <section id={trayId} className={styles.tray} aria-label={updatesLabel}>
           <div className={styles.trayHeader}>
             <span>
-              {rows.length} {rows.length === 1 ? "update" : "updates"} ·{" "}
-              {formatTime(first.createdAt)}–{formatTime(last.createdAt)}
+              {updatesLabel} · {formatTime(first.createdAt)}–
+              {formatTime(last.createdAt)}
             </span>
             <Button size="xs" variant="ghost" onClick={collapse}>
               Collapse

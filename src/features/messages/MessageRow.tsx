@@ -1,4 +1,4 @@
-import { isThreadTitleLine } from "./thread-title-line";
+import { isThreadTitleLine, threadTitleText } from "./thread-title-line";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import {
@@ -105,7 +105,6 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
-import { plainText } from "../markdown/plain-text";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -2382,7 +2381,7 @@ function ThreadTitleRow(props: MessageRowProps) {
     row.authorId,
     props.profile?.name ?? row.authorId.slice(0, 10),
   );
-  const title = titleText(row.content);
+  const title = threadTitleText(row.content);
   return (
     <FullMessageRow
       {...props}
@@ -2489,12 +2488,6 @@ function ThreadTitleRow(props: MessageRowProps) {
       )}
     />
   );
-}
-
-/** A thread title as one line of text, Markdown flattened and spoilers
- * hidden as notifications show them; empty when nothing would show. */
-function titleText(content: string) {
-  return plainText(content, { limit: 280 });
 }
 
 // Subscribe only for mounted thread buttons. Evidence and reading remain session-owned;

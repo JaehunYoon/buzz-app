@@ -10,7 +10,7 @@ export function isThreadTitleLine(
   return (
     !!row.threadTitle &&
     !/[\r\n]/.test(row.content.trim()) &&
-    !!plainText(row.content, { limit: 280 }) &&
+    !!threadTitleText(row.content) &&
     !row.threadRootId &&
     (startsThreads || row.replyCount > 0) &&
     row.delivery !== "failed" &&
@@ -26,4 +26,9 @@ export function isThreadTitleLine(
     !row.membership &&
     !row.huddle
   );
+}
+
+/** One notification-style title: Markdown flattened and spoilers hidden. */
+export function threadTitleText(content: string) {
+  return plainText(content, { limit: 280 });
 }

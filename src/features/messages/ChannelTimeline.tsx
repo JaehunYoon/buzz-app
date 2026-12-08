@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { findMessageRenderer } from "../conversation/MessageBody";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { isThreadTitleLine } from "./thread-title-line";
 import { useThreadTitlePresentation } from "./thread-title-preference";
@@ -880,13 +881,7 @@ function Timeline({
             chronologicalRows,
             (row) =>
               isThreadTitleLine(row, startsThreads) &&
-              !titleRenderers.some((renderer) => {
-                try {
-                  return renderer.matches(row);
-                } catch {
-                  return false;
-                }
-              }),
+              !findMessageRenderer(titleRenderers, row),
             newMessageBoundaryId,
           )
         : [],
