@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
@@ -74,7 +75,7 @@ it("lets the lowest order claim a link ahead of the default card", () => {
   expect(screen.queryByText("web https://special.example/")).toBeNull();
 });
 
-it("folds a sent message past one card and opens links through the host", () => {
+it("opens a sent message's other cards in a popover that closes once one opens", async () => {
   const onOpenLink = vi.fn(() => true);
   const urls = [1, 2, 3, 4, 5].map((n) => `https://${n}.example/`);
   render(
@@ -92,8 +93,12 @@ it("folds a sent message past one card and opens links through the host", () => 
     screen.getByRole("button", { name: "web https://5.example/" }),
   );
   expect(onOpenLink).toHaveBeenCalledWith("https://5.example/");
-  fireEvent.click(screen.getByRole("button", { name: "Show fewer previews" }));
-  expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(1);
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: /^web/ })).toHaveLength(1),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Show fewer previews" }),
+  ).toBeNull();
 });
 
 it("lets a card open its plugin's own target while its link opens as before", () => {

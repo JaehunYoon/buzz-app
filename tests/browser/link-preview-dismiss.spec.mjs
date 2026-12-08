@@ -26,10 +26,19 @@ test("an author removes one link preview with a single edit that does not mark t
   const row = rowOf(page, message);
   await signIn(page);
 
+  // The second card waits in the popover, removable there too.
   const cards = row.locator("[data-tracker-card]");
-  await expect(cards).toHaveCount(2);
+  await expect(cards).toHaveCount(1);
+  const more = page.getByRole("dialog", { name: "More link previews" });
+  await row.getByRole("button", { name: "Show 1 more preview" }).click();
+  await expect(more.locator("[data-tracker-card]")).toHaveText(/ENG-2/);
+  await expect(
+    more.getByRole("button", { name: "Remove preview" }),
+  ).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveCount(0);
   const removals = row.getByRole("button", { name: "Remove preview" });
-  await expect(removals).toHaveCount(2);
+  await expect(removals).toHaveCount(1);
 
   await removals.first().click();
 
@@ -102,9 +111,12 @@ test("someone else's message shows link previews without a remove button", async
   const row = rowOf(page, message);
   await signIn(page);
 
-  await expect(row.locator("[data-tracker-card]")).toHaveCount(2);
-  await expect(row.getByRole("button", { name: "Remove preview" })).toHaveCount(
-    0,
-  );
+  await expect(row.locator("[data-tracker-card]")).toHaveCount(1);
+  await row.getByRole("button", { name: "Show 1 more preview" }).click();
+  const more = page.getByRole("dialog", { name: "More link previews" });
+  await expect(more.locator("[data-tracker-card]")).toHaveCount(1);
+  await expect(
+    page.getByRole("button", { name: "Remove preview" }),
+  ).toHaveCount(0);
   expect(edits(app)).toHaveLength(0);
 });

@@ -60,3 +60,7 @@ html[data-keyboard-navigation] .setup:focus-visible {
   line-height: var(--text-caption--line-height);
   color: var(--text-subtle);
 }
+.more {
+  display: flex;
+  flex-direction: column;
+}

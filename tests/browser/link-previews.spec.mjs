@@ -41,13 +41,17 @@ test("link previews draw web cards below messages and let a plugin claim its own
     const heights = () =>
       page.evaluate(() => window.linkPreviewFixture.heights);
     expect(await heights()).toHaveLength(1);
+    // A sent message's other cards open in a popover over the timeline.
+    const more = page.getByRole("dialog", { name: "More link previews" });
     await first.getByRole("button", { name: "Show 1 more preview" }).click();
-    await expect(first.locator("[data-tracker-card]")).toHaveText(
+    await expect(more.locator("[data-tracker-card]")).toHaveText(
       "Tracker issue 42 · In progress",
     );
     await expect(
-      first.getByRole("link", { name: /tracker\.example\.com/ }),
+      more.getByRole("link", { name: /tracker\.example\.com/ }),
     ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(more).toHaveCount(0);
 
     const second = rows.nth(1);
     await second.getByRole("button", { name: "Show 1 more preview" }).click();
@@ -55,9 +59,12 @@ test("link previews draw web cards below messages and let a plugin claim its own
       second.getByRole("link", { name: /Docs reached through a redirect/ }),
     ).toBeVisible();
     await expect(
-      second.getByRole("link", { name: /evil\.example\.com\// }),
+      more.getByRole("link", { name: /evil\.example\.com\// }),
     ).toBeVisible();
-    await expect(second.getByRole("link")).toHaveCount(2);
+    await expect(second.getByRole("link")).toHaveCount(1);
+    await expect(more.getByRole("link")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(more).toHaveCount(0);
     const asked = await page.evaluate(() => window.linkPreviewFixture.asked);
     expect(asked).not.toContain("https://quiet.example.com/");
     expect(asked).not.toContain("https://code.example.com/");
@@ -96,8 +103,11 @@ test("link previews draw web cards below messages and let a plugin claim its own
     const third = rows.nth(3);
     await expect(third.getByRole("link")).toHaveCount(1);
     await third.getByRole("button", { name: "Show 4 more previews" }).click();
-    await expect(third.getByRole("link")).toHaveCount(5);
-    await third.getByRole("button", { name: "Show fewer previews" }).click();
+    await expect(more.getByRole("link")).toHaveCount(4);
+    await expect(more.getByRole("link").first()).toBeFocused();
+    // Clicking away closes it; the row never grew.
+    await page.mouse.click(5, 5);
+    await expect(more).toHaveCount(0);
     await expect(third.getByRole("link")).toHaveCount(1);
 
     // On a narrow card, the site name and then the subdomains give way, but
@@ -212,9 +222,11 @@ test("link previews draw web cards below messages and let a plugin claim its own
     await popup.close();
 
     await page.getByRole("button", { name: "Disable tracker plugin" }).click();
+    await first.getByRole("button", { name: "Show 1 more preview" }).click();
     await expect(
-      first.getByRole("link", { name: /Page at tracker\.example\.com/ }),
+      more.getByRole("link", { name: /Page at tracker\.example\.com/ }),
     ).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Disable link previews" }).click();
     await expect(page.locator("[data-link-previews]")).toHaveCount(0);
     const launchReads = () =>
@@ -232,7 +244,9 @@ test("link previews draw web cards below messages and let a plugin claim its own
     expect(await launchReads()).toBe(2);
     await page.getByRole("button", { name: "Enable tracker plugin" }).click();
     await page.getByRole("button", { name: "Toggle theme" }).click();
-    await expect(first.locator("[data-tracker-card]")).toBeVisible();
+    await first.getByRole("button", { name: "Show 1 more preview" }).click();
+    await expect(more.locator("[data-tracker-card]")).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(launch).toBeVisible();
   } finally {
     await server.close();

@@ -21,12 +21,18 @@ import type {
 } from "../conversation/contracts";
 import { useTargetOpener } from "../conversation/opener";
 import { Button } from "../../shared/design-system/ui/Button";
+import {
+  PopoverPopup,
+  PopoverRoot,
+  PopoverTrigger,
+} from "../../shared/design-system/ui/Popover";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
 
-/** A sent message shows one card before the rest fold behind one button, so
- * a message with several links doesn't become a stack of cards. */
+/** A sent message shows one card. The rest open in a popover over the
+ * timeline, which closes on its own when the reader opens one or looks away,
+ * so a message with several links never grows into a stack of cards. */
 export const FOLD_AFTER = 1;
 /** A draft shows more, so its author can see and remove cards before sending. */
 export const DRAFT_FOLD_AFTER = 3;
@@ -151,6 +157,8 @@ export function LinkPreviews({
     registry?.snapshot ?? noSnapshot,
   );
   const [open, setOpen] = useState(false);
+  const [more, setMore] = useState(false);
+  const moreList = useRef<HTMLDivElement>(null);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -238,9 +246,66 @@ export function LinkPreviews({
     root.focus({ preventScroll: true });
   });
   if (!registry || !matched.length) return null;
-  const foldAfter = messageId === undefined ? DRAFT_FOLD_AFTER : FOLD_AFTER;
-  const shown = open ? cards : cards.slice(0, foldAfter);
+  const draft = messageId === undefined;
+  const foldAfter = draft ? DRAFT_FOLD_AFTER : FOLD_AFTER;
+  const shown = open && draft ? cards : cards.slice(0, foldAfter);
   const hidden = cards.length - shown.length;
+  const renderCard = (
+    { url, at, renderer, status }: (typeof cards)[number],
+    onOpened?: () => void,
+  ) => {
+    const key = contributionKey(renderer);
+    const section = sectionOf.get(renderer);
+    if (status === "needs-setup" && settings && section) {
+      return (
+        <LinkPreviewSetup
+          key={`setup:${key}:${url}`}
+          url={url}
+          title={renderer.title}
+          onFocusedRemoval={() => {
+            focusLost.current = true;
+          }}
+          onOpenSettings={() => {
+            if (
+              registry.snapshot().includes(renderer) &&
+              settings.has(section)
+            ) {
+              onOpened?.();
+              settings.open(section);
+            }
+          }}
+        />
+      );
+    }
+    return (
+      <ContributionBoundary
+        key={`${key}:${url}`}
+        fallback={null}
+        resetIdentity={key}
+      >
+        <LinkPreviewCard
+          url={url}
+          messageId={messageId}
+          registry={registry}
+          renderer={renderer}
+          open={() => {
+            const opened =
+              live.current && registry.snapshot().includes(renderer)
+                ? onOpenLink(url)
+                : false;
+            if (opened) onOpened?.();
+            return opened;
+          }}
+          dismiss={
+            dismissLink && at !== undefined
+              ? () => dismissLink({ url, at })
+              : undefined
+          }
+        />
+      </ContributionBoundary>
+    );
+  };
+  const moreLabel = `Show ${hidden} more ${hidden === 1 ? "preview" : "previews"}`;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
     <div
@@ -253,64 +318,44 @@ export function LinkPreviews({
       tabIndex={-1}
       data-link-previews={cards.length ? "" : undefined}
     >
-      {shown.map(({ url, at, renderer, status }) => {
-        const key = contributionKey(renderer);
-        const section = sectionOf.get(renderer);
-        if (status === "needs-setup" && settings && section) {
-          return (
-            <LinkPreviewSetup
-              key={`setup:${key}:${url}`}
-              url={url}
-              title={renderer.title}
-              onFocusedRemoval={() => {
-                focusLost.current = true;
-              }}
-              onOpenSettings={() => {
-                if (
-                  registry.snapshot().includes(renderer) &&
-                  settings.has(section)
-                )
-                  settings.open(section);
-              }}
-            />
-          );
-        }
-        return (
-          <ContributionBoundary
-            key={`${key}:${url}`}
-            fallback={null}
-            resetIdentity={key}
-          >
-            <LinkPreviewCard
-              url={url}
-              messageId={messageId}
-              registry={registry}
-              renderer={renderer}
-              open={() =>
-                live.current && registry.snapshot().includes(renderer)
-                  ? onOpenLink(url)
-                  : false
-              }
-              dismiss={
-                dismissLink && at !== undefined
-                  ? () => dismissLink({ url, at })
-                  : undefined
-              }
-            />
-          </ContributionBoundary>
-        );
-      })}
-      {(hidden > 0 || (open && cards.length > foldAfter)) && (
+      {shown.map((card) => renderCard(card))}
+      {draft && (hidden > 0 || (open && cards.length > foldAfter)) && (
         <Button
           variant="ghost"
           size="sm"
           type="button"
           onClick={() => setOpen((value) => !value)}
         >
-          {open
-            ? "Show fewer previews"
-            : `Show ${hidden} more ${hidden === 1 ? "preview" : "previews"}`}
+          {open ? "Show fewer previews" : moreLabel}
         </Button>
+      )}
+      {!draft && hidden > 0 && (
+        <PopoverRoot open={more} onOpenChange={setMore}>
+          <PopoverTrigger
+            render={
+              <Button variant="ghost" size="sm" type="button">
+                {moreLabel}
+              </Button>
+            }
+          />
+          <PopoverPopup
+            size="fit"
+            padding="list"
+            side="bottom"
+            align="start"
+            aria-label="More link previews"
+            // Focus lands on the first card, not on a remove button.
+            initialFocus={() =>
+              moreList.current?.querySelector<HTMLElement>("a[href]") ?? true
+            }
+          >
+            <div ref={moreList} className={styles.more}>
+              {cards
+                .slice(foldAfter)
+                .map((card) => renderCard(card, () => setMore(false)))}
+            </div>
+          </PopoverPopup>
+        </PopoverRoot>
       )}
     </div>
   );
