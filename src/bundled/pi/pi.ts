@@ -25,6 +25,8 @@ import script from "./pi.sh?raw";
 type Spawn = (id: string, options?: HostProcessOptions) => Promise<HostProcess>;
 
 export type ToolCall = Readonly<{
+  /** Set by the shared session’s Buzz extension, including after a restart. */
+  sharedInstruction?: true;
   agent: string;
   /** The Pi conversation whose run called. */
   conversation: number;

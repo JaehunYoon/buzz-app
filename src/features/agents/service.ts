@@ -307,6 +307,12 @@ import {
 } from "./native";
 import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
+  instructionAccessKey,
+  instructionAccess,
+  allowsChannelInstruction,
+  type InstructionAccess,
+} from "./instruction-access";
+import {
   readArchiveUnchecked,
   readRecords,
   recordKey,
@@ -1065,6 +1071,8 @@ export type TurnPlace = Readonly<
 >;
 
 export type Delivery<Config = unknown> = Readonly<{
+  /** Rechecks the owner's sharing decision for this exact signed channel mention. */
+  sharedInstruction?: () => boolean;
   trigger: Trigger;
   session?: AgentSessionAssociation;
   sessionContext?: string;
@@ -1288,6 +1296,8 @@ export type AgentVoiceConnection = Readonly<{
 }>;
 
 export type AgentType<Config = unknown> = {
+  /** Accepts verified channel requests under the owner's local sharing policy. */
+  channelInstructions?: true;
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
@@ -1971,6 +1981,12 @@ export type Agents = {
   bindExecution(
     agent: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,
+  ): Promise<void>;
+  /** On this device and membership. Absent on hosts without sharing support. */
+  instructionAccess?(agent: AgentKey): InstructionAccess;
+  setInstructionAccess?(
+    agent: AgentKey,
+    access: InstructionAccess,
   ): Promise<void>;
   executionBinding(agent: AgentKey): AgentExecutionBinding | undefined;
   inspectExecution(agent: AgentKey): Promise<AgentExecutionBinding | undefined>;
@@ -2907,6 +2923,44 @@ export class AgentsService extends Service implements Agents {
       }),
     );
   }
+  private instructionScope(key: AgentKey) {
+    const agent = this.ready(key);
+    if (
+      !agent ||
+      agent.executionBinding ||
+      !this.types().find((type) => type.key === agent.type)?.channelInstructions
+    )
+      return;
+    return this.bindingOf(agent)?.scope;
+  }
+  instructionAccess(key: AgentKey): InstructionAccess {
+    const raw = this.storage.get(instructionAccessKey(key));
+    if (!raw) return "owner-only";
+    const scope = this.instructionScope(key);
+    try {
+      const saved = JSON.parse(raw);
+      return scope && saved?.scope === scope
+        ? instructionAccess(saved.access)
+        : "owner-only";
+    } catch {
+      return "owner-only";
+    }
+  }
+  async setInstructionAccess(key: AgentKey, access: InstructionAccess) {
+    const scope = this.instructionScope(key);
+    if (!scope || this.ready(key)?.owner !== this.communities.snapshot().viewer)
+      throw new Error(
+        "Only the local agent’s owner can change instruction access.",
+      );
+    const policy = instructionAccess(access);
+    await this.storage.set(
+      instructionAccessKey(key),
+      policy === "owner-only"
+        ? null
+        : JSON.stringify({ scope, access: policy }),
+    );
+    this.notify();
+  }
   executionBinding(key: AgentKey) {
     if (!this.liveMember(key)) throw new Error("No such agent on this device");
     return this.executions.read(key);
@@ -3399,6 +3453,13 @@ export class AgentsService extends Service implements Agents {
         if (unknown.length)
           await channels?.resolve?.(unknown, { signal, viewerLookup: false });
       },
+      sharedInstruction: (agent, event) =>
+        allowsChannelInstruction(
+          this.instructionAccess(agent.key),
+          agent.pubkey,
+          event,
+          this.channelOf(agent, event),
+        ),
       dm: (agent, event) => this.dm(agent, event),
       unattended: (agent, event, live) => {
         const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
@@ -9659,6 +9720,8 @@ export class AgentsService extends Service implements Agents {
     else {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
+      if (this.storage.get(instructionAccessKey(key)))
+        await this.storage.set(instructionAccessKey(key), null);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
     }

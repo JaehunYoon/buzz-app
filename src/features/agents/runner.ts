@@ -635,6 +635,7 @@ export type RunnerHost = {
   profile?(agent: Agent, pubkey: string): RelayEvent | undefined;
   /** Whether the event's channel is a DM between the agent and one other. */
   dm(agent: Agent, event: RelayEvent): boolean;
+  sharedInstruction?(agent: Agent, event: RelayEvent): boolean;
   /** Whether the event came as it would have with no watch keeping channels
    * live or looking them up; one heard `live`, or read by catch-up. */
   unattended(agent: Agent, event: RelayEvent, live: boolean): boolean;
@@ -3153,13 +3154,15 @@ export class AgentRunners {
     };
   }
   /** Whether a tagged chat event goes to the agent's mention path: one that
-   * may be its owner's (`mayDirect`), or in a DM its owner can't read, which
-   * no watch hears. */
+   * may be its owner's, is admitted by its channel policy, or is in a DM
+   * its owner can't read, which no watch hears. */
   private takesAsMention(agent: Agent, event: RelayEvent) {
     return (
       mayDirect(event, agent.owner, agent.pubkey, (pubkey) =>
         this.host.profile?.(agent, pubkey),
-      ) || !!this.host.ownerHidden?.(agent, event)
+      ) ||
+      !!this.host.ownerHidden?.(agent, event) ||
+      !!this.host.sharedInstruction?.(agent, event)
     );
   }
   /** The job as it should run now, or undefined when it should not run: a
@@ -3932,8 +3935,19 @@ export class AgentRunners {
           : routing;
       const routingTrigger = addressed(job.trigger) ? job.trigger : anchor;
       const routeConversation = this.host.routeConversation;
+      const sharedEvent =
+        trigger.type === "mention" &&
+        trigger.event.pubkey !== agent.owner &&
+        job.channelId === channelOf(trigger.event) &&
+        trigger.event;
       const delivery = Object.freeze({
         trigger: job.trigger,
+        ...(sharedEvent &&
+          this.host.sharedInstruction?.(agent, sharedEvent) && {
+            sharedInstruction: () =>
+              !signal.aborted &&
+              !!this.host.sharedInstruction?.(agent, sharedEvent),
+          }),
         ...(routingTrigger && routeConversation
           ? {
               routeConversation: async (

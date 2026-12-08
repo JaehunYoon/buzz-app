@@ -4309,6 +4309,62 @@ it("closes a native process returned after runtime disposal", async () => {
   expect(f.process.end).toHaveBeenCalled();
   expect(f.publish).not.toHaveBeenCalled();
 });
+it("keeps an allowed channel mention attributed to its author after an owner turn", async () => {
+  const f = fixture();
+  const first = f.delivery("Owner request");
+  const workspaces: NonNullable<AgentHandle["workspaces"]> = {
+    list: async () => [{ id: "private", name: "Owner filing" }],
+    conversations: vi.fn(),
+    locate: vi.fn(),
+    defaults: vi.fn(),
+    prepare: vi.fn(),
+    move: vi.fn(),
+  };
+  const agent = { ...first.agent, workspaces };
+  await f.runtime.run({ ...first, agent });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  expect(
+    JSON.stringify((await f.tool("workspace_list", {}))?.result),
+  ).toContain("Owner filing");
+  const colleague = keypair();
+  const event = eventDto(
+    signed(colleague, {
+      kind: 9,
+      content: "@Codex teammate request",
+      tags: [
+        ["h", "channel"],
+        ["p", pubkey],
+        ["e", root, "", "reply"],
+      ],
+    }),
+  );
+  const ask = f.delivery(event.content);
+  await f.runtime.run({
+    ...ask,
+    agent,
+    trigger: { type: "mention", event },
+    sharedInstruction: () => true,
+  });
+  await f.complete(0);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  const ownerThread = (
+    f.starts()[0]?.params as { threadId: string } | undefined
+  )?.threadId;
+  expect(f.starts()[1]?.params).not.toMatchObject({ threadId: ownerThread });
+  const sharedTurn = f.starts()[1]?.params as { input: { text: string }[] };
+  const context = promptSections(sharedTurn.input[0]?.text ?? "").find(
+    (section) => section.tag === "context",
+  )?.body;
+  expect(JSON.parse(context ?? "{}")).toMatchObject({
+    authorized_request: { id: event.id, pubkey: colleague.pubkey },
+  });
+  expect((await f.tool("workspace_list", {}, 1))?.result).toMatchObject({
+    success: false,
+  });
+  await f.complete(1);
+  expect(f.publish).toHaveBeenCalled();
+});
+
 it("ignores non-owner messages without spawning", async () => {
   const f = fixture();
   const other = f.delivery("work");

@@ -3075,6 +3075,49 @@ it("keeps a turn's notes for the next when starting over from a lost session fai
   expect(pending[channel]).toEqual([]);
 });
 
+it("runs shared channel requests in a separate session without owner workspace access", async () => {
+  const f = setup([], { hold: true });
+  Object.assign(f.agent, {
+    workspaces: { list: async () => [{ id: "owner", name: "Owner filing" }] },
+  });
+  const event = message("1", "Owner task");
+  await f.deliver({ type: "mention", event });
+  const author = "b".repeat(64);
+  await f.deliver(
+    {
+      type: "mention",
+      event: message("2", "Shared task", {
+        pubkey: author,
+        tags: [
+          ["h", channel],
+          ["p", self],
+          ["e", event.id, "", "reply"],
+        ],
+      }),
+    },
+    { sharedInstruction: () => true },
+  );
+  await vi.waitFor(() =>
+    expect(f.claudes().filter((p) => p.prompts.length)).toHaveLength(2),
+  );
+  const own = f
+    .claudes()
+    .find((p) => p.prompts.some((text) => text.includes("Owner task")));
+  const shared = f
+    .claudes()
+    .find((p) => p.prompts.some((text) => text.includes("Shared task")));
+  expect(shared?.prompts[0]).toContain(author);
+  const lookup = { name: "workspace_list", arguments: {} };
+  expect(JSON.stringify(await mcp(own, 1, "tools/call", lookup))).toContain(
+    "Owner filing",
+  );
+  expect(await mcp(shared, 2, "tools/call", lookup)).toMatchObject({
+    isError: true,
+  });
+  own?.finish();
+  shared?.finish();
+});
+
 it("acts only on messages from its owner and the owner's agents", async () => {
   const secret = schnorr.utils.randomSecretKey();
   const owner = bytesToHex(schnorr.getPublicKey(secret));

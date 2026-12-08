@@ -934,6 +934,7 @@ export async function mcpExtension(servers, cwd, connect = connectMcp) {
 
 /** Buzz tools are `buzz_<name>`, apart from Pi's own `read` and `edit`. */
 const PREFIX = "buzz_";
+const SHARED_BUZZ = "buzz.channel-instructions";
 /** The prompt section of the agent's `core` memory. */
 const CORE = "core-memory";
 const TOOL_NAMES = `The Buzz tools are named \`${PREFIX}<name>\`: where your instructions name a Buzz tool such as \`send\` or \`read\`, call \`${PREFIX}send\` or \`${PREFIX}read\`. The unprefixed \`read\`, \`write\`, \`edit\` and \`bash\` work on files in the workspace.`;
@@ -1730,7 +1731,13 @@ export function serve({
             ? protectModels(routed, inspect, conversationFor)
             : routed,
           registry,
-          settings: () => compaction.settings(),
+          settings: () => ({
+            ...compaction.settings(),
+            extensions: registry
+              .snapshot()
+              .installed()
+              .filter((extension) => extension.name !== SHARED_BUZZ),
+          }),
           telemetry: requestTelemetry(),
           // Its tools' commands, and only theirs, act as this agent.
           env: ({ cwd }) => {
@@ -1917,10 +1924,10 @@ export function serve({
   /** The agent's Buzz tools, served by the plugin. Those it lists to load on
    * search are deferred: the model finds them with `tool_search`, which
    * `hint` says what it can find with. */
-  function buzz(opened, tools, hint) {
+  function buzz(opened, tools, hint, sharedInstruction = false) {
     const text = hint ? `${TOOL_NAMES} ${hint}` : TOOL_NAMES;
     return defineExtension({
-      name: "buzz",
+      name: sharedInstruction ? SHARED_BUZZ : "buzz",
       sections: [
         section("buzz-tools", () => text),
         // The agent's `core` memory as its latest turn read it, so an edit
@@ -1992,6 +1999,7 @@ export function serve({
                 {
                   agent: opened.agent,
                   conversation: api.conversationId,
+                  ...(sharedInstruction && { sharedInstruction: true }),
                   context: opened.contexts.get(api.conversationId) ?? {},
                   contextTokens: await sizeOf(
                     opened,
@@ -2704,6 +2712,7 @@ export function serve({
       const listed = JSON.stringify([tools, hint]);
       if (opened.tools !== listed) {
         opened.install(buzz(opened, tools, hint));
+        opened.install(buzz(opened, tools, hint, true));
         opened.tools = listed;
       }
       if (mcp) await startMcp(opened, mcp);
@@ -2818,6 +2827,7 @@ export function serve({
       key,
       at,
       context: tools,
+      sharedInstruction,
       reply,
       notice,
       refresh,
@@ -2851,6 +2861,20 @@ export function serve({
             { ownership: { kind: "ownerless" } },
             context,
           );
+          // Persist the tool boundary before submitting any work. Older hosts
+          // lack the shared extension and cannot restore the owner’s Buzz tools.
+          if (sharedInstruction) {
+            const registry = opened.registry.snapshot();
+            await conversation.configure(
+              {
+                extensions: {
+                  remove: [registry.extension("buzz")],
+                  add: [registry.extension(SHARED_BUZZ)],
+                },
+              },
+              context,
+            );
+          }
           // Recorded before it has the turn, so a host that stops before it
           // answers leaves the next one the conversation to find the turn in,
           // by its request, when it is asked again.

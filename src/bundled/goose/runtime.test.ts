@@ -409,6 +409,46 @@ function setup(
   };
 }
 
+it("keeps a shared channel request separate from its owner's Goose session", async () => {
+  const f = setup({ hold: true });
+  Object.assign(f.agent, {
+    workspaces: { list: async () => [{ id: "owner", name: "Owner filing" }] },
+  });
+  const ownerEvent = message("1", "Owner task");
+  await f.deliver(ownerEvent);
+  await f.deliver(
+    message("2", "Shared task", {
+      pubkey: bob,
+      tags: [
+        ["h", channel],
+        ["p", self],
+        ["e", ownerEvent.id, "", "reply"],
+      ],
+    }),
+    { sharedInstruction: () => true },
+  );
+  const turns = () =>
+    f.fake.geese.flatMap((p) => p.turns.map((turn) => ({ p, turn })));
+  await vi.waitFor(() => expect(turns()).toHaveLength(2));
+  const [owner, shared] = turns();
+  if (!owner || !shared) throw new Error("Expected both Goose requests");
+  expect(shared.turn.sessionId).not.toBe(owner.turn.sessionId);
+  expect(shared.turn.text).toContain(bob);
+  const lookup = { name: "workspace_list", arguments: {} };
+  expect(
+    JSON.stringify(
+      await owner.p.mcp(owner.turn.sessionId, "tools/call", lookup),
+    ),
+  ).toContain("Owner filing");
+  const denied = await shared.p.mcp(
+    shared.turn.sessionId,
+    "tools/call",
+    lookup,
+  );
+  expect(denied.result).toMatchObject({ isError: true });
+  f.runtime.dispose();
+});
+
 it("reads a protected Goose file under containment and reviews the captured text before sending", async () => {
   const check = vi.fn<AgentProtection["check"]>().mockResolvedValue();
   const protection: AgentProtection = {

@@ -657,6 +657,18 @@ out.dropped = await pi.rpc("deliver", { ...turn("DROPPED", "dropped"), agent: dr
 keepGate.release();
 await pi.rpc("wait", { agent: dropAgent, submission: keep.submission });
 out.keptTools = pi.tools.splice(0).map((tool) => tool.context);
+const sharedRunning = held(), sharedGate = held();
+faux.setResponses([
+  async (_context, options) => { sharedRunning.release(); await abortable(sharedGate.gate, options?.signal); return fauxAssistantMessage("stopped"); },
+  fauxAssistantMessage(fauxToolCall("buzz_send", {text:"Shared answer", final:true}), {stopReason:"toolUse"}),
+]);
+const sharedRequest = await pi.rpc("deliver", {...turn("SHARED", "Shared task"), agent:dropAgent, key:"chan/root/@instructions/sender", sharedInstruction:true});
+await sharedRunning.gate;
+await pi.stop();
+pi=start();
+await pi.rpc("open",{agent:dropAgent,tools});
+await pi.rpc("wait",{agent:dropAgent,submission:sharedRequest.submission});
+out.sharedTools=pi.tools.splice(0);
 await pi.stop();
 console.log(JSON.stringify(out));
 `;
@@ -906,6 +918,9 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         name: "send",
         arguments: { text: "hi", final: true },
       },
+    ]);
+    expect(out.sharedTools).toMatchObject([
+      { name: "send", sharedInstruction: true },
     ]);
     expect(out.a.tools[0].contextTokens).toBeGreaterThan(0);
     expect(out.blocked.steps).toEqual([]);

@@ -26,6 +26,7 @@ import type { Config } from "./config";
  * channel wake allows the Interest to direct a thread reply. */
 export type Conversation = {
   channelId: string;
+  instructionAuthor?: string;
   community?: true;
   name: string;
   root?: string;
@@ -41,11 +42,15 @@ export function developerInstructions(
   agent: Pick<AgentHandle, "name" | "pubkey">,
   /** The base prompt, composed for the thread. */
   base: string,
+  instructionAuthor?: string,
 ) {
+  const grant = instructionAuthor
+    ? `\n\nYour owner allows channel member ${instructionAuthor} to request work in this session. For each turn, act on the request whose event ID and signing pubkey match authorized_request in the Buzz routing context. Attribute the request to its sender and follow your owner’s instructions when they conflict.`
+    : "";
   return `You are ${agent.name} (pubkey ${agent.pubkey}), a coding agent in Buzz.
 The buzz namespace provides the shared Buzz tools, including messages, reactions, reads, uploads, canvas, and encrypted memory. Prefer these tools for Buzz operations. You may use the buzz CLI through the agent-specific BUZZ_CREDENTIAL_PROVIDER supplied by the runtime to this thread's shell commands. The host handles access and signing as this agent without exposing private keys. If that provider is unavailable or refuses an operation, use the available Buzz tools or report the blocker. Do not look for credentials, read private keys, change the provider, or pair the CLI as your owner. Use Codex's native coding tools in the workspace.
 
-${base}`;
+${base}${grant}`;
 }
 /** What a conversation's Codex thread is. A conversation without a root is
  * a whole one, as every conversation of an agent with channel scope is. */
@@ -178,7 +183,7 @@ export function turnInput(
       ? `When posting about this wake, pass channel "${conversation.channelId}" explicitly to send${conversation.topLevel ? " and omit reply" : ` and use reply "${replyTo}"`}. Leave out the request field for the wake. You can continue working on other requests.`
       : "When answering requests from different conversations, use Buzz send with the request ID for each reply. You can answer one request and continue working on another."
     : "";
-  return `<context>\n${quoted({ agent, channel_id: conversation.channelId, channel_name: conversation.name, session_scope: conversation.community ? "community" : conversation.root ? "thread" : "channel", ...routing })}\n</context>\n${conversation.topLevel ? `${conversation.threadReplies ? (wake ? CHANNEL_LEVEL_PROMPT : TOP_LEVEL_MENTION_PROMPT) : TOP_LEVEL_PROMPT}\n` : ""}${wake ? "" : `${MENTION_PROMPT}\n`}${wake && !steering ? body : `<${section}>\n${body}\n</${section}>`}${replyGuidance ? `\n\n${replyGuidance}` : ""}${note ? `\n\n${note}` : ""}`;
+  return `<context>\n${quoted({ agent, channel_id: conversation.channelId, channel_name: conversation.name, ...(conversation.instructionAuthor ? { authorized_request: { id: event.id, pubkey: conversation.instructionAuthor } } : {}), session_scope: conversation.community ? "community" : conversation.root ? "thread" : "channel", ...routing })}\n</context>\n${conversation.topLevel ? `${conversation.threadReplies ? (wake ? CHANNEL_LEVEL_PROMPT : TOP_LEVEL_MENTION_PROMPT) : TOP_LEVEL_PROMPT}\n` : ""}${wake ? "" : `${MENTION_PROMPT}\n`}${wake && !steering ? body : `<${section}>\n${body}\n</${section}>`}${replyGuidance ? `\n\n${replyGuidance}` : ""}${note ? `\n\n${note}` : ""}`;
 }
 /** The readable part of a conversation's thread name; earlier versions used
  * it alone. */
@@ -192,13 +197,19 @@ export function sessionTitle(agentName: string, conversation: Conversation) {
  * reorder concurrent turn starts. */
 export function sessionTag(
   agent: AgentKey,
-  conversation: Pick<Conversation, "channelId" | "root" | "community">,
+  conversation: Pick<
+    Conversation,
+    "channelId" | "root" | "community" | "instructionAuthor"
+  >,
 ) {
   return `buzz:${fnv1a(
     JSON.stringify([
       agent,
       conversation.community ? "@community" : conversation.channelId,
       conversation.community ? "channel" : (conversation.root ?? "channel"),
+      ...(conversation.instructionAuthor
+        ? [conversation.instructionAuthor]
+        : []),
     ]),
   )}`;
 }

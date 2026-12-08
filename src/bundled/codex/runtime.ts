@@ -1,3 +1,7 @@
+import {
+  admitInstructions,
+  instructionHandle,
+} from "../../features/agents/instruction-access";
 import { withTimeout } from "../../plugins/timeout";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
@@ -27,10 +31,6 @@ import type { WorkOutcome } from "../../features/agents/local-activity";
 import type { AgentProtection } from "../../features/agent-protection/service";
 import { nativeProtectionBridge } from "../../features/agent-protection/native-bridge";
 import {
-  mentionAuthority,
-  workflowOf,
-} from "../../features/agents/owner-attestation";
-import {
   type ConversationWake,
   turnOf,
 } from "../../features/agent-harness/plugin-wake";
@@ -46,7 +46,7 @@ import {
 import { type Facts, LAYOUT } from "../../features/agent-harness/sections";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
 import { hasOwnEnv } from "../agents/agent-env";
-import { type AgentReads, workflowMarked } from "../../features/agents/reads";
+import type { AgentReads } from "../../features/agents/reads";
 import { ownerLabel, ownerTurns } from "../../features/agents/owner-view";
 import type { TranscriptTurn } from "../../features/agents/activity-transcript";
 import {
@@ -185,10 +185,16 @@ import {
   valuesOf,
 } from "../../features/agents/mcp-servers";
 
-const scopedKey = (scope: Config["scope"], channel: string, root?: string) =>
+const scopedKey = (
+  scope: Config["scope"],
+  channel: string,
+  root?: string,
+  instructionAuthor?: string,
+) =>
   JSON.stringify([
     scope === "community" ? COMMUNITY_SESSION : channel,
     scope === "thread" && root ? root : "channel",
+    ...(instructionAuthor ? [instructionAuthor] : []),
   ]);
 
 type Request = {
@@ -2746,31 +2752,23 @@ export class CodexRuntime {
     // code, and the agent's own handoff comes from a turn already acting
     // for the owner.
     const wake = trigger.type !== "mention" ? trigger : undefined;
-    // A workflow's mention waits out a reconnect; the check below decides.
-    const ready =
-      trigger.type === "mention" && workflowMarked(trigger.event, agent.owner)
-        ? this.readyReads
-        : undefined;
-    const reads = ready
-      ? await ready(agent, delivery.signal, delivery.channelId)
-      : this.reads(agent.key);
-    if (ready) {
-      delivery.signal.throwIfAborted();
-      if (delivery.current && !delivery.current()) return delivery.ignored?.();
-    }
-    if (trigger.type === "mention") {
-      const authority = await mentionAuthority(
-        trigger.event,
-        agent.owner,
-        workflowOf(reads, agent.pubkey),
-      );
-      if (authority !== "owner") return delivery.ignored?.(authority);
-    }
+    const access = await admitInstructions(
+      delivery,
+      () => this.reads(agent.key),
+      this.readyReads,
+    );
+    if (!access) return;
+    const { reads, shared } = access;
     delivery.signal.throwIfAborted();
     if (!reads) throw new Error("Connect to the agent's community first");
     const channelId = delivery.channelId;
     if (!channelId) throw new Error("The event has no unambiguous channel");
-    const configuredSettings = this.resolveConfig(delivery.config);
+    const configured = this.resolveConfig(delivery.config);
+    // Shared requests stay in the signing author’s thread.
+    const configuredSettings =
+      shared && configured.scope !== "thread"
+        ? { ...configured, scope: "thread" as const }
+        : configured;
     if (configuredSettings.scope === "community" && !reserved)
       return this.controls.admit(
         `${agent.key}/${scopedKey("community", COMMUNITY_SESSION)}`,
@@ -2855,9 +2853,21 @@ export class CodexRuntime {
     const toolRoot =
       channel?.dm || topLevel ? undefined : (route?.parent ?? rootOf(event));
     const root =
-      route?.parent ?? (settings.scope === "channel" ? undefined : toolRoot);
+      route?.parent ??
+      (shared
+        ? rootOf(event)
+        : settings.scope === "channel"
+          ? undefined
+          : toolRoot);
     delivery.signal.throwIfAborted();
-    const conversationKey = scopedKey(settings.scope, channelId, root);
+    // Each allowed sender has a separate Codex thread and steering lane.
+    const instructionAuthor = shared ? event.pubkey : undefined;
+    const conversationKey = scopedKey(
+      settings.scope,
+      channelId,
+      root,
+      instructionAuthor,
+    );
     await rememberCommunitySource(
       this.storage,
       agent.key,
@@ -2944,14 +2954,18 @@ export class CodexRuntime {
     // ends; the agent is done working on this request once it has replied.
     const request: TextRequest = {
       scope: reads.scope,
-      ...(wake ? { current: delivery.current } : {}),
+      ...(shared
+        ? { current: access.current }
+        : wake
+          ? { current: delivery.current }
+          : {}),
       event,
       ...(!topLevel ? { replyRoot: route?.parent ?? rootOf(event) } : {}),
       ...(route ? { sourceRoot: route.root } : {}),
       ...(route?.turnContext ? { invocationContext: route.turnContext } : {}),
       ...(wake ? { wake } : {}),
       ...(delivery.wakeText ? { wakeText: delivery.wakeText } : {}),
-      agent,
+      agent: instructionHandle(agent, shared),
       settings,
       ...(toolRoot ? { toolRoot } : {}),
       ...(delivery.model ? { model: delivery.model } : {}),
@@ -2965,6 +2979,7 @@ export class CodexRuntime {
           (channel?.dm ? channelId : event.id)),
       conversation: {
         channelId,
+        ...(instructionAuthor ? { instructionAuthor } : {}),
         name: channel?.name ?? channelId,
         ...(settings.scope === "community" ? { community: true } : {}),
         ...(root ? { root } : {}),
@@ -4339,7 +4354,9 @@ export class CodexRuntime {
     /** The agent's workspace, when `workspace` is the conversation's folder. */
     home?: string,
     /** The conversation the thread is for; none for a one-off turn. */
-    conversation?: Readonly<{ channelId: string; root?: string }>,
+    conversation?: Readonly<
+      Pick<Conversation, "channelId" | "root" | "instructionAuthor">
+    >,
   ) {
     const normalized = await rpc.request<{
       config: ProviderConfig & {
@@ -4422,10 +4439,13 @@ export class CodexRuntime {
     const params = {
       model,
       cwd: workspace,
-      developerInstructions: developerInstructions(agent, base.text),
+      developerInstructions: developerInstructions(
+        agent,
+        base.text,
+        conversation?.instructionAuthor,
+      ),
       approvalPolicy: "never",
-      // Matches Claude's bypassPermissions; only the owner's mentions and the
-      // agent's own watches and timers start work.
+      // Shared mentions use this same sandbox when the owner enables them.
       sandbox: "danger-full-access",
       config: {
         ...(hooks ? { "hooks.state": hooks } : {}),

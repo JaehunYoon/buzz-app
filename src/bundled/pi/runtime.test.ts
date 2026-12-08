@@ -1217,6 +1217,33 @@ it("steers a follow-up's own effort into a busy run", async () => {
   finished.resolve(undefined);
 });
 
+it("delivers an allowed channel mention without the owner's Pi workspace handle", async () => {
+  const f = setup();
+  Object.assign(f.agent, {
+    workspaces: { list: async () => [{ id: "owner", name: "Owner filing" }] },
+  });
+  await f.deliver(
+    { type: "mention", event: { ...reply("2", "Shared task"), pubkey: bob } },
+    { sharedInstruction: () => true },
+  ).run;
+  const submission = f.host.requests("deliver")[0]?.params;
+  expect(submission).toMatchObject({ sharedInstruction: true });
+  expect(JSON.stringify(submission)).toContain(bob);
+  const tool = {
+    agent: self,
+    conversation: CONVERSATION,
+    context: { channel },
+    name: "workspace_list",
+    arguments: {},
+  };
+  expect(JSON.stringify(await f.runtime.tool(tool))).toContain("Owner filing");
+  expect(
+    await f.runtime.tool({ ...tool, sharedInstruction: true }),
+  ).toMatchObject({
+    isError: true,
+  });
+});
+
 it("ignores a mention from someone who is not the owner", async () => {
   const { host, deliver } = setup();
   const turn = deliver({

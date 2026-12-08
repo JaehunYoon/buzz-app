@@ -82,6 +82,7 @@ import type { HistoryPresentation } from "../../features/agents/history-presenta
 import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
+import { AgentInstructionAccess } from "./AgentInstructionAccess";
 import { AgentMcpServers } from "./AgentMcpServers";
 
 /** The bundled harnesses that start an agent with its own variables. */
@@ -576,6 +577,16 @@ export function AgentDetails({
                         presentation={historyPresentation}
                       />
                     )}
+                    {agent.place === "here" &&
+                      type?.channelInstructions &&
+                      !agent.executionBinding &&
+                      agents.setInstructionAccess && (
+                        <AgentInstructionAccess
+                          key={agent.key}
+                          agent={agent}
+                          agents={agents}
+                        />
+                      )}
                     <AgentArchiveRetry agents={agents} agent={agent} />
                     {inSeveral(agents, agent) && (
                       <PreferenceRow

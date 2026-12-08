@@ -309,6 +309,7 @@ async function setup({
   revision = "one",
   /** The example type's id, "echo" unless a test needs a real harness's. */
   typeId = "echo",
+  channelInstructions = false,
   conversationFolders = undefined as true | undefined,
   conversationSections = undefined as true | undefined,
   execution = undefined as true | undefined,
@@ -399,6 +400,7 @@ async function setup({
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     id: typeId,
+    ...(channelInstructions && { channelInstructions: true as const }),
     title: "Echo",
     timeoutMs,
     adopt: (carry, saved) => ({ reply: carry.instructions ?? saved.reply }),
@@ -12266,6 +12268,43 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
     expect(delivery?.place).toEqual({ channel, topLevel: true });
     expect(delivery?.agent.notes?.(channel)).toEqual(["Answer up top."]);
+  });
+
+  it("applies the owner's saved sharing choice to direct channel mentions", async () => {
+    const storage = memoryStorage();
+    const app = await setup({
+      identities: [echo],
+      storage,
+      channelInstructions: true,
+    });
+    app.confirm(channel, [viewer, bot, author.pubkey], "stream");
+    const ask = (text: string) => {
+      const event = eventDto(
+        message(author, channel, text, nowSeconds(), [["p", bot]]),
+      );
+      app.emit({ events: [event], channelId: channel });
+      return event;
+    };
+    ask("before");
+    await settle();
+    expect(app.run).not.toHaveBeenCalled();
+    await app.service.setInstructionAccess(bot, [author.pubkey]);
+    const event = ask("allowed");
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const delivery = app.run.mock.calls[0]?.[0];
+    expect(delivery?.trigger).toMatchObject({ type: "mention", event });
+    expect(delivery?.sharedInstruction?.()).toBe(true);
+    const restarted = await setup({
+      identities: [echo],
+      storage,
+      channelInstructions: true,
+    });
+    expect(restarted.service.instructionAccess(bot)).toEqual([author.pubkey]);
+    await app.service.setInstructionAccess(bot, "owner-only");
+    expect(delivery?.sharedInstruction?.()).toBe(false);
+    ask("after removal");
+    await settle();
+    expect(app.run).toHaveBeenCalledOnce();
   });
 
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {

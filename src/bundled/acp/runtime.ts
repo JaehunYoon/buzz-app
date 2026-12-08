@@ -1,3 +1,9 @@
+import {
+  admitInstructions,
+  instructionSession,
+  sharedInstructionSession,
+  instructionHandle,
+} from "../../features/agents/instruction-access";
 // Turns Agents deliveries into turns in each ACP agent's own harness. An
 // agent's harness runs the launch its owner confirmed; each conversation is
 // one ACP session in it, and a watch or timer wake runs as a one-off session.
@@ -49,17 +55,16 @@ import {
   type ToolServer,
 } from "../../features/agent-harness/acp/types";
 import type { Transcript } from "../../features/agents/activity-transcript";
-import {
-  mentionAuthority,
-  type Agent,
-  type AgentHandle,
-  type Agents,
-  type Delivery,
-  type SessionControlAction,
-  type SessionPlace,
-  type SessionState,
-  type StandaloneTurn,
-  type TurnResult,
+import type {
+  Agent,
+  AgentHandle,
+  Agents,
+  Delivery,
+  SessionControlAction,
+  SessionPlace,
+  SessionState,
+  StandaloneTurn,
+  TurnResult,
 } from "../../features/agents/service";
 import {
   conversationFolder,
@@ -87,12 +92,7 @@ import {
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { standalonePrompt } from "../goose/runtime";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
-import {
-  ownerReads,
-  readyOwnerReads,
-  workflowMarked,
-} from "../../features/agents/reads";
-import { workflowOf } from "../../features/agents/owner-attestation";
+import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { offers } from "../../features/agent-harness/acp/options";
 import { unsupportedSynced } from "../../features/agents/agent-config";
 import {
@@ -435,26 +435,26 @@ export class AcpRuntime {
     return retiring;
   }
 
-  async run({
-    trigger,
-    agent,
-    config: raw,
-    channelId,
-    team,
-    workingUntil,
-    ignored,
-    signal,
-    step,
-    acknowledged,
-    superseded,
-    interruptible,
-    model,
-    effort,
-    named,
-    synced,
-    wakeText,
-    current,
-  }: Delivery) {
+  async run(delivery: Delivery) {
+    const {
+      trigger,
+      agent,
+      config: raw,
+      channelId,
+      team,
+      workingUntil,
+      ignored,
+      signal,
+      step,
+      acknowledged,
+      superseded,
+      interruptible,
+      model,
+      effort,
+      named,
+      synced,
+      wakeText,
+    } = delivery;
     const settings = config(raw);
     // Unaddressed watches and timers come as standalone turns (`runOnce`).
     if (
@@ -471,29 +471,15 @@ export class AcpRuntime {
     const resumed = trigger.type === "mention" && !!trigger.resumed;
     // The harness runs commands as you; mentions need owner or delegated
     // authority.
-    if (trigger.type === "mention") {
-      // A workflow's mention waits out a reconnect; the check below decides.
-      const ready = workflowMarked(trigger.event, agent.owner);
-      const reads = ready
-        ? await readyOwnerReads(
-            this.relay(agent.key),
-            agent,
-            signal,
-            channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
-          )
-        : ownerReads(this.relay(agent.key), agent.pubkey);
-      if (ready) {
-        signal.throwIfAborted();
-        if (current && !current()) return ignored?.();
-      }
-      const authority = await mentionAuthority(
-        trigger.event,
-        agent.owner,
-        workflowOf(reads, agent.pubkey),
-      );
-      if (authority !== "owner") return ignored?.(authority);
-      signal.throwIfAborted();
-    }
+    const access = await admitInstructions(
+      delivery,
+      () => ownerReads(this.relay(agent.key), agent.pubkey),
+      (handle, signal, channel) =>
+        readyOwnerReads(this.relay(handle.key), handle, signal, channel),
+    );
+    if (!access) return;
+    const { shared, current } = access;
+    signal.throwIfAborted();
     const entry = this.entry(agent.key, settings, raw);
     entry.saved = raw;
     entry.handle = agent;
@@ -516,7 +502,7 @@ export class AcpRuntime {
       "This turn",
     );
     signal.throwIfAborted();
-    if (current && !current()) return ignored?.();
+    if (!current()) return ignored?.();
     // Frozen for the turn: its key, prompt, tools and posts all follow it.
     const solo = await soloChat(
       () => this.relay(agent.key),
@@ -529,9 +515,10 @@ export class AcpRuntime {
     const place = this.place(agent.key, event, channel, topLevel);
     // A live or opening session keeps the conversation it was opened for,
     // under its own pinned scope; only otherwise does today's scope decide.
-    const key =
-      entry.sessions.route((pinned) => keyOf(pinned.config.scope, place))
-        ?.key ?? keyOf(entry.config.scope, place).key;
+    const key = shared
+      ? instructionSession(channel, place.root, event.pubkey)
+      : (entry.sessions.route((pinned) => keyOf(pinned.config.scope, place))
+          ?.key ?? keyOf(entry.config.scope, place).key);
     // Only a Solo chat has no threads; a channel-level wake may reply in one.
     const context: Context = topLevel
       ? { channel, ...(solo ? { topLevel } : {}) }
@@ -604,6 +591,7 @@ export class AcpRuntime {
           notes = [...notes, ...(agent.notes?.(channel, noteRoot) ?? [])];
         const prompt = turnPrompt({
           ...turn,
+          sharedInstruction: shared,
           agent: agent.key,
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
@@ -623,7 +611,7 @@ export class AcpRuntime {
       signal,
       // A wake its owner disabled or rearmed meanwhile, or a stopped
       // delivery, is not sent.
-      current: () => !signal.aborted && (!current || current()),
+      current: () => !signal.aborted && current(),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       // A pick runs on its own level; a synced one is checked.
@@ -967,7 +955,7 @@ export class AcpRuntime {
     // Every session of the agent shares them, so they read the handle as it is
     // when called, and the place and workspace of the serving session.
     const tools: ToolServer = async (
-      _conversation,
+      conversation,
       message,
       signal,
       contextTokens,
@@ -975,7 +963,10 @@ export class AcpRuntime {
     ) => {
       const place = pinned ? entry.places.get(pinned as Snap) : undefined;
       // The serving turn's handle.
-      const handle = place?.handle ?? entry.handle;
+      const activeHandle = place?.handle ?? entry.handle;
+      const handle =
+        activeHandle &&
+        instructionHandle(activeHandle, sharedInstructionSession(conversation));
       // Where the serving session works: its conversation's folder, if any.
       const workspace =
         (pinned as Snap | undefined)?.folder ??

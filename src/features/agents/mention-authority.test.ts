@@ -6,6 +6,7 @@ import { eventDto } from "../relay/events";
 import { createProfileDirectory } from "../relay/profile-directory";
 import type { RelayReader } from "../relay/reader";
 import { keypair, signed } from "../relay/testing";
+import { allowsChannelInstruction } from "./instruction-access";
 import { mayDirect, mentionAuthority } from "./owner-attestation";
 
 const relay = keypair(),
@@ -36,6 +37,43 @@ const check = (read = vi.fn(async () => [] as never[])) => ({
   authority: relay.pubkey,
   agent: agent.pubkey,
   profiles: createProfileDirectory({ read } as unknown as RelayReader).queries,
+});
+
+it("limits shared instructions to signed direct mentions in confirmed channels", () => {
+  const event = message(stranger, [
+    ["h", "channel"],
+    ["p", agent.pubkey],
+  ]);
+  const channel = {
+    id: "channel",
+    name: "Example",
+    channelType: "stream" as const,
+    members: [agent.pubkey, stranger.pubkey],
+  };
+  expect(
+    allowsChannelInstruction("owner-only", agent.pubkey, event, channel),
+  ).toBe(false);
+  expect(
+    allowsChannelInstruction([sibling.pubkey], agent.pubkey, event, channel),
+  ).toBe(false);
+  expect(
+    allowsChannelInstruction([stranger.pubkey], agent.pubkey, event, channel),
+  ).toBe(true);
+  expect(allowsChannelInstruction("anyone", agent.pubkey, event, channel)).toBe(
+    true,
+  );
+  expect(
+    allowsChannelInstruction("anyone", agent.pubkey, event, {
+      ...channel,
+      channelType: "dm",
+    }),
+  ).toBe(false);
+  expect(
+    allowsChannelInstruction("anyone", agent.pubkey, event, undefined),
+  ).toBe(false);
+  expect(
+    allowsChannelInstruction("anyone", agent.pubkey, { ...event }, channel),
+  ).toBe(false);
 });
 
 it("accepts the owner and an attested sibling", async () => {

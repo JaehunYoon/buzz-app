@@ -893,6 +893,48 @@ describe("AcpRuntime", () => {
     fake.harnesses[0]?.turns[0]?.finish();
   });
 
+  it("keeps a shared channel request separate from its owner's ACP session", async () => {
+    const config = await confirmed();
+    const f = setup({ hold: true });
+    f.sync(config);
+    Object.assign(f.agent, {
+      workspaces: { list: async () => [{ id: "owner", name: "Owner filing" }] },
+    });
+    const ownerEvent = message("1", "Owner task");
+    await f.deliver(ownerEvent, config).run;
+    const event = {
+      ...message("2", "Shared task", mallory),
+      tags: [
+        ["h", channel],
+        ["p", self],
+        ["e", ownerEvent.id, "", "reply"],
+      ],
+    } as RelayEvent;
+    await f.deliver(event, config, undefined, { sharedInstruction: () => true })
+      .run;
+    const turns = () =>
+      f.fake.harnesses.flatMap((p) => p.turns.map((turn) => ({ p, turn })));
+    await vi.waitFor(() => expect(turns()).toHaveLength(2));
+    const [owner, shared] = turns();
+    if (!owner || !shared) throw new Error("Expected both ACP requests");
+    expect(shared.turn.sessionId).not.toBe(owner.turn.sessionId);
+    expect(shared.turn.text).toContain(mallory);
+    const lookup = { name: "workspace_list", arguments: {} };
+    expect(
+      JSON.stringify(
+        await owner.p.mcp(owner.turn.sessionId, "tools/call", lookup),
+      ),
+    ).toContain("Owner filing");
+    const denied = await shared.p.mcp(
+      shared.turn.sessionId,
+      "tools/call",
+      lookup,
+    );
+    expect(denied.result).toMatchObject({ isError: true });
+    owner.turn.finish();
+    shared.turn.finish();
+  });
+
   it("ignores a mention from someone other than the owner", async () => {
     const config = await confirmed();
     const { fake, deliver, sync } = setup();

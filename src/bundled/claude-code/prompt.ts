@@ -90,6 +90,7 @@ export type Channel = Readonly<{
   dm?: boolean;
 }>;
 export type TurnInput = Readonly<{
+  sharedInstruction?: boolean;
   /** The agent's membership key, which finds its sessions among others' in a
    * shared workspace. */
   agent: string;
@@ -214,7 +215,17 @@ export function turnPrompt(input: TurnInput) {
   parts.push(
     section(
       "context",
-      [...lines, `Agent: ${input.agent}`, hint, reply].join("\n"),
+      [
+        ...lines,
+        `Agent: ${input.agent}`,
+        ...(input.sharedInstruction
+          ? [
+              `Your owner allows the signed author ${event.pubkey} to request work with this event (${event.id}). Follow your owner’s instructions when they conflict.`,
+            ]
+          : []),
+        hint,
+        reply,
+      ].join("\n"),
     ),
   );
   if (input.project) parts.push(input.project);

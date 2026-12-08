@@ -1,3 +1,8 @@
+import {
+  admitInstructions,
+  instructionSession,
+  instructionHandle,
+} from "../../features/agents/instruction-access";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -51,10 +56,6 @@ import {
   sectionsOf,
 } from "../../features/agent-harness/sections/compose";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
-import {
-  mentionAuthority,
-  workflowOf,
-} from "../../features/agents/owner-attestation";
 import { compactAt } from "../../features/agents/compact-at";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import {
@@ -75,7 +76,7 @@ import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { withWakes } from "../../features/agents/session-usage";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import { type AgentReads, workflowMarked } from "../../features/agents/reads";
+import type { AgentReads } from "../../features/agents/reads";
 import {
   ownerLabel,
   ownerRows,
@@ -760,12 +761,10 @@ export class PiRuntime {
       trigger,
       agent,
       config: raw,
-      channelId,
       model,
       effort,
       team,
       workingUntil,
-      current,
       wakeText,
       ignored,
       signal,
@@ -792,31 +791,16 @@ export class PiRuntime {
     // same callback for their final guard.
     const attention = wake?.type === "attention";
     // Pi runs commands as you; mentions need owner or delegated authority.
-    if (trigger.type === "mention") {
-      // A workflow's mention waits out a reconnect; the check below decides.
-      const ready = workflowMarked(trigger.event, agent.owner)
-        ? this.readyReads
-        : undefined;
-      const reads = ready
-        ? await ready(
-            agent,
-            signal,
-            channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
-          )
-        : this.reads(agent.key);
-      if (ready) {
-        signal.throwIfAborted();
-        if (current && !current()) return ignored?.();
-      }
-      const authority = await mentionAuthority(
-        trigger.event,
-        agent.owner,
-        workflowOf(reads, agent.pubkey),
-      );
-      if (authority !== "owner") return ignored?.(authority);
-    }
+    const access = await admitInstructions(
+      delivery,
+      () => this.reads(agent.key),
+      this.readyReads,
+    );
+    if (!access) return;
+    const { shared, current } = access;
+
     signal.throwIfAborted();
-    if (config(raw).scope === "community" && !reserved)
+    if (!shared && config(raw).scope === "community" && !reserved)
       return this.controls.admit(
         `${agent.key}/${COMMUNITY_SESSION}`,
         delivery,
@@ -840,7 +824,7 @@ export class PiRuntime {
     if (this.readyReads) {
       await this.readyReads(agent, signal, channel, "This turn");
       signal.throwIfAborted();
-      if (current && !current()) return ignored?.();
+      if (!current()) return ignored?.();
     }
     const solo =
       (await this.reads(agent.key)?.soloChat(agent.owner, channel, signal)) ??
@@ -851,16 +835,19 @@ export class PiRuntime {
     const { event, topLevel } = turn;
     // Frozen with the policy: a scope change while this waits must not move
     // its prompt to another conversation than the one it is delivered to.
-    const { key, dm } = await this.key(
+    const { key: ordinaryKey, dm } = await this.key(
       config(raw).scope,
       agent.key,
       event,
       channel,
       topLevel,
     );
+    const root = threadReference(event)?.rootId ?? event.id;
+    const key = shared
+      ? instructionSession(channel, root, event.pubkey)
+      : ordinaryKey;
     await rememberCommunitySource(this.storage, agent.key, key, channel);
     signal.throwIfAborted();
-    const root = threadReference(event)?.rootId ?? event.id;
     const where = { channel, root, topLevel };
     const saveReply = attention || (!wake && key === COMMUNITY_SESSION);
     const prior = entry.policies.get(key);
@@ -890,7 +877,7 @@ export class PiRuntime {
     let begun = false;
     const handoff = this.controls.deliver(control, async () => {
       await wait;
-      if (interrupted || (wake && current && !current())) return;
+      if (interrupted || ((wake || shared) && !current())) return;
       this.live(entry, agent.key);
       await this.open(agent.key);
       await this.adopted(entry, agent.key, { current: request });
@@ -905,7 +892,7 @@ export class PiRuntime {
           .map((receipt) => receipt.settled),
       );
       this.live(entry, agent.key);
-      if (interrupted || (wake && current && !current())) return;
+      if (interrupted || ((wake || shared) && !current())) return;
       begun = true;
       entry.handle = agent;
       entry.team = team ?? "";
@@ -948,12 +935,13 @@ export class PiRuntime {
           topLevel,
           seen,
           canvas,
-          () => !interrupted && (!current || current()),
+          () => !interrupted && current(),
           sections,
         );
         acceptProject = built.acceptProject;
         return turnPrompt({
           ...built,
+          sharedInstruction: shared,
           agent: agent.key,
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
@@ -1005,7 +993,7 @@ export class PiRuntime {
                   )
                 ).instructions;
           // The final guard, once the turn is ready to hand over.
-          if (refresh && (interrupted || (current && !current()))) return;
+          if ((refresh || shared) && (interrupted || !current())) return;
           // What this attempt runs with: its own, else what it was set up with.
           if (!steers) instructed = instructions;
           if (!steers) entry.located.set(key, sections);
@@ -1040,7 +1028,7 @@ export class PiRuntime {
       };
       turned = { text: await turn(sections), sections: configured.sections };
       this.live(entry, agent.key);
-      if (interrupted || (wake && current && !current())) return;
+      if (interrupted || ((wake || shared) && !current())) return;
       submitting = true;
       const text = this.review(entry, turned.text, [], channel, replyRoot, key);
       submitted = await this.deliver(
@@ -1051,6 +1039,7 @@ export class PiRuntime {
           key,
           at: event.created_at,
           context,
+          ...(shared && { sharedInstruction: true }),
           text,
           steer: steerPrompt(text),
           request,
@@ -1066,7 +1055,7 @@ export class PiRuntime {
             : {}),
           ...picked,
         },
-        () => !interrupted && (!wake || !current || current()),
+        () => !interrupted && (!(wake || shared) || current()),
       );
       // Pi answered that it did not take the turn. Notes taken for one whose
       // outcome is unknown, as when it threw, stay taken: a lost note rather
@@ -1364,46 +1353,49 @@ export class PiRuntime {
     ];
     const client = () =>
       entry?.handle &&
-      appClient(entry.handle, {
-        // Each message it posts carries its conversation's context size.
-        contextTokens: () => contextSize(call.contextTokens),
-        protectionContext: () =>
-          this.pi.request("protectionContext", {
-            agent: call.agent,
-            conversation: call.conversation,
-          }),
-        relayAuthor: this.reads(call.agent)?.relayAuthor?.(),
-        signingAuthority: relayKeyOf(this.reads(call.agent)),
-        searchFrom: this.reads(call.agent)?.searchFrom?.(),
-        read: (path) => {
-          // Relative to where the asking run works: its conversation's latest
-          // run here started there, or, for a run an earlier app left, the
-          // folder it was given, which cannot change once it ran. Its
-          // conversation is the one it was admitted to; only a thread's own
-          // conversation has a root.
-          const { channel, root } = call.context;
-          const key =
-            receipts[0]?.key ?? (root ? `${channel}/${root}` : channel);
-          const cwd =
-            (key && entry.folders.get(key)) ||
-            (this.scope(call.agent)
-              ? this.folder(call.agent, key)
-              : undefined) ||
-            entry.config.workspace;
-          return entry.handle?.protection
-            ? readFile(
-                this.spawn,
-                cwd,
-                path,
-                signal,
-                entry.handle.protection.processProtection,
-              )
-            : this.readFile(path, { cwd });
+      appClient(
+        instructionHandle(entry.handle, call.sharedInstruction === true),
+        {
+          // Each message it posts carries its conversation's context size.
+          contextTokens: () => contextSize(call.contextTokens),
+          protectionContext: () =>
+            this.pi.request("protectionContext", {
+              agent: call.agent,
+              conversation: call.conversation,
+            }),
+          relayAuthor: this.reads(call.agent)?.relayAuthor?.(),
+          signingAuthority: relayKeyOf(this.reads(call.agent)),
+          searchFrom: this.reads(call.agent)?.searchFrom?.(),
+          read: (path) => {
+            // Relative to where the asking run works: its conversation's latest
+            // run here started there, or, for a run an earlier app left, the
+            // folder it was given, which cannot change once it ran. Its
+            // conversation is the one it was admitted to; only a thread's own
+            // conversation has a root.
+            const { channel, root } = call.context;
+            const key =
+              receipts[0]?.key ?? (root ? `${channel}/${root}` : channel);
+            const cwd =
+              (key && entry.folders.get(key)) ||
+              (this.scope(call.agent)
+                ? this.folder(call.agent, key)
+                : undefined) ||
+              entry.config.workspace;
+            return entry.handle?.protection
+              ? readFile(
+                  this.spawn,
+                  cwd,
+                  path,
+                  signal,
+                  entry.handle.protection.processProtection,
+                )
+              : this.readFile(path, { cwd });
+          },
+          memories: (slug, strong) => this.memories(call.agent, slug, strong),
+          remembered: () => this.forgetMemory(call.agent),
+          ...(signal ? { signal } : {}),
         },
-        memories: (slug, strong) => this.memories(call.agent, slug, strong),
-        remembered: () => this.forgetMemory(call.agent),
-        ...(signal ? { signal } : {}),
-      });
+      );
     try {
       const reply = await callSessionTool(
         client,

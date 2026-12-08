@@ -142,7 +142,7 @@ no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
 
 ## Limits and boundaries
 
-- Only the owner's mentions start conversation work. Attention tools load on
+- By default, only owner-authorized mentions start conversation work. Local Codex agents can also accept channel mentions from people their owner allows. Attention tools load on
   search; each turn receives the current attention guidance. Unaddressed watches
   and timers use ephemeral threads queued per Interest, with no saved binding or
   default reply destination. They stop after five minutes and do not run if their

@@ -26,6 +26,7 @@ const BROWSE_PEOPLE = 8;
 
 export function AgentShareRecipients({
   session,
+  peopleOnly = false,
   query,
   chosen,
   sends,
@@ -35,6 +36,7 @@ export function AgentShareRecipients({
   onChange,
 }: {
   session: RelaySession;
+  peopleOnly?: boolean;
   query: string;
   chosen: readonly ShareTarget[];
   /** Finished sends; each lists who is still chosen first again. */
@@ -71,20 +73,22 @@ export function AgentShareRecipients({
       picture: person.picture,
     }));
   // Channels the viewer can post in, as Share access offers them.
-  const channels: ShareTarget[] = list.channels
-    .filter(
-      (item) =>
-        !item.huddle &&
-        !item.metadataPending &&
-        !item.readOnly &&
-        !item.cached &&
-        !item.archived &&
-        ["stream", "forum"].includes(item.channelType ?? "") &&
-        viewerMember(item, session.viewer) &&
-        !listedFirst.has(item.id) &&
-        item.name.toLowerCase().includes(needle),
-    )
-    .map((item) => ({ kind: "channel", id: item.id, name: item.name }));
+  const channels: ShareTarget[] = peopleOnly
+    ? []
+    : list.channels
+        .filter(
+          (item) =>
+            !item.huddle &&
+            !item.metadataPending &&
+            !item.readOnly &&
+            !item.cached &&
+            !item.archived &&
+            ["stream", "forum"].includes(item.channelType ?? "") &&
+            viewerMember(item, session.viewer) &&
+            !listedFirst.has(item.id) &&
+            item.name.toLowerCase().includes(needle),
+        )
+        .map((item) => ({ kind: "channel", id: item.id, name: item.name }));
   const row = (target: ShareTarget, isChosen = picked.has(target.id)) => (
     <li key={target.id}>
       <NavigationItem
@@ -129,8 +133,10 @@ export function AgentShareRecipients({
     <>
       <SearchField
         inputRef={inputRef}
-        label="Search people and channels"
-        placeholder="Send to people or a channel"
+        label={peopleOnly ? "Search people" : "Search people and channels"}
+        placeholder={
+          peopleOnly ? "Search people" : "Send to people or a channel"
+        }
         value={query}
         disabled={disabled}
         onValueChange={onQueryChange}
@@ -155,7 +161,9 @@ export function AgentShareRecipients({
               {directory.tooShort
                 ? `Type at least ${SEARCH_MIN_CHARS} characters to search people.`
                 : needle
-                  ? "No people or channels match your search."
+                  ? peopleOnly
+                    ? "No people match your search."
+                    : "No people or channels match your search."
                   : "No one else to send to yet."}
             </p>
           )

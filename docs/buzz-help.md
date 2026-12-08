@@ -300,6 +300,12 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
+- **Who can send instructions.** In a local agent’s Settings (Codex, Claude
+  Code, goose, Pi or ACP), choose **Anyone** or **Selected people** to accept
+  direct channel mentions in
+  this community on this device. **Only me** keeps the default. Sharing gives
+  the people you allow access to the agent's files, accounts and connected
+  tools. It doesn't grant DM access. Change the setting back to stop new requests.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.
