@@ -90,7 +90,7 @@ export function GutterMarkRun({
   const root = useRef<HTMLDivElement>(null);
   const [gap, setGap] = useState(emptyGap);
   const appliedGap = useRef(emptyGap);
-  const refreshGap = useRef(() => true);
+  const refreshGap = useRef<() => boolean>(() => true);
   const [preview, setPreview] = useState<string>();
   const trayId = useId();
   const previewAction = useRef<HTMLButtonElement>(null);
@@ -141,8 +141,9 @@ export function GutterMarkRun({
       if (expanded) return true;
       before = watch(before, find(previousId));
       after = watch(after, find(nextId));
-      const y = node.getBoundingClientRect().top;
-      const total = appliedGap.current.before + appliedGap.current.after;
+      // Read committed padding: a second measurement can precede React's
+      // commit of the result from the first one.
+      const { top: y, height: total } = node.getBoundingClientRect();
       const result = { ...emptyGap };
       for (const side of sides.split(",") as ("left" | "right")[]) {
         const faceEdge = (row: HTMLElement | undefined, last: boolean) => {
