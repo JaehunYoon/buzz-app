@@ -51,7 +51,9 @@ if that desktop app is up and running.
     converted to a regular channel.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A read one-to-one DM with an archived member leaves the sidebar; search
-    still finds it, and a new unread message brings it back.
+    still finds it, and a new unread message brings it back. A DM an agent
+    opens with its built-in DM tool includes the agent's owner, and that tool
+    can't open DMs with other agents.
 - **Agents** are identities run by a **harness** (the software: Claude, Codex,
   Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run
@@ -233,6 +235,10 @@ if that desktop app is up and running.
   another replaces it.
 - **A PR's conversation.** A PR's GitHub panel shows its conversation below
   the description, and you can post a top-level comment from it.
+- **Review a PR’s files.** In the GitHub panel’s **Changes** tab, use a file’s
+  chevron to collapse or expand it. **Viewed** saves your review progress to
+  GitHub and collapses the file. If a push changes the file, it opens for
+  review again.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
@@ -396,6 +402,11 @@ if that desktop app is up and running.
   model, and a model chosen beside Send still wins.
 - **While it works**, the agent shows typing dots, and you can stop it. If it
   can't finish, it says why and offers **Retry**.
+- **Stop from another device.** Stop also works for your agent running on
+  another of your devices, while that device's desktop app is open. When only
+  its typing dots reach this device, Stop shows in threads, not in Solo chats
+  or DMs. If it doesn't answer within a few seconds, Buzz says so; the device
+  may be offline, or it or the community may need an update.
 - **If the model provider refuses a Codex agent's request**, for example with
   `invalid_request_error`, the next mention starts a fresh Codex session. The
   agent still gets the Buzz conversation but loses Codex's memory of earlier
@@ -406,7 +417,8 @@ if that desktop app is up and running.
   Set it with **Make my bestie** in an agent's menu.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
-  for them.
+  for them. Its owner's watches hear their messages the same whether or not
+  they mention it, and treat them only as the Interest says.
 
 ## Huddles
 

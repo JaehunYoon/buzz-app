@@ -180,6 +180,30 @@ function hostDeclarations(
           },
         ]
       : []),
+    ...(manifest.host?.webhookGateway
+      ? [
+          {
+            key: "webhookGateway",
+            signature:
+              "Webhook gateway: the gateway a community advertises · create, update, list and delete your webhooks · signed as you",
+            title: "Webhook gateway:",
+            label: "Create, list and delete your webhooks in a community",
+            hint: "Buzz can create, update, list and delete your webhooks at the webhook gateway a community advertises, signed as you.",
+            icon: GlobeIcon,
+            details: (
+              <p className="m-0">
+                The plugin names one of your communities rather than an address,
+                and Buzz checks that it is one. A plugin that gets around that
+                check could name another relay. Buzz reads the relay's info for
+                its webhook gateway, then creates, updates, lists and deletes
+                your webhooks there, signing each request with your identity.
+                Settings the plugin sends, including a provider's secret, go to
+                the gateway.
+              </p>
+            ),
+          },
+        ]
+      : []),
     ...(manifest.host?.deviceSettingWrites
       ? [
           {

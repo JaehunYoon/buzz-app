@@ -17,6 +17,8 @@ export type {
   HostBytePostResponse,
   HostSavedBytes,
   HostMcpServer,
+  WebhookGatewayError,
+  WebhookGatewayHost,
   McpHandler,
 } from "../features/host/service";
 export type {
