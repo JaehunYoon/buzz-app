@@ -807,6 +807,10 @@ async function interruptedRow(page, context, app) {
   await expect(
     row.getByRole("button", { name: "Edit queued message" }),
   ).toBeDisabled();
+  // Only Recover or Remove acts on it until it is recovered.
+  await expect(
+    row.getByRole("button", { name: "Send", exact: true }),
+  ).toBeDisabled();
   return {
     reopened,
     composer,
@@ -1134,11 +1138,8 @@ test("Recover that finds another window's Outbox receipt points to Retry after a
   context,
   app,
 }) => {
-  const { reopened, row, recover, sent, hash, uploads } = await interruptedRow(
-    page,
-    context,
-    app,
-  );
+  const { reopened, composer, row, recover, sent, hash, uploads } =
+    await interruptedRow(page, context, app);
   // Commit the held write, as another window's Outbox would.
   await reopened.evaluate(
     () =>
@@ -1171,6 +1172,11 @@ test("Recover that finds another window's Outbox receipt points to Retry after a
   await expect(notice).toContainText("Reload to see it in the conversation");
   await expect(notice).toContainText("use Retry there");
   await expect(row).toContainText("Sending…");
+  // Send stays off while the Outbox owns it, so focus leaves the row for the
+  // composer.
+  const send = row.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeDisabled();
+  await expect(composer).toBeFocused();
   expect(sent()).toHaveLength(0);
 
   await openChat(reopened, app);

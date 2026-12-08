@@ -60,7 +60,8 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
     if (!id || entry?.interrupted) return;
     recovered.current = undefined;
     if (!entry || document.activeElement !== document.body) return;
-    // Edit first; Send when Edit is unavailable; else the composer.
+    // Edit first; Send when Edit is unavailable; else the composer, as when
+    // the row is left sending for another window's Outbox.
     const action = (name: string) =>
       section.current?.querySelector<HTMLButtonElement>(
         `li[data-queue-entry="${CSS.escape(id)}"] button[data-queue-action="${name}"]:not(:disabled)`,
@@ -219,7 +220,9 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                 onFocus={() => {
                   focused.current = { id: entry.id, action: "send" };
                 }}
-                disabled={disabled}
+                // Recover, or the Outbox, decides what an interrupted or
+                // sending row does next; a Send pressed meanwhile would not.
+                disabled={disabled || entry.interrupted || entry.sending}
                 send={(check) => queue.sendNow(entry.id, check)}
               />
             </div>
