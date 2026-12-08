@@ -19,8 +19,8 @@ export type ReadOptions = {
   priority?: Priority;
   /** A write preflight must start after its intent, never join an older in-flight read. */
   fresh?: boolean;
-  /** Replaces the reader's deadline for new work; a joining read keeps the
-   * deadline of the read it joins. */
+  /** Replaces the reader's deadline, counted from when the read is sent, for
+   * new work; a joining read keeps the deadline of the read it joins. */
   deadlineMs?: number;
   /** A read of every channel resolves the channels its events name first,
    * whatever their kinds, so a readable one the session does not know yet is
@@ -58,7 +58,9 @@ type Job = {
   priority: Priority;
   controller: AbortController;
   consumers: Set<Consumer>;
+  /** Ends the wait for a slot, then the read once it is sent. */
   timer: ReturnType<typeof setTimeout>;
+  deadlineMs: number;
   running: boolean;
   snapshot: boolean;
   library: boolean;
@@ -75,6 +77,10 @@ export const RELAY_READ_BYTES = 8 * 1024 * 1024;
  * about 800 KB/s for such a result, so a slow relay link would fail the read
  * on every retry rather than finish it. */
 export const LARGE_READ_DEADLINE_MS = 30_000;
+/** How long a read may wait for a slot before it is sent. Its deadline counts
+ * from the send, so reads queued behind a busy reader are not failed, and
+ * retried, before they could reach the relay. */
+export const READ_QUEUE_MS = 30_000;
 
 /** Session-owned scheduling and cancellation. Equal concurrent reads share work;
  * cancelling one consumer never cancels another. Completion releases all request state. */
@@ -82,10 +88,12 @@ export function createRelayReader(
   transport: ReadTransport | null,
   {
     timeoutMs = 10_000,
+    queueMs = READ_QUEUE_MS,
     maxPending = 128,
     profiling = createRelayProfiler(),
   }: {
     timeoutMs?: number;
+    queueMs?: number;
     maxPending?: number;
     profiling?: RelayProfiler;
   } = {},
@@ -93,6 +101,8 @@ export function createRelayReader(
   if (
     !Number.isFinite(timeoutMs) ||
     !(timeoutMs > 0) ||
+    !Number.isFinite(queueMs) ||
+    !(queueMs > 0) ||
     !Number.isInteger(maxPending) ||
     maxPending < 1
   )
@@ -159,6 +169,12 @@ export function createRelayReader(
     job.consumers.clear();
     pump();
   }
+  const timedOut = (job: Job) =>
+    finish(
+      job,
+      undefined,
+      new ReadError("unavailable", "Relay read timed out"),
+    );
   function pump() {
     if (closed || suspended || recovering || !transport) return;
     while (!closed && !suspended && !recovering) {
@@ -171,6 +187,8 @@ export function createRelayReader(
         (!background ? queued[0] : undefined);
       if (!job) return;
       job.running = true;
+      clearTimeout(job.timer);
+      job.timer = setTimeout(() => timedOut(job), job.deadlineMs);
       job.queued();
       job.fetched = profiling.start("read.fetch", job.id);
       // Catch synchronous adapter failures as well as rejected promises.
@@ -342,15 +360,8 @@ export function createRelayReader(
         snapshot,
         library,
         ...(profiles ? { profiles } : {}),
-        timer: setTimeout(
-          () =>
-            finish(
-              owned,
-              undefined,
-              new ReadError("unavailable", "Relay read timed out"),
-            ),
-          deadlineMs,
-        ),
+        deadlineMs,
+        timer: setTimeout(() => timedOut(owned), queueMs),
       };
       jobs.set(key, job);
     } else if (!job.running && priority === "foreground")

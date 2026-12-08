@@ -84,7 +84,7 @@ it.each(["dispose", "invalidate"] as const)(
 
 it("retains queued deadlines during recovery and ignores late transport rejection", async () => {
   vi.useFakeTimers();
-  const h = setup({ timeoutMs: 100 });
+  const h = setup({ timeoutMs: 100, queueMs: 100 });
   const first = h
     .read(filter("first"), { priority: "background" })
     .catch((e) => e);

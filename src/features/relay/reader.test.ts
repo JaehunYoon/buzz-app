@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ACTIVE_READS, createRelayReader } from "./reader";
+import { ACTIVE_READS, createRelayReader, READ_QUEUE_MS } from "./reader";
 import { flush, scriptedTransport } from "./testing";
 
 const owners: ReturnType<typeof createRelayReader>[] = [];
@@ -86,13 +86,55 @@ it("bounds stalled and queued reads and permits explicit retry", async () => {
   await expect(read(filter("c"))).rejects.toThrow("Too many");
   const wire = next();
   await vi.advanceTimersByTimeAsync(101);
-  await failures;
   expect(wire.signal?.aborted).toBe(true);
-  // A queued job can start at the deadline of an earlier job; it still expires at its own deadline.
+  // The queued job starts at the deadline of the earlier one; its own
+  // deadline counts from that send.
+  expect(pending).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(100);
+  await failures;
   pending.splice(0);
   const retry = read(filter("a"));
   next().respond([]);
   await retry;
+});
+it("counts a read's deadline from its send, so a full queue drains instead of failing", async () => {
+  vi.useFakeTimers();
+  const { read, pending } = setup();
+  const outcomes = Array.from({ length: ACTIVE_READS + 40 }, (_, index) =>
+    read(filter(`c${index}`)).then(
+      () => "ok",
+      (error: Error) => error.message,
+    ),
+  );
+  expect(pending).toHaveLength(ACTIVE_READS);
+  // The relay answers each read two seconds after it is sent.
+  for (let step = 0; step < 10; step++) {
+    const sent = pending.splice(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    for (const wire of sent) wire.respond([]);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(await Promise.all(outcomes)).toEqual(
+    Array(ACTIVE_READS + 40).fill("ok"),
+  );
+});
+it("fails a read that waits for a slot past the queue bound without sending it", async () => {
+  vi.useFakeTimers();
+  const { read, pending } = setup({ timeoutMs: 60_000 });
+  const held = Array.from({ length: ACTIVE_READS }, (_, index) =>
+    read(filter(`held${index}`)).catch(() => {}),
+  );
+  const queued = read(filter("queued"));
+  const expired = expect(queued).rejects.toThrow("Relay read timed out");
+  await vi.advanceTimersByTimeAsync(READ_QUEUE_MS - 1);
+  expect(pending).toHaveLength(ACTIVE_READS);
+  await vi.advanceTimersByTimeAsync(1);
+  await expired;
+  expect(pending.map((wire) => wire.filters)).not.toContainEqual(
+    filter("queued")[0],
+  );
+  for (const wire of pending.splice(0)) wire.respond([]);
+  await Promise.all(held);
 });
 it("propagates failures, isolates sessions, and settles all work on disposal", async () => {
   const one = setup(),
@@ -266,7 +308,7 @@ it("pagehide cancels render resumption and pageshow resumes the same reader", as
 it("paused work retains deadlines and cancellation without dispatching on expiry", async () => {
   vi.useFakeTimers();
   const page = documentLife();
-  const h = setup({ timeoutMs: 100 });
+  const h = setup({ timeoutMs: 100, queueMs: 100 });
   const first = h.read(filter("first"));
   const wire = h.next();
   page.emit("beforeunload");
@@ -348,7 +390,7 @@ it.each(["caller", "deadline", "dispose"] as const)(
     const local = vi.fn(async () => ({ definitions: [], identities: [] }));
     const owner = createRelayReader(
       { ...scripted.transport, readAgentLibrary: local },
-      { timeoutMs: 100 },
+      { timeoutMs: 100, queueMs: 100 },
     );
     owners.push(owner);
     page.emit("beforeunload");

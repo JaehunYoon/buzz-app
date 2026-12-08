@@ -392,10 +392,13 @@ it("explicit retries jump background traffic that starves the passive catalog lo
     const h = session();
     busy(h, member);
     void h.session.emoji.ensure();
-    // The passive load spends its whole deadline queued, never reaching the relay.
+    // The passive load waits until the background read's deadline frees the
+    // lane, then has its own deadline from its send.
     await vi.advanceTimersByTimeAsync(9_999);
     expect(catalog(h)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
+    expect(catalog(h)).toBeDefined();
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(h.session.emoji.snapshot()).toMatchObject({
       status: "error",
       error: expect.stringContaining("Relay read timed out"),
