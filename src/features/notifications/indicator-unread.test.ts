@@ -24,6 +24,7 @@ function setup(
     peer = keypair(),
     relay = keypair();
   let incoming = (_events: readonly RelayEvent[]) => {};
+  let connection = (_status: "connected" | "retrying") => {};
   let journal: ReadJournal | undefined;
   const query = vi.fn(async () => [] as RelayEvent[]);
   const owner = createRelaySession(
@@ -47,6 +48,8 @@ function setup(
         : {}),
       subscribe(callbacks) {
         incoming = callbacks.receive;
+        connection = (status) => callbacks.state({ status, routes: [] });
+        connection("connected");
         return { update() {}, retry() {}, dispose() {} };
       },
     },
@@ -108,6 +111,9 @@ function setup(
     },
     emit(events: readonly RelayEvent[]) {
       incoming(events);
+    },
+    connection(status: "connected" | "retrying") {
+      connection(status);
     },
     grant(id = "room", time = 10) {
       incoming([
@@ -419,5 +425,11 @@ it("counts the conversations Activity counts, apart from ordinary unread", async
   arrive([root]);
   expect(activity).toHaveBeenLastCalledWith(1);
   arrive([message(h.peer, "room", "reply", 15, [["e", root.id, "", "reply"]])]);
+  expect(activity).toHaveBeenLastCalledWith(2);
+
+  // Offline, the count could be stale, so it hides as the Activity tab's does.
+  h.connection("retrying");
+  expect(activity).toHaveBeenLastCalledWith(0);
+  h.connection("connected");
   expect(activity).toHaveBeenLastCalledWith(2);
 });

@@ -23,7 +23,7 @@ export function UnreadIndicatorSettings({
       <SettingsGroup>
         <SwitchPreferenceRow
           label="Show a dot for other unread messages"
-          description="For the selected community, the badge counts conversations in Activity: mentions, direct messages and replies in threads you follow. With this on, other unread messages show a dot. An enabled plugin can replace the badge with its own count."
+          description="The badge counts Activity. This adds a dot for everything else."
           checked={state.unreadDot}
           onCheckedChange={indicator.setUnreadDot}
         />

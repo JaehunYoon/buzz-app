@@ -15,6 +15,8 @@ function observeCommunityActivity(
   gates?: IndicatorGates,
 ) {
   const changed = () => {
+    // Offline, the Activity tab hides its count, so the Dock never shows a stale one.
+    if (session.live.snapshot().status !== "connected") return publish(0);
     const preferences = session.sidebarPreferences.snapshot();
     const muted = new Set(
       preferences.cached ? undefined : preferences.data?.muted,
@@ -34,9 +36,18 @@ function observeCommunityActivity(
       ),
     );
   };
+  // The live view also changes with catch-up and roster progress; only its
+  // status matters here.
+  let status = session.live.snapshot().status;
   const stops = [
     session.unread.subscribeInbox(changed),
     session.sidebarPreferences.subscribe(changed),
+    session.live.subscribe(() => {
+      const next = session.live.snapshot().status;
+      if (next === status) return;
+      status = next;
+      changed();
+    }),
     gates?.subscribe(changed) ?? (() => {}),
   ];
   changed();
