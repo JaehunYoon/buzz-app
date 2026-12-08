@@ -1116,33 +1116,40 @@ it("shows another window's recovery at once while this window's agent works", as
   expect(first.send).not.toHaveBeenCalled();
 });
 
-it("retires a row left sending once it finds its accepted receipt", async () => {
+it("retires a row whose delivery was accepted while its failed Send held it", async () => {
   const h = fixture();
   await h.owner.ready;
   cleanup.push(h.queue.subscribe(() => {}));
   const id = h.enqueue({ ...message, attachments: [upload] });
-  const remove = vi
-    .spyOn(Storage.prototype, "removeItem")
-    .mockImplementation(() => {
+  const accepted = () =>
+    h.owner.outbox.snapshot().some((item) => item.delivery === "accepted");
+  // The Outbox reports the acceptance while the Send still holds the row.
+  const outbox = h.owner.outbox;
+  Object.assign(h.session, {
+    outbox: {
+      ...outbox,
+      async recover(...args: Parameters<typeof outbox.recover>) {
+        await vi.waitFor(() => expect(accepted()).toBe(true));
+        return outbox.recover(...args);
+      },
+    },
+  });
+  // Only the Send's own cleanup of the row fails.
+  const removeItem = Storage.prototype.removeItem;
+  let failed = false;
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+  ) {
+    if (!failed && key.includes(id)) {
+      failed = true;
       throw new Error("Cleanup failed");
-    });
+    }
+    removeItem.call(this, key);
+  });
   h.queue.sendNow(id);
-  await vi.waitFor(() =>
-    expect(h.queue.snapshot()[0]?.error).toBe("Cleanup failed"),
-  );
-  remove.mockRestore();
-  const deliveryId = h.queue.snapshot()[0]?.deliveryId;
-  await vi.waitFor(() =>
-    expect(
-      h.owner.outbox.snapshot().find((item) => item.event.id === deliveryId)
-        ?.delivery,
-    ).toBe("accepted"),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  // Its delivery was accepted while its Send still held it.
-  expect(followUpStorage(scope).has(id)).toBe(true);
-  // A storage event rechecks the sending row, which finds the receipt.
-  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() => expect(failed).toBe(true));
+  // Its Send, Edit and Remove are off, so the queue retires it on its own.
   await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
   expect(h.queue.snapshot()).toEqual([]);
   expect(h.send).toHaveBeenCalledOnce();
@@ -1635,15 +1642,11 @@ it.each([false, true])(
       if (failure) fail(new Error("Recovery failed"));
       else finish();
     }
-    if (failure) {
-      await vi.waitFor(() =>
-        expect(restarted.queue.snapshot()[0]?.error).toBe("Recovery failed"),
-      );
-      expect(restarted.queue.snapshot()[0]?.sending).toBe(true);
-    } else {
-      await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
-      expect(followUpStorage(scope).has(id)).toBe(false);
-    }
+    // A failed cleanup of an accepted delivery retires the row once the Send
+    // lets go, as the cleanup would have, without sending it again.
+    await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
+    expect(followUpStorage(scope).has(id)).toBe(false);
+    expect(recover).toHaveBeenCalledTimes(failure ? 2 : 1);
     expect(restarted.send).toHaveBeenCalledOnce();
   },
 );

@@ -828,6 +828,9 @@ function createQueue(session: RelaySession) {
         passing.delete(entry.id);
       emit();
       reconcileDelivery();
+      // An acceptance reported while this Send held the row was skipped; its
+      // row retires now, also when its cleanup failed.
+      retireDelivered();
       queueMicrotask(pump);
     }
     // Presentation failures cannot put an already accepted message back in queue.
