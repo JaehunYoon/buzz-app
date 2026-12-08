@@ -168,6 +168,9 @@ for (const density of ["default", "compact"]) {
         name: /^Thread by .*: Second thread title/,
       });
       await expect(second).toBeVisible();
+      // Close after the jump has settled too: a retained jump can otherwise
+      // mask a seam shift by scrolling when the tray shrinks.
+      await virtuaIdle(page, history);
       await second.press("Escape");
       await expect(second).toHaveCount(0);
       await virtuaIdle(page, history);

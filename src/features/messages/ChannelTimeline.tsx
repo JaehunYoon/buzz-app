@@ -2970,6 +2970,46 @@ function Timeline({
                         viewer={viewer ?? queries.viewer}
                         expanded={disclosure.expanded}
                         onToggle={toggleDisclosure}
+                        onReveal={(target) => {
+                          const list = handle.current;
+                          const element = scroller.current;
+                          if (!list || !element) return;
+                          const viewport = element.getBoundingClientRect();
+                          const bounds = target.getBoundingClientRect();
+                          if (
+                            bounds.top >= viewport.top &&
+                            bounds.bottom <= viewport.bottom
+                          )
+                            return;
+                          target.scrollIntoView({
+                            block: "nearest",
+                            behavior: "instant",
+                          });
+                          // WebKit truncates native offsets. Round only any
+                          // remaining clipped fraction away from the edge.
+                          const placed = target.getBoundingClientRect();
+                          correctScrollTop(
+                            element,
+                            Math.min(
+                              0,
+                              Math.floor(placed.top - viewport.top),
+                            ) ||
+                              Math.max(
+                                0,
+                                Math.ceil(placed.bottom - viewport.bottom),
+                              ),
+                          );
+                          // Keep the mark's native nearest placement through
+                          // any measurements still retained by Virtua's jump.
+                          list.scrollToIndex(index, {
+                            align: "start",
+                            offset:
+                              element.scrollTop -
+                              latest.current.edgeHeight -
+                              list.getItemOffset(index),
+                          });
+                          readingPositioned(element);
+                        }}
                         renderHistory={(entry) => renderMessage(entry, true)}
                         onOpenThread={onOpenThread}
                         previousId={previousRow?.id}

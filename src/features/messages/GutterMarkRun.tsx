@@ -68,7 +68,9 @@ export function GutterMarkRun({
   onOpenThread,
   previousId,
   nextId,
+  onReveal,
 }: {
+  onReveal?(target: HTMLElement): void;
   rows: readonly ChannelMessage[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -208,26 +210,45 @@ export function GutterMarkRun({
     };
   }, [compact, sides, previousId, nextId, expanded]);
   useLayoutEffect(() => {
-    if (expanded || !focusAfterCollapse.current) return;
-    // Closing remeasures the seam's gap. Restore against its committed place,
-    // after that layout update, so a later gap change cannot clip the mark.
-    const frame = requestAnimationFrame(() => {
+    if (expanded) {
       focusAfterCollapse.current = false;
+      return;
+    }
+    if (!focusAfterCollapse.current) return;
+    // The handoff follows late seam measurements until the reader moves on.
+    const document = root.current?.ownerDocument;
+    const end = () => {
+      focusAfterCollapse.current = false;
+    };
+    const focused = (event: FocusEvent) => {
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.matches("[data-gutter-side]")
+      )
+        end();
+    };
+    const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    for (const event of events)
+      document?.addEventListener(event, end, { capture: true, passive: true });
+    document?.addEventListener("focusin", focused);
+    return () => {
+      for (const event of events)
+        document?.removeEventListener(event, end, true);
+      document?.removeEventListener("focusin", focused);
+    };
+  }, [expanded]);
+  useLayoutEffect(() => {
+    if (expanded || !focusAfterCollapse.current) return;
+    // Closing remeasures the seam after Virtua places the neighboring rows.
+    // A later gap commit can move the mark again, so retain this handoff
+    // through those renders rather than ending it at the first frame.
+    const frame = requestAnimationFrame(() => {
+      if (!focusAfterCollapse.current) return;
       const target = opener.current?.isConnected
         ? opener.current
         : root.current?.querySelector<HTMLButtonElement>("[data-gutter-side]");
       target?.focus({ preventScroll: true });
-      const viewport = target
-        ?.closest("[data-message-scroller]")
-        ?.getBoundingClientRect();
-      const bounds = target?.getBoundingClientRect();
-      if (
-        target &&
-        viewport &&
-        bounds &&
-        (bounds.top < viewport.top || bounds.bottom > viewport.bottom)
-      )
-        target.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (target) onReveal?.(target);
     });
     return () => cancelAnimationFrame(frame);
   });
