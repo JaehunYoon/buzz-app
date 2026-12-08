@@ -1055,10 +1055,11 @@ it("shows a channel group's Lead as a chip after its Team row's name", async () 
     "ready",
   );
   const openLead = vi.fn();
-  let setLead: ((lead: "none" | "rest" | "open") => void) | undefined;
+  type LeadState = "none" | "rest" | "open" | "renamed";
+  let setLead: ((lead: LeadState) => void) | undefined;
   let setPlacement: ((inline: boolean) => void) | undefined;
   function Body({ ui }: SoloRegionProps) {
-    const [lead, changeLead] = useState<"none" | "rest" | "open">("rest");
+    const [lead, changeLead] = useState<LeadState>("rest");
     const [inline, setInline] = useState(true);
     setLead = changeLead;
     setPlacement = setInline;
@@ -1075,12 +1076,22 @@ it("shows a channel group's Lead as a chip after its Team row's name", async () 
         rowLead={
           lead === "none"
             ? undefined
-            : {
-                icon: <span data-testid="lead-avatar" />,
-                label: "Open Lead: Source Lead",
-                selected: lead === "open",
-                onActivate: openLead,
-              }
+            : lead === "renamed"
+              ? {
+                  icon: <span data-testid="lead-avatar" />,
+                  text: "Captain",
+                  label: "Open Captain: Source",
+                  menuLabel: "Ask the Captain",
+                  onActivate: openLead,
+                }
+              : {
+                  icon: <span data-testid="lead-avatar" />,
+                  text: "Lead",
+                  label: "Open Lead: Source Lead",
+                  menuLabel: "Open Lead",
+                  selected: lead === "open",
+                  onActivate: openLead,
+                }
         }
         {...(inline ? { placement: "team-row" as const } : {})}
       >
@@ -1136,6 +1147,21 @@ it("shows a channel group's Lead as a chip after its Team row's name", async () 
       await screen.findByRole("menuitem", { name: "Open Lead" }),
     );
     expect(openLead).toHaveBeenCalledTimes(2);
+
+    // The chip and its menu item use the plugin's wording.
+    await act(() => setLead?.("renamed"));
+    const renamed = screen.getByRole("button", {
+      name: "Open Captain: Source",
+    });
+    expect(renamed).toHaveTextContent("Captain");
+    expect(renamed).not.toHaveTextContent("Lead");
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Source" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Ask the Captain" }),
+    );
+    expect(openLead).toHaveBeenCalledTimes(3);
 
     // Without a Lead the row draws neither, and keeps the channel's own name.
     await act(() => setLead?.("none"));

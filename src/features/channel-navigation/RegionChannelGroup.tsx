@@ -66,15 +66,16 @@ type TeamRowOwner = { activate?: (() => void) | undefined };
 type TeamRowGroup = Readonly<{
   owner: TeamRowOwner | undefined;
   slot: HTMLElement | undefined;
-  /** The owner has a Lead chip; the row reserves its place after the name. */
-  lead: boolean;
+  /** The owner's Lead chip wording; the row reserves its place after the name. */
+  lead: TeamRowLead | undefined;
   /** Where the row shows the Lead chip, a sibling of its button. */
   leadSlot: HTMLElement | undefined;
 }>;
+type TeamRowLead = Readonly<Pick<SoloRowLead, "text" | "menuLabel">>;
 type TeamRowEntry = {
   owners: TeamRowOwner[];
   slots: HTMLElement[];
-  leads: TeamRowOwner[];
+  leads: (TeamRowLead & { owner: TeamRowOwner })[];
   leadSlots: HTMLElement[];
   snapshot?: TeamRowGroup;
 };
@@ -101,7 +102,7 @@ function createTeamRowGroups() {
       entry.snapshot = {
         owner,
         slot: entry.slots.at(-1),
-        lead: !!owner && entry.leads.includes(owner),
+        lead: owner && entry.leads.find((lead) => lead.owner === owner),
         leadSlot: entry.leadSlots.at(-1),
       };
     } else entries.delete(id);
@@ -141,7 +142,8 @@ function createTeamRowGroups() {
     },
     claim: (id: string, owner: TeamRowOwner) => hold(id, "owners", owner),
     show: (id: string, slot: HTMLElement) => hold(id, "slots", slot),
-    lead: (id: string, owner: TeamRowOwner) => hold(id, "leads", owner),
+    lead: (id: string, owner: TeamRowOwner, lead: TeamRowLead) =>
+      hold(id, "leads", { ...lead, owner }),
     showLead: (id: string, slot: HTMLElement) => hold(id, "leadSlots", slot),
   };
 }
@@ -220,10 +222,10 @@ export function TeamRowChannelGroup({
     },
     [store, channelId],
   );
-  const hasLead = !!group?.lead;
+  const leadText = group?.lead?.text;
   const lead = useMemo(
     () =>
-      hasLead
+      leadText !== undefined
         ? {
             space: (
               <span
@@ -232,7 +234,7 @@ export function TeamRowChannelGroup({
                 aria-hidden="true"
               >
                 <span className={styles.leadIcon} />
-                <span className={styles.leadText}>Lead</span>
+                <span className={styles.leadText}>{leadText}</span>
               </span>
             ),
             slot: (
@@ -244,7 +246,7 @@ export function TeamRowChannelGroup({
             ),
           }
         : undefined,
-    [hasLead, leadSlot],
+    [leadText, leadSlot],
   );
   if (!group?.owner) return children;
   return (
@@ -255,7 +257,7 @@ export function TeamRowChannelGroup({
   );
 }
 
-/** "Open Lead" in a Team row's Actions menu while its group shows a Lead chip. */
+/** The Lead's item in a Team row's Actions menu while its group shows a Lead chip. */
 export function TeamRowLeadMenuItem({
   session,
   channelId,
@@ -266,7 +268,11 @@ export function TeamRowLeadMenuItem({
   const [group] = useTeamRowGroup(session, channelId);
   const owner = group?.owner;
   if (!group?.lead || !group.leadSlot || !owner?.activate) return null;
-  return <MenuItem onClick={() => owner.activate?.()}>Open Lead</MenuItem>;
+  return (
+    <MenuItem onClick={() => owner.activate?.()}>
+      {group.lead.menuLabel}
+    </MenuItem>
+  );
 }
 
 /** The Lead chip; keyboard focus returns to its row if the chip goes away. */
@@ -311,7 +317,7 @@ function TeamRowLeadChip({
       <span className={styles.leadIcon} aria-hidden="true">
         {lead.icon}
       </span>
-      <span className={styles.leadText}>Lead</span>
+      <span className={styles.leadText}>{lead.text}</span>
     </Button>
   );
   return lead.wrapControls?.(button) ?? button;
@@ -341,9 +347,17 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     [teamRows, props.channelId, owner],
   );
   const hasLead = !!props.rowLead;
+  const leadText = props.rowLead?.text;
+  const leadMenuLabel = props.rowLead?.menuLabel;
   useLayoutEffect(
-    () => (hasLead ? teamRows?.lead(props.channelId, owner) : undefined),
-    [teamRows, props.channelId, owner, hasLead],
+    () =>
+      leadText !== undefined && leadMenuLabel !== undefined
+        ? teamRows?.lead(props.channelId, owner, {
+            text: leadText,
+            menuLabel: leadMenuLabel,
+          })
+        : undefined,
+    [teamRows, props.channelId, owner, leadText, leadMenuLabel],
   );
   const activateLead = () => {
     const latest = context?.session.channels

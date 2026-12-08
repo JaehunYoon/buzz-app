@@ -157,8 +157,12 @@ export type SoloHeaderLeading = Readonly<{
 export type SoloRowLead = Readonly<{
   /** Non-interactive artwork: the Lead agent's avatar. */
   icon: ReactNode;
-  /** Accessible name and tooltip, e.g. "Open Lead: <task title>". The visible text is "Lead". */
+  /** Visible chip text, e.g. "Lead". The host never hardcodes it. */
+  text: string;
+  /** Accessible name and tooltip, e.g. "Open Lead: <task title>". */
   label: string;
+  /** The Team row Actions menu item that opens the Lead, e.g. "Open Lead". */
+  menuLabel: string;
   /** The Lead task is the open destination: the chip takes the selected fill. */
   selected?: boolean;
   onActivate(): void;

@@ -222,7 +222,9 @@ export const soloRegionFixture: BundledPlugin = {
                         shape="squircle"
                       />
                     ),
+                    text: "Lead",
                     label: `Open Lead: ${id} Lead`,
+                    menuLabel: "Open Lead",
                     selected: leadOpen,
                     onActivate: () => {
                       select(false);
