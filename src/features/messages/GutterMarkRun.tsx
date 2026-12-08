@@ -224,6 +224,7 @@ export function GutterMarkRun({
       ref={root}
       className={styles.run}
       data-gutter-run={first.id}
+      data-gutter-next-message={nextId}
       data-expanded={expanded || undefined}
       style={
         {

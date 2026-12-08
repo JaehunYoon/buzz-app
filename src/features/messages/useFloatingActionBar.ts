@@ -404,6 +404,21 @@ export function useFloatingActionBar(
       const pin = row
         .querySelector("[data-message-pin]")
         ?.getBoundingClientRect();
+      const messageId =
+        row.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
+      const seamMarks =
+        compact && messageId
+          ? [
+              ...(scroller?.querySelectorAll<HTMLElement>(
+                "[data-gutter-next-message]",
+              ) ?? []),
+            ]
+              .filter((run) => run.dataset.gutterNextMessage === messageId)
+              .flatMap((run) => [
+                ...run.querySelectorAll('[data-gutter-side="right"]'),
+              ])
+              .map((mark) => mark.getBoundingClientRect())
+          : [];
       if (covered(anchor)) {
         hide();
         return;
@@ -424,7 +439,7 @@ export function useFloatingActionBar(
       }
       const start =
         Math.max(0, viewport?.left ?? rowBounds.left) + (viewport ? gap : 0);
-      const end =
+      let end =
         Math.min(
           document.documentElement.clientWidth,
           viewport?.right ?? rowBounds.right,
@@ -434,6 +449,18 @@ export function useFloatingActionBar(
       if (bar.style.maxWidth !== maxWidth || !bar.matches(":popover-open")) {
         bar.style.maxWidth = maxWidth;
         bar.showPopover?.();
+      }
+      // Compact actions sit above their row, beside its preceding seam. Give
+      // that mark room in the top layer without covering or clipping controls.
+      // An expanded tray moves the mark away, so it reserves nothing here.
+      const seamBottom = rowBounds.top + overlap;
+      const initialHeight = bar.offsetHeight;
+      for (const mark of seamMarks) {
+        if (mark.top < seamBottom && mark.bottom > seamBottom - initialHeight)
+          end = Math.max(start, Math.min(end, mark.left - 6));
+      }
+      if (seamMarks.length) {
+        bar.style.maxWidth = `${Math.max(0, end - start)}px`;
       }
       const width = bar.offsetWidth;
       // Layout height: an opening scale transition must not move the bar.

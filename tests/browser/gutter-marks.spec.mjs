@@ -1,8 +1,41 @@
 import { test, expect } from "./playwright-test.mjs";
 import { createServer } from "./vite-server.mjs";
-import { clickRow, virtuaIdle } from "./timeline.mjs";
+import { clickRow, hoverRow, virtuaIdle } from "./timeline.mjs";
 
 test.use({ video: "on" });
+
+async function hoverNeighborToolbar(page, history) {
+  const neighbor = history.locator(`[data-message-id="${"4".repeat(64)}"]`);
+  await hoverRow(
+    page,
+    neighbor.locator("[data-message-action-anchor]"),
+    history,
+  );
+  const toolbar = neighbor.getByRole("group", {
+    name: "Message actions",
+    includeHidden: true,
+  });
+  await expect
+    .poll(() => toolbar.evaluate((bar) => bar.matches(":popover-open")))
+    .toBe(true);
+  // Every control retains its own hit surface beside the seam mark.
+  for (const button of await toolbar.getByRole("button").all()) {
+    await hoverRow(page, button, history);
+    if (!(await button.isDisabled())) await button.click({ trial: true });
+  }
+  await toolbar.getByRole("button", { name: "More message actions" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await hoverRow(
+    page,
+    neighbor.locator("[data-message-action-anchor]"),
+    history,
+  );
+  // Enter the mark directly while the neighboring toolbar is open.
+  // The preview and subsequent click must still reach the mark.
+}
+
 for (const density of ["default", "compact"]) {
   test(`gutter marks preview, expand and reveal title messages in ${density} density`, async ({
     page,
@@ -47,13 +80,15 @@ for (const density of ["default", "compact"]) {
         history.getByRole("button", { name: /^Thread by/ }),
       ).toHaveCount(0);
       for (const width of [860, 420]) {
+        await page.mouse.move(0, 0);
         await page.setViewportSize({ width, height: 700 });
         await virtuaIdle(page, history);
         await page.screenshot({
           path: testInfo.outputPath(`gutter-${density}-${width}-closed.png`),
         });
         const mark = marks.first();
-        await mark.hover();
+        if (width === 420) await hoverNeighborToolbar(page, history);
+        await hoverRow(page, mark, history);
         await expect(
           page
             .getByRole("button", { name: "Open thread", exact: true })
@@ -66,7 +101,10 @@ for (const density of ["default", "compact"]) {
             .click();
           await expect(page.locator("output")).toContainText("Opened thread");
           await page.mouse.move(0, 0);
-          await mark.hover();
+          // The fixture's output moves history. Finish that reflow before
+          // starting a fresh hover rest on the mark at its new position.
+          await virtuaIdle(page, history);
+          await hoverRow(page, mark, history);
           await expect(
             page
               .getByRole("button", { name: "Open thread", exact: true })
@@ -92,7 +130,7 @@ for (const density of ["default", "compact"]) {
           const titleRow = history.getByRole("button", {
             name: /^Thread by .*: Second thread title/,
           });
-          await titleRow.hover();
+          await hoverRow(page, titleRow, history);
           await titleRow
             .locator("xpath=..")
             .getByRole("button", { name: "More message actions" })
@@ -131,7 +169,7 @@ for (const density of ["default", "compact"]) {
       await second.press("Escape");
       await expect(second).toHaveCount(0);
       await virtuaIdle(page, history);
-      await marks.first().hover();
+      await hoverRow(page, marks.first(), history);
       await marks.first().click();
       await history
         .getByRole("button", { name: /^Thread by .*: Second thread title/ })
@@ -151,3 +189,42 @@ for (const density of ["default", "compact"]) {
     }
   });
 }
+
+test("a toolbar clears the nearest mark when a day divider splits title runs", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.setViewportSize({ width: 420, height: 700 });
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&split-days`,
+    );
+    await page.getByRole("button", { name: "Compact", exact: true }).click();
+    await page.getByRole("button", { name: "Channel actions" }).click();
+    await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+    await page.keyboard.press("Escape");
+    const history = page.getByRole("region", {
+      name: "Channel message history",
+    });
+    const marks = history.locator("[data-gutter-side]");
+    await expect(marks).toHaveCount(2);
+    await virtuaIdle(page, history);
+    await hoverNeighborToolbar(page, history);
+    await hoverRow(page, marks.last(), history);
+    await expect(
+      page.getByRole("button", { name: "Open thread", exact: true }),
+    ).toBeVisible();
+    await marks.last().click();
+    await expect(
+      history.getByRole("button", { name: /^Thread by .*: Third title/ }),
+    ).toBeVisible();
+  } finally {
+    await server.close();
+  }
+});

@@ -15,6 +15,7 @@ import { createAppearance } from "../../src/shared/theme/service";
 const relayed = new URLSearchParams(location.search).get("relayed");
 const titles = new URLSearchParams(location.search).has("thread-title");
 const gutter = new URLSearchParams(location.search).has("gutter");
+const splitDays = new URLSearchParams(location.search).has("split-days");
 // Follows the system scheme, so its screenshots can show both themes.
 const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
@@ -44,7 +45,7 @@ const update = (index: number, activity = true): ChannelMessage => ({
   channelId: "solo",
   authorId: agent,
   ...(activity ? { audience: "agents" } : {}),
-  createdAt: 1792152000 + index,
+  createdAt: 1792152000 + index + (splitDays && index >= 3 ? 86400 : 0),
   content: `Activity update ${index}. Checked the conversation layout and kept the history available.\n\nThe expanded details explain what changed and why. They stay readable while the surrounding space opens.\n\nLinks, attachments and message actions continue to use the normal message renderer.`,
   mentions: [],
   attachments: [],
@@ -93,6 +94,7 @@ function Fixture() {
                 },
                 {
                   ...update(4, false),
+                  id: "4".repeat(64),
                   content: "The surrounding conversation continues here.",
                 },
               ]
