@@ -1211,14 +1211,17 @@ it.each([
             },
           }
         : { ...f.agent, workspaceOwnerRequired: true };
+      const publish = vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+        f.agent.publish(event),
+      );
       const turn = f.deliver(
         { type: "mention", event },
         {
-          agent: agent as unknown as Delivery["agent"],
+          agent: { ...agent, publish } as unknown as Delivery["agent"],
           config: { ...DEFAULT_CONFIG, scope },
         },
       );
-      return { event, turn };
+      return { event, turn, publish };
     };
     const place = (event: RelayEvent) =>
       f.runtime.event({
@@ -1252,6 +1255,17 @@ it.each([
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       await access(ownerFirst);
       expect(f.host.requests("deliver")).toHaveLength(1);
+      await f.runtime.tool({
+        agent: self,
+        conversation: CONVERSATION,
+        context: { channel, root: root.id },
+        name: "send",
+        arguments: { audience: "everyone", text: "Still on the first request" },
+      });
+      expect(first.publish.mock.calls[0]?.[0]).toMatchObject({
+        content: "Still on the first request",
+      });
+      expect(second.publish).not.toHaveBeenCalled();
       finished.resolve({ status: "done", answer: 1, text: "" });
       await vi.waitFor(() =>
         expect(f.host.requests("deliver")).toHaveLength(2),
@@ -4827,6 +4841,62 @@ it.each([
     }
   },
 );
+
+it("denies workspace tools when Pi places mixed requests in the same native conversation", async () => {
+  const f = setup();
+  const owner = {
+    ...f.agent,
+    workspaces: { list: async () => [{ id: "work", name: "Mixed Project" }] },
+  } as unknown as Delivery["agent"];
+  const first = reply("2", "Owner request");
+  const second = message("3", "Other request", {
+    tags: [
+      ["h", channel],
+      ["e", "b".repeat(64), "", "reply"],
+      ["p", self],
+    ],
+  });
+  const list = () =>
+    f.runtime.tool({
+      agent: self,
+      conversation: CONVERSATION,
+      context: { channel, root: root.id },
+      name: "workspace_list",
+      arguments: {},
+    });
+  try {
+    await f.deliver({ type: "mention", event: first }, { agent: owner }).run;
+    await vi.waitFor(() => expect(f.host.requests("deliver")).toHaveLength(1));
+    f.runtime.event({
+      agent: self,
+      conversation: CONVERSATION,
+      type: "placed",
+      request: first.id,
+      entry: 1,
+    });
+    expect(JSON.stringify(await list())).toContain("Mixed Project");
+    await f.deliver(
+      { type: "mention", event: second },
+      {
+        agent: {
+          ...f.agent,
+          workspaceOwnerRequired: true,
+        } as unknown as Delivery["agent"],
+      },
+    ).run;
+    await vi.waitFor(() => expect(f.host.requests("deliver")).toHaveLength(2));
+    f.runtime.event({
+      agent: self,
+      conversation: CONVERSATION,
+      type: "placed",
+      request: second.id,
+      entry: 2,
+    });
+    expect((await list()).isError).toBe(true);
+  } finally {
+    f.runtime.dispose();
+  }
+});
 
 it("clears source instructions using a queued Pi request's admitted scope", async () => {
   const finished = deferred<unknown>();

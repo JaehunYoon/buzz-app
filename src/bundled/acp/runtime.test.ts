@@ -319,7 +319,7 @@ async function reported(
 describe("AcpRuntime", () => {
   it("runs an owner's mention in the confirmed harness, with Buzz tools over HTTP MCP", async () => {
     const config = await confirmed();
-    const { fake, deliver, sync, agent } = setup({ hold: true });
+    const { fake, deliver, sync, agent, runtime } = setup({ hold: true });
     sync(config);
     await deliver(message("1", "@Opal hello"), config, undefined, {
       agent: {
@@ -354,7 +354,39 @@ describe("AcpRuntime", () => {
         signingAuthority: "workflow-authority",
       }),
     );
+    const timer = runtime.runOnce({
+      delivery: {
+        agent: { ...agent, workspaceOwnerRequired: true },
+        config,
+      } as unknown as Delivery,
+      key: "timer",
+      signal: new AbortController().signal,
+      prompt: async () => "Check the schedule",
+    });
+    const wake = await vi.waitFor(() => {
+      for (const process of fake.harnesses) {
+        const turn = process.turns.find((turn) =>
+          turn.text.includes("Check the schedule"),
+        );
+        if (turn) return { process, turn };
+      }
+      throw new Error("Expected ACP timer turn");
+    });
+    const refused = await wake.process.mcp(wake.turn.sessionId, "tools/call", {
+      name: "workspace_list",
+      arguments: {},
+    });
+    expect(JSON.stringify(refused.result)).toContain("direct request");
+    wake.turn.finish();
+    await timer;
     harness?.turns[0]?.finish();
+    await vi.waitFor(async () => {
+      const late = await harness?.mcp(sessionId, "tools/call", {
+        name: "workspace_list",
+        arguments: {},
+      });
+      expect(JSON.stringify(late)).toContain("turn has ended");
+    });
   });
 
   it("keeps each community membership's handle for its own sessions' tools", async () => {

@@ -20894,6 +20894,7 @@ it("lets a local agent find filing while keeping workspace assignments off the w
   await f.service.create({ type: "example/echo", name: "Echo" });
   const handle = await handleOf(f.run, f.emit);
   const client = appClient(handle, {
+    workspaceTurn: handle,
     read: async () => new Uint8Array(),
     memories: async () => ({ entries: [], partial: false }),
   });

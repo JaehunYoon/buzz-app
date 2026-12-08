@@ -827,11 +827,7 @@ export class PiRuntime {
         (accepted, deferred) => this.admitDelivery(accepted, true, deferred),
       );
     const entry = this.entry(agent, config(raw));
-    if (
-      (config(raw).scope !== "community" &&
-        !entry.policies.has(COMMUNITY_SESSION)) ||
-      !entry.handle
-    ) {
+    if (!entry.handle) {
       entry.handle = agent;
       entry.team = team ?? "";
     }

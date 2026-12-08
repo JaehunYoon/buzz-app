@@ -1482,6 +1482,7 @@ it.each([
   [false, false],
   [true, true],
   [false, true],
+  [false, "continuation"],
 ])(
   "isolates workspace authority in Claude (owner first: %s, background: %s)",
   async (ownerFirst, background) => {
@@ -1526,13 +1527,19 @@ it.each([
       await flush(10);
       expect(worker.prompts).toHaveLength(1);
       await access(1, ownerFirst ? "Project Filing Test" : "direct request");
-      if (background)
+      if (background === true)
         worker.emit({
           type: "system",
           subtype: "background_tasks_changed",
           tasks: [{ id: "background" }],
         });
       worker.finish();
+      if (background === "continuation")
+        worker.emit({
+          type: "system",
+          subtype: "session_state_changed",
+          state: "working",
+        });
       await vi.waitFor(() => expect(worker.prompts).toHaveLength(2));
       await access(
         2,

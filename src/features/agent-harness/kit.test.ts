@@ -726,6 +726,29 @@ describe("harnessKit.tools", () => {
     expect(started.result.instructions).toContain("Read and act in Buzz");
   });
 
+  it("requires explicit workspace access on the calling turn", async () => {
+    const f = setup();
+    const agent = {
+      ...f.agent,
+      workspaces: { list: async () => [{ id: "work", name: "Kit Project" }] },
+    } as unknown as typeof f.agent;
+    const call = (handler: ReturnType<typeof f.kit.tools>) =>
+      handler({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "workspace_list", arguments: {} },
+      });
+    expect(JSON.stringify(await call(f.kit.tools(agent)))).toContain(
+      "direct request",
+    );
+    expect(
+      JSON.stringify(
+        await call(f.kit.tools(agent, undefined, { workspaceAccess: true })),
+      ),
+    ).toContain("Kit Project");
+  });
+
   it("answers a message without a jsonrpc field", async () => {
     const { kit, agent } = setup();
     const listed = (await kit.tools(agent)({

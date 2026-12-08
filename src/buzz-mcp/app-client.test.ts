@@ -585,16 +585,19 @@ it("forwards workspace discovery and one-use filing only while the app client is
   const file = vi.fn(async () => {});
   const list = vi.fn(async () => [{ id: "work", name: "Work" }]);
   const prepare = vi.fn(async () => file);
-  const client = appClient(
-    { workspaces: { list, prepare } } as unknown as AgentHandle,
-    {
-      read: async () => new Uint8Array(),
-      memories: async () => ({ entries: [], partial: false }),
-      check: () => {
-        if (!live) throw new Error("retired");
-      },
+  const agent = { workspaces: { list, prepare } } as unknown as AgentHandle;
+  const options = {
+    read: async () => new Uint8Array(),
+    memories: async () => ({ entries: [], partial: false }),
+  };
+  expect(appClient(agent, options).workspaces).toBeUndefined();
+  const client = appClient(agent, {
+    ...options,
+    workspaceTurn: agent,
+    check: () => {
+      if (!live) throw new Error("retired");
     },
-  );
+  });
   expect(await client.workspaces?.list()).toEqual([
     { id: "work", name: "Work" },
   ]);
@@ -623,18 +626,17 @@ it("rejects app retirement after a completed placement without undoing it", asyn
     await release.promise;
     return { status: "filed" as const };
   });
-  const client = appClient(
-    {
-      workspaces: { list: async () => [], prepare: async () => file },
-    } as unknown as AgentHandle,
-    {
-      read: async () => new Uint8Array(),
-      memories: async () => ({ entries: [], partial: false }),
-      check: () => {
-        if (!live) throw new Error("retired");
-      },
+  const agent = {
+    workspaces: { list: async () => [], prepare: async () => file },
+  } as unknown as AgentHandle;
+  const client = appClient(agent, {
+    workspaceTurn: agent,
+    read: async () => new Uint8Array(),
+    memories: async () => ({ entries: [], partial: false }),
+    check: () => {
+      if (!live) throw new Error("retired");
     },
-  );
+  });
   const place = await client.workspaces?.prepare(
     "work",
     { members: ["owner"], open: false },

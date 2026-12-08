@@ -104,7 +104,7 @@ export function appClient(
   const isTaskThread = agent.isTaskThread;
   const plugins = agent.plugins;
   const { settings } = agent;
-  const { workspaces } = options.workspaceTurn ?? agent;
+  const workspaces = options.workspaceTurn?.workspaces;
   const signal = options.callSignal ?? options.signal;
   const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
