@@ -281,6 +281,8 @@ describe("Huddle lifetime", () => {
       system = fn;
       return started.promise;
     });
+    // AVFAudio reports a change before `setInputMuted` returns.
+    h.inputMute.set.mockImplementationOnce(async (muted) => system(muted));
     await h.service.join(destination);
     h.receive({ type: "connected", room: "room", participants: [] });
     h.service.mute();
@@ -295,6 +297,9 @@ describe("Huddle lifetime", () => {
       expect(h.inputMute.set).toHaveBeenLastCalledWith(true),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
+    // The set's own echo supersedes the stale one, so settling keeps the mute.
+    expect(h.service.snapshot().muted).toBe(true);
+    expect(h.audio.mute).not.toHaveBeenCalledWith(false);
     // Once settled, headset gestures apply again.
     system(false);
     expect(h.service.snapshot().muted).toBe(false);
