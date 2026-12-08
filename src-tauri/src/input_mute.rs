@@ -294,8 +294,11 @@ mod platform {
     /// another microphone: holding AirPods open would force their headset
     /// profile.
     fn capture(microphone: Option<&str>) -> Result<Option<Retained<AVAudioEngine>>, String> {
-        if microphone.is_some_and(|name| default_input().as_deref() != Some(name)) {
-            return Ok(None);
+        if let Some(name) = microphone {
+            // An unreadable default fails, so the recapture retries it.
+            if default_input().ok_or("the default input is unreadable")? != name {
+                return Ok(None);
+            }
         }
         // Never prompt from here: WebKit asked when the call joined, and an
         // undecided prompt would block the input node until answered.
