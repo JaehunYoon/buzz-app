@@ -15,6 +15,7 @@ import {
   exclusive,
   type Incident,
   loadRecord,
+  MAX_CLOSED,
   type Proposal,
   type RecordedLesson,
   type SelfReviewRecord,
@@ -658,15 +659,16 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
     }
     let proposal = record.proposal;
     // Old enough, a suggestion no longer holds back the ones after it, an
-    // unconfirmed Apply too. One the owner never acted on goes; any other
-    // is kept as expired, so its exact edit isn't offered or sent again.
+    // unconfirmed Apply too. One the owner was never shown goes; any other,
+    // one shown and left unanswered too, is kept as expired, so its exact
+    // edit isn't offered or sent again.
     if (
       proposal &&
       proposal.state !== "expired" &&
       cutoff - proposal.created > PROPOSAL_SECS
     )
       proposal =
-        proposal.state === "pending"
+        proposal.state === "pending" && proposal.unlockedAt === undefined
           ? undefined
           : { ...proposal, state: "expired" };
     const before = proposal;
@@ -690,8 +692,14 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       // The owner already turned this exact edit down, it was applied or
       // sent, or it expired after that: it isn't offered again, even after
       // another proposal.
+      // With MAX_CLOSED of them on these instructions, it suggests no more
+      // edits to them until they change.
       closed = close(closed, before);
-      if (!closed.some(({ id }) => id === next.id)) proposal = next;
+      if (
+        closed.length < MAX_CLOSED &&
+        !closed.some(({ id }) => id === next.id)
+      )
+        proposal = next;
     }
     const outcome = !ownWork
       ? "nothing new"

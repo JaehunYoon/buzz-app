@@ -87,29 +87,30 @@ export type SelfReviewRecord = Readonly<{
   proposal?: Proposal | undefined;
   /** Edits the owner turned down or Apply sent, kept apart from the
    * current proposal: one a later proposal replaced is still never offered
-   * or sent again while its instructions head is current. */
+   * or sent again while its instructions head is current. None is dropped
+   * while that head is current; a review keeps only the current head's. */
   closed: readonly Readonly<{ id: string; base: string }>[];
   receipts: readonly Receipt[];
 }>;
 
-/** How many closed edits the record keeps. */
-export const MAX_CLOSED = 20;
+/** How many closed edits on one instructions head stop Self-review
+ * suggesting any more edits to them, which keeps `closed` bounded without
+ * dropping one. */
+export const MAX_CLOSED = 50;
 
-/** `closed` with `proposal` added once the owner acted on it: anything but
- * a suggestion still waiting for them. */
+/** `closed` with `proposal` added once the owner saw or acted on it:
+ * anything but a suggestion never shown to them. */
 export function close(
   closed: SelfReviewRecord["closed"],
   proposal: Proposal | undefined,
 ): SelfReviewRecord["closed"] {
   if (
     !proposal ||
-    proposal.state === "pending" ||
+    (proposal.state === "pending" && proposal.unlockedAt === undefined) ||
     closed.some(({ id }) => id === proposal.id)
   )
     return closed;
-  return [...closed, { id: proposal.id, base: proposal.base }].slice(
-    -MAX_CLOSED,
-  );
+  return [...closed, { id: proposal.id, base: proposal.base }];
 }
 
 export const EMPTY: SelfReviewRecord = Object.freeze({

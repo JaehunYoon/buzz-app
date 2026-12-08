@@ -831,6 +831,116 @@ it("never offers again an edit that was sent or dismissed on the same head, afte
   expect(await proposal()).toBeUndefined();
 });
 
+it("keeps every dismissal on the same instructions, and stops suggesting edits to them after 50 until they change", async () => {
+  let line = "";
+  let head = "head-1";
+  const r = relay(twoMistakes());
+  const t = deps(r, () =>
+    answer({
+      lessons: [{ text: LESSON, incidents: ["m1", "m2", "m4"] }],
+      watch: [],
+      suggestion: { lesson: LESSON, kind: "add", line },
+    }),
+  );
+  const review = async (next: string) => {
+    line = next;
+    await freshWindow(t.store);
+    return runSelfReview({
+      ...t.deps,
+      instructions: () => ({ text: "Be brief.\n", head }),
+    });
+  };
+  const record = () => loadRecord(t.store, agent.key);
+  const dismiss = async () => {
+    const current = await record();
+    await saveRecord(t.store, agent.key, {
+      ...current,
+      proposal: { ...(current.proposal as Proposal), state: "dismissed" },
+    });
+  };
+  const rule = (n: number) => `Record the check result before deploy ${n}.`;
+  let first = "";
+  for (let n = 0; n < 50; n++) {
+    await review(rule(n));
+    const { proposal } = await record();
+    expect(proposal).toMatchObject({
+      state: "pending",
+      edit: { line: rule(n) },
+    });
+    if (n === 0) first = proposal?.id ?? "";
+    await dismiss();
+    if (n === 20) {
+      // After the 21st, the first is still closed, and a new one is offered.
+      await review(rule(0));
+      expect((await record()).proposal).toMatchObject({ state: "dismissed" });
+      expect((await record()).closed.map(({ id }) => id)).toContain(first);
+    }
+  }
+  // The 50th dismissed: no new suggestion on these instructions, though the
+  // review still keeps its lessons.
+  await expect(review("A rule never offered before.")).resolves.toBe("saved");
+  expect((await record()).proposal).toMatchObject({
+    state: "dismissed",
+    edit: { line: rule(49) },
+  });
+  expect((await record()).closed).toHaveLength(50);
+  expect((await record()).lessons.map(({ text }) => text)).toEqual([LESSON]);
+  expect(r.lessons()).toContain(LESSON);
+  // The owner edits the instructions: suggestions start again, the old ones
+  // with them.
+  head = "head-2";
+  await review(rule(0));
+  expect((await record()).proposal).toMatchObject({
+    state: "pending",
+    base: "head-2",
+    edit: { line: rule(0) },
+  });
+  expect((await record()).closed).toHaveLength(1);
+});
+
+it("doesn't offer again an edit the owner was shown and left, after 14 days or Remove, but offers one never shown", async () => {
+  const line = "Run the check before each deploy.";
+  const id = await digest(JSON.stringify(["head-1", { kind: "add", line }]));
+  for (const [shown, remove] of [
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, true],
+  ] as const) {
+    const r = relay(twoMistakes());
+    const t = deps(r, () =>
+      answer({
+        lessons: [{ text: LESSON, incidents: ["m1", "m2", "m4"] }],
+        watch: [],
+        suggestion: { lesson: LESSON, kind: "add", line },
+      }),
+    );
+    const card = {
+      id,
+      base: "head-1",
+      edit: { kind: "add", line },
+      lesson: LESSON,
+      created: NOW - (remove ? 86_400 : 15 * 86_400),
+      state: "pending",
+      ...(shown && { unlockedAt: NOW - 86_000, dm: DM }),
+    } as const;
+    await saveRecord(t.store, agent.key, { ...EMPTY, proposal: card });
+    if (remove)
+      await removeLessons(
+        t.store,
+        agent.key,
+        r.access,
+        AbortSignal.timeout(1_000),
+      );
+    await runSelfReview(t.deps);
+    const { proposal } = await loadRecord(t.store, agent.key);
+    if (!shown)
+      expect(proposal).toMatchObject({ id, state: "pending", created: NOW });
+    else if (remove) expect(proposal).toBeUndefined();
+    else expect(proposal).toEqual({ ...card, state: "expired" });
+  }
+});
+
 it("lets a later suggestion replace an unconfirmed Apply once it is 14 days old", async () => {
   const suggestion = {
     lesson: LESSON,
