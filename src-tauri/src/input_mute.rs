@@ -149,11 +149,13 @@ mod platform {
             Bool::YES
         });
         // SAFETY: the block has the declared signature, and AVFAudio copies it.
-        unsafe { app.setInputMuteStateChangeHandler_error(Some(&handler)) }.map_err(text)?;
-        // macOS only accepts a mute once a handler is set. Calls start unmuted.
-        if let Err(error) = unsafe { app.setInputMuted_error(false) } {
+        let started = unsafe { app.setInputMuteStateChangeHandler_error(Some(&handler)) }
+            // macOS only accepts a mute once a handler is set. Calls start unmuted.
+            .and_then(|()| unsafe { app.setInputMuted_error(false) });
+        if let Err(error) = started.map_err(text) {
             let _ = unsafe { app.setInputMuteStateChangeHandler_error(None) };
-            return Err(text(error));
+            eprintln!("headset mute gestures are unavailable: {error}");
+            return Err(error);
         }
         let center = NSNotificationCenter::defaultCenter();
         let mut observers = Vec::new();
