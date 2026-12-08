@@ -46,6 +46,7 @@ it("uses the first matching mark, renders its preview, and falls back after refu
   };
   const owner = createRelaySession(null);
   const listeners = new Set<() => void>();
+  const losingOpen = vi.fn(() => true);
   const open = vi.fn(() => true),
     fallback = vi.fn(),
     toggle = vi.fn();
@@ -70,8 +71,9 @@ it("uses the first matching mark, renders its preview, and falls back after refu
         throw new Error("broken matcher");
       },
     }),
-    mark("first"),
-    mark("second", {
+    mark("zeta"),
+    mark("alpha", {
+      open: losingOpen,
       title: "Other kind",
       preview: () => <p>Wrong preview</p>,
     }),
@@ -119,6 +121,7 @@ it("uses the first matching mark, renders its preview, and falls back after refu
     fallback.mockClear();
     fireEvent.click(button, { metaKey: true });
     expect(open).toHaveBeenCalledWith(row);
+    expect(losingOpen).not.toHaveBeenCalled();
     expect(fallback).not.toHaveBeenCalled();
     open.mockReturnValue(false);
     fireEvent.click(button, { ctrlKey: true });
