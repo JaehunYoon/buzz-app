@@ -444,10 +444,10 @@ export function useFloatingActionBar(
           document.documentElement.clientWidth,
           viewport?.right ?? rowBounds.right,
         ) - (viewport ? gap : 0);
-      const maxWidth = `${Math.max(0, end - start)}px`;
-      // Update the constraint only when the toolbar layout changes.
-      if (bar.style.maxWidth !== maxWidth || !bar.matches(":popover-open")) {
-        bar.style.maxWidth = maxWidth;
+      // A closed popover has no measurable size. Reveal it once to measure;
+      // an already open bar keeps its constraint through positioning frames.
+      if (!bar.matches(":popover-open")) {
+        bar.style.maxWidth = `${Math.max(0, end - start)}px`;
         bar.showPopover?.();
       }
       // Compact actions sit above their row, beside its preceding seam. Give
@@ -459,9 +459,8 @@ export function useFloatingActionBar(
         if (mark.top < seamBottom && mark.bottom > seamBottom - initialHeight)
           end = Math.max(start, Math.min(end, mark.left - 6));
       }
-      if (seamMarks.length) {
-        bar.style.maxWidth = `${Math.max(0, end - start)}px`;
-      }
+      const maxWidth = `${Math.max(0, end - start)}px`;
+      if (bar.style.maxWidth !== maxWidth) bar.style.maxWidth = maxWidth;
       const width = bar.offsetWidth;
       // Layout height: an opening scale transition must not move the bar.
       const height = bar.offsetHeight;
