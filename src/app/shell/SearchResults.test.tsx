@@ -9378,11 +9378,45 @@ it("keeps an archived DM's exact name from heading People or lifting it above a 
       ]),
     );
     expect(within(people).queryByText("Exact name")).toBeNull();
-    const groups = screen
-      .getAllByRole("group")
-      .map((group) => group.getAttribute("aria-label"));
-    expect(groups.indexOf("Channels")).toBeGreaterThanOrEqual(0);
-    expect(groups.indexOf("Channels")).toBeLessThan(groups.indexOf("People"));
+    expect(within(people).getByText(/Name starts with it/)).toBeVisible();
+    const groups = () =>
+      screen
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label"));
+    expect(groups().indexOf("Channels")).toBeGreaterThanOrEqual(0);
+    expect(groups().indexOf("Channels")).toBeLessThan(
+      groups().indexOf("People"),
+    );
+    // Alone in People, with Alice Smith archived too, it still follows the
+    // live channel.
+    cleanup();
+    const both = {
+      status: "ready" as const,
+      archived: [gone.pubkey, live.pubkey],
+    };
+    render(
+      <SearchResults
+        session={{
+          ...session,
+          archives: { ...session.archives, snapshot: () => both },
+        }}
+        query="alice"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("group", { name: "People" }))
+          .getAllByRole("option")
+          .map((row) => row.textContent),
+      ).toEqual([expect.stringMatching(/Alice.*Archived$/)]),
+    );
+    const alone = groups();
+    expect(alone.indexOf("Channels")).toBeLessThan(alone.indexOf("People"));
   } finally {
     cleanup();
     owner.dispose();

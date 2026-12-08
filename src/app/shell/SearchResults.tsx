@@ -2095,14 +2095,17 @@ export function SearchResults({
         tier: personTier(row.rank),
         row: () => personDestination(row),
       })),
+    // An archived DM never sets People's grade or lifts it above another
+    // group's match.
     ...dmResults.map((channel) => ({
       order: dmOrder(channel),
       recent: recency(channel),
-      tier: conversationRank(channel) ?? MatchRank.substring,
+      tier: archivedDm(channel)
+        ? MatchRank.substring
+        : (conversationRank(channel) ?? MatchRank.substring),
       row: () => ({
         ...conversationDestination(channel),
-        // An archived DM never lifts People above another group's match.
-        score: archivedDm(channel) ? MatchRank.inOrder + 1.5 : dmRank(channel),
+        score: archivedDm(channel) ? dmOrder(channel) : dmRank(channel),
       }),
     })),
   ]
