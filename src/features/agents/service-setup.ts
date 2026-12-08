@@ -74,6 +74,7 @@ export async function setup({
   revision = "one",
   /** The example type's id, "echo" unless a test needs a real harness's. */
   typeId = "echo",
+  channelInstructions = false,
   conversationFolders = undefined as true | undefined,
   conversationSections = undefined as true | undefined,
   execution = undefined as true | undefined,
@@ -163,6 +164,7 @@ export async function setup({
   const type: AgentType<Config> = {
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
+    ...(channelInstructions && { channelInstructions: true as const }),
     id: typeId,
     title: "Echo",
     timeoutMs,

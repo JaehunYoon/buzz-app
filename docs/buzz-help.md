@@ -507,6 +507,11 @@ if that desktop app is up and running.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
+- **Who can send instructions.** In a local agent's **Settings** (Codex,
+  Claude Code, goose, Pi or ACP), choose **Selected people** or **Anyone** to
+  allow direct channel mentions in this community on this device. People you
+  allow can ask the agent to use its files, accounts and connected tools.
+  Switch back to **Only me** to stop new requests. DM access is separate.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.
@@ -993,7 +998,8 @@ computer running Buzz, then select **Retry upload**.
 
 ### An agent ignores a mention
 
-1. **Is it yours?** It won't do work for anyone but its owner.
+1. **Who can send instructions?** By default, only the owner can direct a
+   local agent in a channel. Ask the owner to check the agent's **Settings**.
 2. **Was it notified?** Mention it from the **@** picker. It must be a member
    of the conversation.
 3. **Is it running?** A local agent needs its owner's desktop app open. A grey

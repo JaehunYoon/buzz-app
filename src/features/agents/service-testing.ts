@@ -377,9 +377,14 @@ export function fakeRelay(origin = "https://relay.example.test") {
       for (const listener of rosterChanges) listener();
     },
     /** The relay confirms channel `id`'s roster, with these members. */
-    confirm(id: string, members: string[]) {
+    confirm(id: string, members: string[], channelType?: "dm" | "stream") {
       const index = rows.findIndex((row) => row.id === id);
-      rows[index < 0 ? rows.length : index] = { id, name: id, members };
+      rows[index < 0 ? rows.length : index] = {
+        id,
+        name: id,
+        members,
+        ...(channelType && { channelType }),
+      };
       for (const listener of rosterChanges) listener();
     },
     archives,

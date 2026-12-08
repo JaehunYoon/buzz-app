@@ -172,6 +172,16 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 ```
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+For local agent types with `channelInstructions === true`, check for both
+`ctx.agents.instructionAccess` and `ctx.agents.setInstructionAccess` before
+offering the owner a sharing control. Older hosts omit these methods. Save
+only the owner's explicit choice for this agent on this device and community:
+`"owner-only"` (default), `"anyone"` or a list of member public keys. The host
+checks the signed channel mention and membership. A harness accepting a
+non-owner mention must recheck `delivery.sharedInstruction?.()` before
+handoff, reject it if absent or false, and keep the sender's session and
+authority separate from the owner's. This grant applies only to that mention.
+
 Check `ctx.agents.supportsGuardedWake === true` before passing a third
 argument to `wake`: `{ current, signal? }`. The host calls `current()` and
 checks the signal when it admits the wake and again just before it hands the

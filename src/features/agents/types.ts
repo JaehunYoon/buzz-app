@@ -108,6 +108,7 @@ import type {
   PortSource,
 } from "./native";
 import type { MentionRefusal } from "./owner-attestation";
+import type { InstructionAccess } from "./instruction-access";
 import type { AgentKey } from "./membership";
 import type { AgentStore } from "./state";
 import type { AgentRecord, SkippedObject, Team } from "./store";
@@ -905,6 +906,8 @@ export type TurnPlace = Readonly<
 >;
 
 export type Delivery<Config = unknown> = Readonly<{
+  /** Rechecks the owner's sharing decision for this exact signed channel mention. */
+  sharedInstruction?: () => boolean;
   trigger: Trigger;
   session?: AgentSessionAssociation;
   sessionContext?: string;
@@ -1132,6 +1135,8 @@ export type AgentVoiceConnection = Readonly<{
 }>;
 
 export type AgentType<Config = unknown> = {
+  /** Accepts verified channel requests under the owner's local sharing policy. */
+  channelInstructions?: true;
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
@@ -1831,6 +1836,12 @@ export type Agents = {
   bindExecution(
     agent: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,
+  ): Promise<void>;
+  /** On this device and membership. Absent on hosts without sharing support. */
+  instructionAccess?(agent: AgentKey): InstructionAccess;
+  setInstructionAccess?(
+    agent: AgentKey,
+    access: InstructionAccess,
   ): Promise<void>;
   executionBinding(agent: AgentKey): AgentExecutionBinding | undefined;
   inspectExecution(agent: AgentKey): Promise<AgentExecutionBinding | undefined>;

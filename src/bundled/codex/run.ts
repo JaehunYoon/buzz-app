@@ -17,6 +17,7 @@ export const codexRun = (
 ): Pick<
   AgentType<Config>,
   | "models"
+  | "channelInstructions"
   | "retire"
   | "sessionAdmission"
   | "invocationRouting"
@@ -31,6 +32,7 @@ export const codexRun = (
   | "readFile"
 > => ({
   supportsGuardedWake: true,
+  channelInstructions: true,
   sessionAdmission: true,
   invocationRouting: true,
   models: (agent) => runtime.preview(agent),
