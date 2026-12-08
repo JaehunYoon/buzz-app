@@ -114,7 +114,7 @@ export function problems(value: Config): string[] {
     );
   else if (/^[A-Za-z]:(?![\\/])/.test(command))
     found.push("Use a program name or its full path.");
-  else if (/^"|"$/.test(command))
+  else if (/^["']|["']$/.test(command))
     found.push(
       "Remove the quotes around the command; it runs without a shell.",
     );

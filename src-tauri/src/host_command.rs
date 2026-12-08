@@ -504,16 +504,16 @@ const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
 /// Where a program its caller named runs from, or `None` when it isn't found.
 /// A path runs as written. A bare name, with an extension or not on Windows,
-/// is searched for only in the non-empty entries of `path`: never on Buzz's
+/// is searched for only in the absolute entries of `path`: never on Buzz's
 /// own PATH, app folder or working folder, as the OS would search it.
 pub(crate) fn resolve_chosen(program: &str, path: &OsStr) -> Option<PathBuf> {
-    let folders: &[char] = if cfg!(windows) {
-        &['/', '\\', ':']
-    } else {
-        &['/']
-    };
+    let folders: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
     if program.contains(folders) {
         return Some(PathBuf::from(program));
+    }
+    // On Windows a colon names a drive or a stream, never a file on PATH.
+    if cfg!(windows) && program.contains(':') {
+        return None;
     }
     #[cfg(windows)]
     let names: Vec<String> = if WINDOWS_EXTENSIONS.iter().any(|extension| {
@@ -531,7 +531,7 @@ pub(crate) fn resolve_chosen(program: &str, path: &OsStr) -> Option<PathBuf> {
     #[cfg(not(windows))]
     let names = [program];
     std::env::split_paths(path)
-        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter(|dir| dir.is_absolute())
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|path| runnable(path))
 }
@@ -1227,11 +1227,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_empty_path_entry_never_finds_a_chosen_name_in_buzzs_own_folder() {
-        let probe = std::env::current_dir().unwrap().join("chosen-probe");
-        crate::test_executable::write_executable(&probe, "");
-        let found = super::resolve_chosen("chosen-probe", std::ffi::OsStr::new(":"));
-        fs::remove_file(&probe).unwrap();
-        assert_eq!(found, None);
+        // Empty and relative entries would both mean Buzz's own folder.
+        let cwd = std::env::current_dir().unwrap();
+        let folder = cwd.join("chosen-probe-bin");
+        fs::create_dir_all(&folder).unwrap();
+        crate::test_executable::write_executable(&cwd.join("chosen-probe"), "");
+        crate::test_executable::write_executable(&folder.join("chosen-probe"), "");
+        let found = [":", ".", "chosen-probe-bin"]
+            .map(|path| super::resolve_chosen("chosen-probe", std::ffi::OsStr::new(path)));
+        fs::remove_file(cwd.join("chosen-probe")).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [None, None, None]);
     }
 
     #[tokio::test]

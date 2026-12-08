@@ -1506,7 +1506,7 @@ fn a_chosen_program_is_found_on_the_path_the_child_gets() {
     let env = |name: &str, value: Option<&str>| {
         HashMap::from([(name.to_string(), value.map(str::to_string))])
     };
-    let path = |environment| child_path(&environment, host).unwrap();
+    let path = |environment| child_path(&environment, host, None).unwrap();
     assert_eq!(path(HashMap::new()), "host");
     assert_eq!(path(env("PATH", Some("mine"))), "mine");
     // A removed PATH leaves nothing to search.
@@ -1518,6 +1518,9 @@ fn a_chosen_program_is_found_on_the_path_the_child_gets() {
     );
 }
 
+// `declared_process`'s own call into `bundled_chooser` can't be reached from a
+// test: an install refuses a chosen manifest, so no grant for a non-bundled
+// chosen process can be built. The check itself is tested directly below.
 #[test]
 fn only_the_bundled_revision_runs_a_chosen_process() {
     let root = tempfile::tempdir().unwrap();
@@ -1741,6 +1744,28 @@ fn a_chosen_program_with_a_folder_runs_from_the_process_directory() {
     assert_eq!(program("opencode", None), "opencode");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_chosen_name_is_never_found_in_buzzs_own_appimage() {
+    let bundle = tempfile::tempdir().unwrap();
+    let bin = bundle.path().join("usr/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::test_executable::write_executable(&bin.join("bundled-tool"), "");
+    // The child never sees the bundle's folders, so neither does the lookup.
+    let path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin")]).unwrap();
+    let child = child_path(&HashMap::new(), &path, Some(bundle.path())).unwrap();
+    assert_eq!(child, "/usr/bin");
+    assert_eq!(
+        crate::host_command::resolve_chosen("bundled-tool", &child),
+        None
+    );
+    // With only the bundle's folders left, the child gets no PATH at all.
+    assert_eq!(
+        child_path(&HashMap::new(), bin.as_os_str(), Some(bundle.path())).unwrap(),
+        ""
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn on_windows_a_chosen_program_never_runs_from_buzzs_own_folder() {
@@ -1756,21 +1781,33 @@ fn on_windows_a_chosen_program_never_runs_from_buzzs_own_folder() {
             "{program}"
         );
     }
-    assert!(chosen(declared, vec![r"bin\tool.exe".into()], None).is_err());
+    assert!(chosen(declared.clone(), vec![r"bin\tool.exe".into()], None).is_err());
     // A name with a drive in it is never looked for in a PATH folder.
     let bin = tempfile::tempdir().unwrap();
     std::fs::write(bin.path().join("tool.exe"), "").unwrap();
     assert_eq!(
         crate::host_command::resolve_chosen("C:tool.exe", bin.path().as_os_str()),
-        Some(PathBuf::from("C:tool.exe"))
+        None
     );
+    for program in ["tool.exe:stream", "foo:bar", "1:tool"] {
+        assert_eq!(
+            chosen(declared.clone(), vec![program.into()], Some(r"C:\work")).unwrap_err(),
+            "Use a program name or its full path",
+            "{program}"
+        );
+        assert_eq!(
+            crate::host_command::resolve_chosen(program, bin.path().as_os_str()),
+            None,
+            "{program}"
+        );
+    }
     // Either of two spellings could win, so neither does.
     let both = HashMap::from([
         ("PATH".to_string(), Some("one".to_string())),
         ("Path".to_string(), Some("two".to_string())),
     ]);
     assert_eq!(
-        child_path(&both, OsStr::new("host")).unwrap_err(),
+        child_path(&both, OsStr::new("host"), None).unwrap_err(),
         "PATH is set more than once"
     );
 }

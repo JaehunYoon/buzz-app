@@ -479,7 +479,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     let descriptor = at_home(declared.clone())?;
     // A chosen program is found the way `env` would: on the PATH it starts with.
     let launch_path = if declared.chosen {
-        child_path(&environment, &path)?
+        child_path(&environment, &path, appimage_bundle().as_deref())?
     } else {
         path.clone()
     };
@@ -761,11 +761,19 @@ pub(crate) fn remove_bundle_environment(command: &mut Command) {
 }
 
 pub(crate) fn set_host_path(command: &mut Command, path: &OsStr) {
-    match appimage_bundle().and_then(|bundle| without_bundle_paths(path, &bundle)) {
-        Some(Some(kept)) => command.env("PATH", kept),
-        Some(None) => command.env_remove("PATH"),
-        None => command.env("PATH", path),
+    match without_appimage(path, appimage_bundle().as_deref()) {
+        Some(path) => command.env("PATH", path),
+        None => command.env_remove("PATH"),
     };
+}
+
+/// The PATH a child gets from the host's `path`: less the entries in `bundle`,
+/// the AppImage this app runs from, and `None` when none are left.
+fn without_appimage(path: &OsStr, bundle: Option<&Path>) -> Option<OsString> {
+    match bundle.and_then(|bundle| without_bundle_paths(path, bundle)) {
+        Some(kept) => kept,
+        None => Some(path.to_owned()),
+    }
 }
 
 /// The mounted or extracted AppImage this app runs from: `APPDIR` only when
@@ -814,13 +822,16 @@ fn chosen(
         .filter(|(program, _)| !program.is_empty())
         .ok_or("Name the program to start")?;
     let path = Path::new(program);
-    // `C:tool` would run from Buzz's own folder on drive C.
-    if !path.has_root() && matches!(path.components().next(), Some(Component::Prefix(_))) {
+    let folders: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    // `C:tool` would run from Buzz's own folder on drive C, and on Windows any
+    // other colon in a bare name names a drive or a stream.
+    if (!path.has_root() && matches!(path.components().next(), Some(Component::Prefix(_))))
+        || (cfg!(windows) && !program.contains(folders) && program.contains(':'))
+    {
         return Err("Use a program name or its full path".into());
     }
     // A path with a folder that isn't absolute starts from the child's
     // working folder on every OS, never from Buzz's own.
-    let folders: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
     let program = if program.contains(folders) && !path.is_absolute() {
         let cwd = cwd.ok_or("A program with a folder needs a working folder")?;
         expand_home(cwd)?
@@ -845,6 +856,7 @@ fn chosen(
 fn child_path(
     environment: &HashMap<String, Option<String>>,
     path: &OsStr,
+    bundle: Option<&Path>,
 ) -> Result<OsString, String> {
     let named = |name: &str| {
         if cfg!(windows) {
@@ -857,7 +869,7 @@ fn child_path(
     match (found.next(), found.next()) {
         (Some(_), Some(_)) => Err("PATH is set more than once".into()),
         (Some((_, value)), None) => Ok(value.as_deref().unwrap_or_default().into()),
-        (None, _) => Ok(path.to_owned()),
+        (None, _) => Ok(without_appimage(path, bundle).unwrap_or_default()),
     }
 }
 

@@ -54,6 +54,7 @@ describe("problems", () => {
     ["C:tool.exe", "Use a program name or its full path"],
     ['"C:\\Program Files\\Harness\\acp.exe"', "Remove the quotes"],
     ['"C:\\Tools\\acp.exe"', "Remove the quotes"],
+    ["'C:\\Tools\\acp.exe'", "Remove the quotes"],
   ])("rejects the command %j", (command, message) => {
     expect(problems({ ...base, command })[0]).toContain(message);
   });
