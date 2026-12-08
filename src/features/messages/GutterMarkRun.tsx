@@ -253,6 +253,31 @@ export function GutterMarkRun({
     // through those renders rather than ending it at the first frame.
     let previous: string | undefined;
     let frame = 0;
+    let observer: ResizeObserver | undefined;
+    let channel: MessageChannel | undefined;
+    let cancelled = false;
+    const schedule = () => {
+      if (typeof ResizeObserver === "undefined") {
+        frame = requestAnimationFrame(restore);
+        return;
+      }
+      // WebKit can run animation frames before pending resize deliveries.
+      // A fresh observer's initial notification follows a real layout. Leave
+      // its delivery loop before scrolling or observing the next update.
+      observer = new ResizeObserver(() => {
+        observer?.disconnect();
+        if (cancelled) return;
+        channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel?.port1.close();
+          channel?.port2.close();
+          channel = undefined;
+          if (!cancelled) restore();
+        };
+        channel.port2.postMessage(null);
+      });
+      observer.observe(document.documentElement);
+    };
     const restore = () => {
       if (!focusAfterCollapse.current) return;
       const target = opener.current?.isConnected
@@ -273,10 +298,16 @@ export function GutterMarkRun({
         return;
       }
       previous = measured && gapSettled ? geometry : undefined;
-      frame = requestAnimationFrame(restore);
+      schedule();
     };
-    frame = requestAnimationFrame(restore);
-    return () => cancelAnimationFrame(frame);
+    schedule();
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      channel?.port1.close();
+      channel?.port2.close();
+      cancelAnimationFrame(frame);
+    };
   });
   const collapse = () => {
     focusAfterCollapse.current = true;
