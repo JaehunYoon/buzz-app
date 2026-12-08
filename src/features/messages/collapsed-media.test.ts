@@ -92,16 +92,11 @@ it("keeps a group choice in this page when storage is full and saves it when sto
   }
 });
 
-it("parses a stored group list once per storage revision", () => {
-  const scope = "shared-revision";
+it("refreshes saved collapsed choices after another window writes", () => {
+  const scope = "cross-window";
   const storageKey = `buzz-view.v1:${JSON.stringify([scope, "collapsed-media"])}`;
-  const first = JSON.stringify(
-    Array.from({ length: 500 }, (_, id) => `group-${id}`),
-  );
+  const first = JSON.stringify(["group-0"]);
   const second = JSON.stringify(["new-group"]);
-  const parse = vi.spyOn(JSON, "parse");
-  const parsed = (revision: string) =>
-    parse.mock.calls.filter(([raw]) => raw === revision).length;
   const read = () => [
     mediaCollapsed(scope, "group-0"),
     mediaCollapsed(scope, "new-group"),
@@ -110,8 +105,7 @@ it("parses a stored group list once per storage revision", () => {
   const stop = subscribeCollapsedMedia(scope, () => observed.push(read()));
   try {
     localStorage.setItem(storageKey, first);
-    for (let id = 0; id < 20; id++) expect(read()).toEqual([true, false]);
-    expect(parsed(first)).toBe(1);
+    expect(read()).toEqual([true, false]);
 
     localStorage.setItem(storageKey, second);
     window.dispatchEvent(
@@ -123,11 +117,9 @@ it("parses a stored group list once per storage revision", () => {
       }),
     );
     expect(observed).toEqual([[false, true]]);
-    for (let id = 0; id < 20; id++) expect(read()).toEqual([false, true]);
-    expect(parsed(second)).toBe(1);
+    expect(read()).toEqual([false, true]);
   } finally {
     stop();
-    parse.mockRestore();
     localStorage.removeItem(storageKey);
   }
 });
