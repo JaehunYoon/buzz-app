@@ -551,7 +551,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
               ? { rootId: text(input.rootId, hex).toLowerCase() }
               : {}),
             ...(input.channelId !== undefined
-              ? { channelId: text(input.channelId, channelPattern) }
+              ? { channelId: text(input.channelId, CHANNEL_ID) }
               : {}),
           });
         }
@@ -615,7 +615,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
             ? { inlineMessage: text(value.inlineMessage, hex).toLowerCase() }
             : {}),
           ...(value.inlineChannel !== undefined
-            ? { inlineChannel: text(value.inlineChannel, channelPattern) }
+            ? { inlineChannel: text(value.inlineChannel, CHANNEL_ID) }
             : {}),
           ...(layer ? { layer } : {}),
         };
