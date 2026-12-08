@@ -16,7 +16,7 @@ const relayed = new URLSearchParams(location.search).get("relayed");
 const titles = new URLSearchParams(location.search).has("thread-title");
 const gutter = new URLSearchParams(location.search).has("gutter");
 // Follows the system scheme, so its screenshots can show both themes.
-if (titles) createAppearance();
+const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
 const relay = keypair();
 const source = "source";
@@ -140,6 +140,12 @@ function Fixture() {
       <nav style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {gutter && (
           <>
+            <Button onClick={() => appearance?.setDensity("default")}>
+              Bubbles
+            </Button>
+            <Button onClick={() => appearance?.setDensity("compact")}>
+              Compact
+            </Button>
             <ChannelHeaderMenu
               session={owner.session}
               channel={{
@@ -196,7 +202,11 @@ function Fixture() {
           Prepend history
         </Button>
       </nav>
-      {opened && <output>Opened thread {opened}</output>}
+      {opened && (
+        <output style={{ overflowWrap: "anywhere" }}>
+          Opened thread {opened}
+        </output>
+      )}
       <div className={styles.thread} style={{ flex: 1 }}>
         <ChannelTimeline
           transient

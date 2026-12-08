@@ -233,7 +233,12 @@ export function GutterMarkRun({
         } as CSSProperties
       }
       onKeyDown={(event) => {
-        if (event.key === "Escape" && expanded && !event.defaultPrevented) {
+        if (
+          event.key === "Escape" &&
+          expanded &&
+          !event.defaultPrevented &&
+          event.currentTarget.contains(event.target as Node)
+        ) {
           event.preventDefault();
           event.stopPropagation();
           collapse();
@@ -354,12 +359,12 @@ export function GutterMarkRun({
         <section
           id={trayId}
           className={styles.tray}
-          aria-label={`${rows.length} updates`}
+          aria-label={`${rows.length} ${rows.length === 1 ? "update" : "updates"}`}
         >
           <div className={styles.trayHeader}>
             <span>
-              {rows.length} updates · {formatTime(first.createdAt)}–
-              {formatTime(last.createdAt)}
+              {rows.length} {rows.length === 1 ? "update" : "updates"} ·{" "}
+              {formatTime(first.createdAt)}–{formatTime(last.createdAt)}
             </span>
             <Button size="xs" variant="ghost" onClick={collapse}>
               Collapse

@@ -15,20 +15,25 @@ for (const density of ["default", "compact"]) {
     });
     await server.listen();
     try {
+      await page.setViewportSize({ width: 860, height: 700 });
       await page.goto(
         `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter`,
       );
-      await page.evaluate(
-        (value) =>
-          document.documentElement.setAttribute("data-message-density", value),
-        density,
-      );
+      await page
+        .getByRole("button", {
+          name: density === "compact" ? "Compact" : "Bubbles",
+          exact: true,
+        })
+        .click();
       const history = page.getByRole("region", {
         name: "Channel message history",
       });
       await expect(
         history.getByRole("button", { name: /^Thread by/ }),
       ).toHaveCount(3);
+      await page.screenshot({
+        path: testInfo.outputPath(`gutter-${density}-before.png`),
+      });
       await page.getByRole("button", { name: "Channel actions" }).click();
       await expect(
         page.getByRole("menuitemradio", { name: "Compact rows" }),
@@ -44,6 +49,9 @@ for (const density of ["default", "compact"]) {
       for (const width of [860, 420]) {
         await page.setViewportSize({ width, height: 700 });
         await virtuaIdle(page, history);
+        await page.screenshot({
+          path: testInfo.outputPath(`gutter-${density}-${width}-closed.png`),
+        });
         const mark = marks.first();
         await mark.hover();
         await expect(
@@ -80,6 +88,22 @@ for (const density of ["default", "compact"]) {
         await page.screenshot({
           path: testInfo.outputPath(`gutter-${density}-${width}-tray.png`),
         });
+        if (width === 860) {
+          const titleRow = history.getByRole("button", {
+            name: /^Thread by .*: Second thread title/,
+          });
+          await titleRow.hover();
+          await titleRow
+            .locator("xpath=..")
+            .getByRole("button", { name: "More message actions" })
+            .click();
+          await expect(page.getByRole("menu")).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(page.getByRole("menu")).toHaveCount(0);
+          await expect(
+            history.getByRole("button", { name: "Collapse", exact: true }),
+          ).toBeVisible();
+        }
         await history
           .getByRole("button", { name: "Collapse", exact: true })
           .click();

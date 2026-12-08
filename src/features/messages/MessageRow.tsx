@@ -2371,7 +2371,7 @@ const titleLine = (
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
  * full; the message menu keeps its usual actions. */
-export function ThreadTitleRow(props: MessageRowProps) {
+function ThreadTitleRow(props: MessageRowProps) {
   const { row, session, media, agentPubkeys, onOpenThread } = props;
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);
