@@ -33,6 +33,7 @@ export const HOST_SHORTCUT_ORDER = {
   home: 10,
   navigationBack: 20,
   navigationForward: 30,
+  toggleSidebar: 35,
   textSizeIncrease: 40,
   textSizeDecrease: 50,
   textSizeReset: 60,

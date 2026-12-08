@@ -14,11 +14,18 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
   type Ref,
 } from "react";
-import { isApplePlatform } from "../../features/shortcuts/format";
+import type { KeyBinding } from "../../features/shortcuts/bindings";
+import {
+  formatBinding,
+  isApplePlatform,
+} from "../../features/shortcuts/format";
+import type { ShortcutBindingsSnapshot } from "../../features/shortcuts/preferences";
+import { HOST_SHORTCUT_ORDER } from "../shortcuts";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { SidebarIcon } from "../../shared/design-system/icons";
 import { isTauri } from "@tauri-apps/api/core";
@@ -50,6 +57,11 @@ import { hasIntegratedWindowControls, WindowControls } from "./WindowControls";
 
 const macDesktop = isTauri() && /Mac/i.test(navigator.platform);
 const titleBarDragProps = macDesktop ? macTitleBarDragHandlers : {};
+const TOGGLE_SIDEBAR_ID = "toggle-sidebar";
+const TOGGLE_SIDEBAR_BINDING: KeyBinding = { key: "b", mod: true };
+const NO_OVERRIDES: ShortcutBindingsSnapshot = { overrides: {}, error: null };
+const noSubscribe = () => () => {};
+const noOverrides = () => NO_OVERRIDES;
 
 export function AppShell(props: ComponentProps<typeof AppShellContent>) {
   return (
@@ -228,10 +240,44 @@ function AppShellContent({
     );
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const navigationRef = useRef<HTMLDivElement>(null);
   const navigationToggle = useRef<HTMLButtonElement>(null);
+  const canToggleSidebar = hasNavigation && (collapsibleSidebar || narrow);
   const visibleSidebar =
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
   const creationInNavigation = !!creationAction && creationInSidebar;
+  const toggleSidebar = useCallback(() => {
+    if (navigationRef.current?.contains(document.activeElement)) {
+      navigationToggle.current?.focus({ preventScroll: true });
+    }
+    if (narrow) setNavigationOpen((open) => !open);
+    else setSidebarOpen((open) => !open);
+  }, [narrow]);
+  const { overrides } = useSyncExternalStore(
+    searchServices?.shortcutBindings.subscribe ?? noSubscribe,
+    searchServices?.shortcutBindings.snapshot ?? noOverrides,
+  );
+  const toggleSidebarBinding =
+    overrides[TOGGLE_SIDEBAR_ID] ?? TOGGLE_SIDEBAR_BINDING;
+  const apple = isApplePlatform(navigator.platform);
+  useEffect(
+    () =>
+      searchServices?.shortcuts.registerHost({
+        id: TOGGLE_SIDEBAR_ID,
+        title: "Hide or show sidebar",
+        binding: TOGGLE_SIDEBAR_BINDING,
+        order: HOST_SHORTCUT_ORDER.toggleSidebar,
+        // The message editor keeps ⌘B/Ctrl+B as Bold while typing;
+        // elsewhere (or when rebound) this toggles the sidebar.
+        allowInEditable: true,
+        when: () =>
+          canToggleSidebar &&
+          (isApplePlatform(navigator.platform) ||
+            !document.activeElement?.closest(".xterm")),
+        run: toggleSidebar,
+      }),
+    [searchServices, canToggleSidebar, toggleSidebar],
+  );
   useEffect(
     () =>
       searchServices?.shortcuts.registerHost({
@@ -259,6 +305,9 @@ function AppShellContent({
       ? "Hide navigation"
       : "Show navigation"
     : `${sidebarOpen ? "Hide" : "Show"} sidebar`;
+  const toggleTitle = searchServices
+    ? `${toggleLabel} (${formatBinding(toggleSidebarBinding, apple).text})`
+    : toggleLabel;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only a navigation attempt closes the drawer.
   useEffect(() => {
     if (navigationOpen && navigationToggle.current?.getClientRects().length) {
@@ -341,7 +390,7 @@ function AppShellContent({
           data-tauri-drag-region={macDesktop ? undefined : true}
           {...titleBarDragProps}
         >
-          {hasNavigation && (collapsibleSidebar || narrow) && (
+          {canToggleSidebar && (
             <IconButton
               hint="familiar"
               ref={navigationToggle}
@@ -352,11 +401,8 @@ function AppShellContent({
               aria-label={toggleLabel}
               aria-expanded={visibleSidebar}
               aria-controls="shell-navigation"
-              title={toggleLabel}
-              onClick={() => {
-                if (narrow) setNavigationOpen((open) => !open);
-                else setSidebarOpen((open) => !open);
-              }}
+              title={toggleTitle}
+              onClick={toggleSidebar}
               icon={<SidebarIcon aria-hidden="true" size={16} />}
             />
           )}
@@ -420,6 +466,7 @@ function AppShellContent({
           <div className="relative flex min-h-0 min-w-0 flex-1">
             <div className="shell-content">
               <div
+                ref={navigationRef}
                 id="shell-navigation"
                 hidden={!hasNavigation}
                 className="shell-navigation"
