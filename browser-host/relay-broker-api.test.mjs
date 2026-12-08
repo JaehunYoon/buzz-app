@@ -119,6 +119,7 @@ async function harness(
   return {
     base,
     server,
+    key,
     event,
     calls,
     publications: socket.publications,
@@ -3878,6 +3879,15 @@ test("signs and publishes large artifacts within the advertised complete frame",
     });
     expect(aboveFrame.status).toBe(400);
     expect(await aboveFrame.json()).toMatchObject({ sent: false });
+    expect((await h.post("sign", { ...template, tags: null })).status).toBe(
+      400,
+    );
+    const message = { ...template, kind: 9, content: "é".repeat(40 * 1024) };
+    expect((await h.post("sign", message)).status).toBe(413);
+    for (const content of [`${template.content}x`, '"'.repeat(160 * 1024)]) {
+      const oversized = finalizeEvent({ ...template, content }, h.key);
+      expect((await h.post("publish", oversized)).status).toBe(400);
+    }
     expect(h.publications).toHaveLength(1);
   } finally {
     await h.close();
