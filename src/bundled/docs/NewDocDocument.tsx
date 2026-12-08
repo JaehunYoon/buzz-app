@@ -149,10 +149,11 @@ export function NewDocDocument({
     () => docTextBytes(markdown) > MAX_DOC_BYTES,
     [markdown],
   );
+  const saveBlockedBySize = oversized && !attempt.current;
   const save = async () => {
     if (
       pending.current ||
-      (oversized && !attempt.current) ||
+      saveBlockedBySize ||
       accepted ||
       (!dirty && !attempt.current) ||
       composing
@@ -287,6 +288,7 @@ export function NewDocDocument({
           <DocSaveAction
             shown={!!error}
             loading={busy}
+            disabled={saveBlockedBySize}
             onClick={() => void save()}
           >
             Retry save
@@ -332,7 +334,7 @@ export function NewDocDocument({
             linkOpen={active && linkOpen}
             onLinkOpenChange={setLinkOpen}
             onSave={() => {
-              if (error) void save();
+              if (error && !saveBlockedBySize) void save();
             }}
             toolbarTarget={toolbarTarget}
             source={source}
