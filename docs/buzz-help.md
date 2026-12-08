@@ -97,7 +97,7 @@ if that desktop app is up and running.
   smaller, move **Settings → Appearance → Profile picture size** between
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
-- **Left Sidebar**: a stack of cards (⌘B hides or shows it outside the message box; Ctrl+B elsewhere). The **Plugins** card includes your pinned
+- **Left Sidebar**: a stack of cards (⇧⌘D hides or shows it; Ctrl+Shift+D elsewhere). The **Plugins** card includes your pinned
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),

@@ -146,7 +146,7 @@ it("hides and shows the channel sidebar without re-rendering its content", async
   expect(screen.getByRole("complementary", { name: "Sidebar" })).toBeVisible();
 });
 
-it("toggles the sidebar with Mod+B, moves focus out of the hidden sidebar, and follows shortcut rebinds", async () => {
+it("toggles the sidebar with Mod+Shift+D, works while editing, moves focus out of the hidden sidebar, and follows shortcut rebinds", async () => {
   const user = userEvent.setup();
   const current = createServices();
   services = current;
@@ -184,65 +184,75 @@ it("toggles the sidebar with Mod+B, moves focus out of the hidden sidebar, and f
       </AppShell>
     </ToastProvider>
   );
-  const { rerender } = render(shell());
+  const { rerender } = render(
+    shell(
+      true,
+      <EditableInput
+        ref={createRef<ComposerInputElement>()}
+        aria-label="Message"
+        value=""
+        disabled={false}
+        placeholder="Write a message"
+        maxLength={1000}
+        draft={mentionDraft("")}
+        decorationsFor={() => []}
+        onDraftChange={() => {}}
+        onFormatsChange={() => {}}
+      />,
+    ),
+  );
   const navigation = document.getElementById("shell-navigation");
   const toggle = screen.getByRole("button", { name: "Hide sidebar" });
 
   await user.hover(toggle);
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
-    "Hide sidebar (Ctrl+B)",
+    "Hide sidebar (Ctrl+Shift+D)",
   );
   await user.unhover(toggle);
 
   // Hiding with focus inside the sidebar hands focus to the toggle button.
-  screen.getByRole("button", { name: "Channel row" }).focus();
-  expect(fireEvent.keyDown(window, { key: "b", ctrlKey: true })).toBe(false);
+  act(() => screen.getByRole("button", { name: "Channel row" }).focus());
+  expect(
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(false);
   expect(navigation).toHaveAttribute("aria-hidden", "true");
   expect(screen.getByRole("button", { name: "Show sidebar" })).toHaveFocus();
 
-  expect(fireEvent.keyDown(window, { key: "b", ctrlKey: true })).toBe(false);
+  // Works while focused inside the message editor too.
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  act(() => editor.focus());
+  await waitFor(() =>
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument(),
+  );
+  expect(
+    fireEvent.keyDown(editor, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(false);
   expect(navigation).toHaveAttribute("aria-hidden", "false");
 
   // Rebinding updates the tooltip and switches the active chord.
   act(() => {
     current.shortcutBindings.set("toggle-sidebar", {
-      key: "d",
+      key: "\\",
       mod: true,
-      shift: true,
     });
   });
   await user.hover(screen.getByRole("button", { name: "Hide sidebar" }));
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
-    "Hide sidebar (Ctrl+Shift+D)",
+    "Hide sidebar (Ctrl+\\)",
   );
   await user.unhover(screen.getByRole("button", { name: "Hide sidebar" }));
 
-  expect(fireEvent.keyDown(window, { key: "b", ctrlKey: true })).toBe(true);
-  expect(navigation).toHaveAttribute("aria-hidden", "false");
   expect(
     fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
-  ).toBe(false);
+  ).toBe(true);
+  expect(navigation).toHaveAttribute("aria-hidden", "false");
+  expect(fireEvent.keyDown(window, { key: "\\", ctrlKey: true })).toBe(false);
   expect(navigation).toHaveAttribute("aria-hidden", "true");
-  expect(
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
-  ).toBe(false);
+  expect(fireEvent.keyDown(window, { key: "\\", ctrlKey: true })).toBe(false);
   expect(navigation).toHaveAttribute("aria-hidden", "false");
 
-  // Reset to default and verify terminal, modal, and no-sidebar guards.
+  // Reset to default and verify modal and no-sidebar guards.
   act(() => current.shortcutBindings.set("toggle-sidebar", null));
-  rerender(
-    shell(
-      true,
-      <div className="xterm">
-        <textarea aria-label="Terminal" />
-      </div>,
-    ),
-  );
-  const terminal = screen.getByRole("textbox", { name: "Terminal" });
-  terminal.focus();
-  expect(fireEvent.keyDown(terminal, { key: "b", ctrlKey: true })).toBe(true);
-  expect(navigation).toHaveAttribute("aria-hidden", "false");
-
   rerender(
     shell(
       true,
@@ -251,86 +261,15 @@ it("toggles the sidebar with Mod+B, moves focus out of the hidden sidebar, and f
       </dialog>,
     ),
   );
-  expect(fireEvent.keyDown(window, { key: "b", ctrlKey: true })).toBe(true);
+  expect(
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(true);
   expect(navigation).toHaveAttribute("aria-hidden", "false");
 
   rerender(shell(false));
-  expect(fireEvent.keyDown(window, { key: "b", ctrlKey: true })).toBe(true);
-});
-
-it("lets the message editor keep Mod+B for Bold while toggling the sidebar outside it or when rebound", async () => {
-  const user = userEvent.setup();
-  const current = createServices();
-  services = current;
-  const pages: RegisteredPage[] = [
-    {
-      id: "channels",
-      pluginId: "buzz.channels",
-      key: "buzz.channels/channels",
-      title: "Channels",
-      revision: "one",
-      primary: true,
-      component: () => null,
-    },
-  ];
-  render(
-    <ToastProvider>
-      <AppShell
-        pages={pages}
-        selected="buzz.channels/channels"
-        navigationAttempt=""
-        onSelect={() => {}}
-        tone="default"
-        sidebar={() => <aside aria-label="Sidebar">Sidebar</aside>}
-        communities={current.communities}
-        accountActions={current.accountActions}
-        appearance={testAppearance}
-        searchServices={current}
-      >
-        <button type="button">Conversation header</button>
-        <EditableInput
-          ref={createRef<ComposerInputElement>()}
-          aria-label="Message"
-          value=""
-          disabled={false}
-          placeholder="Write a message"
-          maxLength={1000}
-          draft={mentionDraft("")}
-          decorationsFor={() => []}
-          onDraftChange={() => {}}
-          onFormatsChange={() => {}}
-        />
-      </AppShell>
-    </ToastProvider>,
-  );
-  const navigation = document.getElementById("shell-navigation");
-  const editor = screen.getByRole("textbox", { name: "Message" });
-
-  // Inside the composer, Mod+B toggles Bold and leaves the sidebar open.
-  editor.focus();
-  fireEvent.keyDown(editor, { key: "b", ctrlKey: true });
-  await user.keyboard("hi");
-  expect(navigation).toHaveAttribute("aria-hidden", "false");
-  expect(editor.querySelector("strong")).toHaveTextContent("hi");
-
-  // Outside the composer, Mod+B toggles the sidebar.
-  screen.getByRole("button", { name: "Conversation header" }).focus();
-  expect(fireEvent.keyDown(window, { key: "b", ctrlKey: true })).toBe(false);
-  expect(navigation).toHaveAttribute("aria-hidden", "true");
-
-  // A rebound non-editor chord still toggles the sidebar while editing.
-  act(() => {
-    current.shortcutBindings.set("toggle-sidebar", {
-      key: "d",
-      mod: true,
-      shift: true,
-    });
-  });
-  editor.focus();
   expect(
-    fireEvent.keyDown(editor, { key: "d", ctrlKey: true, shiftKey: true }),
-  ).toBe(false);
-  expect(navigation).toHaveAttribute("aria-hidden", "false");
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true }),
+  ).toBe(true);
 });
 
 it.each([true, false])(

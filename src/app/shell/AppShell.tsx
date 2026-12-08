@@ -58,7 +58,12 @@ import { hasIntegratedWindowControls, WindowControls } from "./WindowControls";
 const macDesktop = isTauri() && /Mac/i.test(navigator.platform);
 const titleBarDragProps = macDesktop ? macTitleBarDragHandlers : {};
 const TOGGLE_SIDEBAR_ID = "toggle-sidebar";
-const TOGGLE_SIDEBAR_BINDING: KeyBinding = { key: "b", mod: true };
+// Slack's chord for collapsing or opening the left sidebar.
+const TOGGLE_SIDEBAR_BINDING: KeyBinding = {
+  key: "d",
+  mod: true,
+  shift: true,
+};
 const NO_OVERRIDES: ShortcutBindingsSnapshot = { overrides: {}, error: null };
 const noSubscribe = () => () => {};
 const noOverrides = () => NO_OVERRIDES;
@@ -267,13 +272,8 @@ function AppShellContent({
         title: "Hide or show sidebar",
         binding: TOGGLE_SIDEBAR_BINDING,
         order: HOST_SHORTCUT_ORDER.toggleSidebar,
-        // The message editor keeps ⌘B/Ctrl+B as Bold while typing;
-        // elsewhere (or when rebound) this toggles the sidebar.
         allowInEditable: true,
-        when: () =>
-          canToggleSidebar &&
-          (isApplePlatform(navigator.platform) ||
-            !document.activeElement?.closest(".xterm")),
+        when: () => canToggleSidebar,
         run: toggleSidebar,
       }),
     [searchServices, canToggleSidebar, toggleSidebar],
