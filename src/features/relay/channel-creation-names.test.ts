@@ -69,18 +69,30 @@ function fixture(path: (typeof paths)[number]) {
   return { owner, sign, publish, release, input };
 }
 
-it.each(
-  paths.flatMap((path) => [
-    { path, name: "  # Release  ", expected: "Release" },
-    { path, name: "\u0085# \u0085#Release\u0085", expected: "Release" },
-    { path, name: "\ufeffRelease\ufeff", expected: "\ufeffRelease\ufeff" },
-    {
-      path,
-      name: `\u0085#${"😀".repeat(120)}\u0085`,
-      expected: "😀".repeat(120),
-    },
-  ]),
-)(
+// Every path canonicalizes in `create` before it builds its command, so the
+// ordinary path carries the spellings and the others one case each.
+it.each([
+  ...paths.map((path) => ({
+    path,
+    name: "  # Release  ",
+    expected: "Release",
+  })),
+  {
+    path: "ordinary" as const,
+    name: "\u0085# \u0085#Release\u0085",
+    expected: "Release",
+  },
+  {
+    path: "ordinary" as const,
+    name: "\ufeffRelease\ufeff",
+    expected: "\ufeffRelease\ufeff",
+  },
+  {
+    path: "ordinary" as const,
+    name: `\u0085#${"😀".repeat(120)}\u0085`,
+    expected: "😀".repeat(120),
+  },
+])(
   "$path creation keeps the relay-canonical name through signing and admission: $name",
   async ({ path, name, expected }) => {
     const f = fixture(path);
@@ -110,13 +122,12 @@ it.each(
   },
 );
 
-it.each(
-  paths.flatMap((path) =>
-    ["\u0085# \u0085", "x".repeat(121), `\ufeff${"x".repeat(119)}\ufeff`].map(
-      (name) => ({ path, name }),
-    ),
+it.each([
+  ...paths.flatMap((path) =>
+    ["\u0085# \u0085", "x".repeat(121)].map((name) => ({ path, name })),
   ),
-)(
+  { path: "ordinary" as const, name: `\ufeff${"x".repeat(119)}\ufeff` },
+])(
   "$path rejects empty/over-limit canonical names before signing: $name",
   async ({ path, name }) => {
     const f = fixture(path);

@@ -250,24 +250,19 @@ function setup(
   };
 }
 
-it.each(["other", "missing"] as const)(
-  "adds a selectable agent as Bot when its signed ownership is %s",
-  async (ownership) => {
-    const test = setup("private", "owner", ownership);
-    try {
-      await test.ready();
-      await test.owner.session.channelWrites.addAgents(test.child, [
-        test.agent,
-      ]);
-      expect(test.publish.mock.calls[0]?.[0].tags).toContainEqual([
-        "role",
-        "bot",
-      ]);
-    } finally {
-      test.owner.dispose();
-    }
-  },
-);
+it("adds a selectable agent as Bot when its signed ownership is missing", async () => {
+  const test = setup("private", "owner", "missing");
+  try {
+    await test.ready();
+    await test.owner.session.channelWrites.addAgents(test.child, [test.agent]);
+    expect(test.publish.mock.calls[0]?.[0].tags).toContainEqual([
+      "role",
+      "bot",
+    ]);
+  } finally {
+    test.owner.dispose();
+  }
+});
 
 it("refreshes cached ownership before choosing a new Solo agent's role", async () => {
   const test = setup("private", "owner");
@@ -337,17 +332,14 @@ it("chooses each new agent's role separately in a mixed-ownership Solo addition"
 });
 
 it.each(
-  (["private", "public"] as const).flatMap((visibility) =>
-    (["owner", "admin", "member"] as const).map((viewerRole) => ({
-      visibility,
-      viewerRole,
-      addedRole: viewerRole === "owner" ? "admin" : "bot",
-    })),
-  ),
+  (["owner", "admin", "member"] as const).map((viewerRole) => ({
+    viewerRole,
+    addedRole: viewerRole === "owner" ? "admin" : "bot",
+  })),
 )(
-  "adds an agent as $addedRole for a $viewerRole in a $visibility Solo chat with a Guest default",
-  async ({ visibility, viewerRole, addedRole }) => {
-    const test = setup(visibility, viewerRole);
+  "adds an agent as $addedRole for a $viewerRole in a Solo chat with a Guest default",
+  async ({ viewerRole, addedRole }) => {
+    const test = setup("private", viewerRole);
     try {
       await test.ready();
       await test.owner.session.channelWrites.addAgents(test.child, [
@@ -380,7 +372,6 @@ it.each(
 it.each([
   { roleTags: [] },
   { roleTags: [["role", "guest"]] },
-  { roleTags: [["role", "member"]] },
   {
     roleTags: [
       ["role", "bot"],

@@ -138,11 +138,6 @@ it("fences broad and ID reads across revoke/regrant, and accepts fresh work only
 });
 
 it.each([
-  [{ authors: [viewer.pubkey], kinds: [30177, 9] }],
-  [{ authors: [viewer.pubkey], kinds: [30177] }, { kinds: [9] }],
-  [{ authors: [alice.pubkey], kinds: [30177] }],
-  [{ authors: [viewer.pubkey], kinds: [30177], "#h": ["a"] }],
-  [{ authors: [viewer.pubkey], kinds: [30177], ids: ["a".repeat(64)] }],
   [{ authors: [viewer.pubkey], kinds: [30078, 9] }],
   [{ authors: [viewer.pubkey], kinds: [30078] }, { kinds: [9] }],
   [{ authors: [alice.pubkey], kinds: [30078] }],

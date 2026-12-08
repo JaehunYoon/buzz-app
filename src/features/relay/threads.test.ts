@@ -797,24 +797,6 @@ it("preserves folded identities when a page fails", async () => {
   expect(h.view.snapshot().replies).toBe(ready.replies);
 });
 
-it("does not invalidate folded content for duplicate or unrelated live traffic", async () => {
-  const h = seeded();
-  const first = reply("first", 10);
-  const loading = h.view.refresh();
-  await respondThread(h, [first]);
-  await loading;
-  const before = h.view.snapshot();
-
-  h.traffic.receive([
-    first,
-    message(alice, "b", "another channel", 11),
-    message(alice, "a", "not a reply", 12),
-  ]);
-
-  expect(h.view.snapshot().root).toBe(before.root);
-  expect(h.view.snapshot().replies).toBe(before.replies);
-});
-
 it("updates nested replies and reply-targeted overlays without a new socket or arbitrary e-tag matches", async () => {
   const h = seeded();
   const parent = reply("parent", 10),

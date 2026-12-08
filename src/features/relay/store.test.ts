@@ -1045,7 +1045,7 @@ describe("channel store", () => {
       expect(row(older[1])?.reactions).toEqual([]);
     },
   );
-  it("replaces paged rows with a revisit head that meets only their live tail", async () => {
+  it("replaces paged rows with a revisit head that meets only their live tail, dropping live rows below its cursor", async () => {
     const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
     let live!: LiveCallbacks;
     let clock = 1_000_000;
@@ -1091,78 +1091,12 @@ describe("channel store", () => {
       }),
     ]);
     await flush();
-    // The stream delivers a row; what it missed before it is unknown.
-    live.receive([stray, tail]);
-    queries.ensure("d");
-    await flush();
-    scripted.pending.length = 0;
-    clock += 61_000;
-    queries.ensure("c");
-    const revisit = scripted.pending.find(
-      (entry) => entry.filters[0]?.top_level && !entry.filters[0]?.until,
-    );
-    assert(revisit);
-    revisit.respond([
-      latest,
-      tail,
-      bounds(relay, "c", "head", {
-        has_more: true,
-        next_cursor: { created_at: 30, id: tail.id },
-      }),
-    ]);
-    await flush();
-    expect(queries.window("c").rows.map((row) => row.id)).toEqual([
-      tail.id,
-      latest.id,
-    ]);
-  });
-  it("a revisit head drops live rows below its cursor in the cursor's second", async () => {
-    const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
-    let live!: LiveCallbacks;
-    let clock = 1_000_000;
-    const queries = createRelaySession(
-      {
-        ...scripted.transport,
-        subscribe(callbacks) {
-          live = callbacks;
-          return { update() {}, retry() {}, dispose() {} };
-        },
-      },
-      { prepared: true, now: () => clock },
-    ).session.channels;
-    live.receive([roster(relay, "c", [viewer.pubkey])]);
-    queries.ensure("c");
-    const [older, head, latest] = [5, 10, 40].map((at) =>
-      message(alice, "c", `at ${at}`, at),
-    );
     // Relay order at a tie is ID ascending: `after` sorts below the cursor.
-    const [tail, after] = ["a", "c"]
-      .map((name) => message(alice, "c", name, 30))
-      .sort((a, b) => a.id.localeCompare(b.id));
-    assert(older && head && latest && tail && after);
-    scripted.next().respond([
-      head,
-      bounds(relay, "c", "head", {
-        has_more: true,
-        next_cursor: { created_at: 10, id: head.id },
-      }),
-    ]);
-    await flush();
-    queries.loadOlder("c");
-    const page = scripted.pending.find(
-      (entry) => entry.filters[0]?.until && !entry.filters[0]?.include_aux,
-    );
-    assert(page);
-    scripted.pending.splice(scripted.pending.indexOf(page), 1);
-    page.respond([
-      older,
-      bounds(relay, "c", `10:${head.id}`, {
-        has_more: false,
-        next_cursor: null,
-      }),
-    ]);
-    await flush();
-    live.receive([tail, after]);
+    let after = message(alice, "c", "after", 30);
+    for (let n = 0; after.id < tail.id; n++)
+      after = message(alice, "c", `after ${n}`, 30);
+    // The stream delivers rows; what it missed before them is unknown.
+    live.receive([stray, tail, after]);
     queries.ensure("d");
     await flush();
     scripted.pending.length = 0;

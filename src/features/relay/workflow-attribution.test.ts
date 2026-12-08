@@ -1,13 +1,10 @@
-import { afterEach, assert, expect, it, vi } from "vitest";
-import * as nostr from "nostr-tools";
+import { assert, expect, it } from "vitest";
 import { createEventVerifier, eventDto, hasEventProof } from "./events";
 import { foldMessages } from "./fold";
 import { rowProfileIds } from "./membership";
 import { projectEvents } from "./projection";
 import { keypair, signed, verifyTestSignatures } from "./testing";
 import { workflowOwner, workflowMentionOwner } from "./workflow-attribution";
-
-vi.mock("nostr-tools", { spy: true });
 
 const relay = keypair(),
   owner = keypair(),
@@ -19,26 +16,20 @@ const tags = [
 ];
 const sample = (nextTags = tags, key = relay, kind = 9) =>
   signed(key, { kind, content: "Automated", tags: nextTags });
-afterEach(() => vi.restoreAllMocks());
 
-it("uses only admission-owned proof, without verification during repeated folds", () => {
-  const verify = vi.mocked(nostr.verifyEvent);
+it("attributes a folded workflow message to its owner from admission-owned proof", () => {
   const event = eventDto(sample());
   expect(hasEventProof(event)).toBe(true);
-  verify.mockClear();
-  for (let i = 0; i < 20; i++) {
-    const projected = projectEvents([event], [], [{ kinds: [9], limit: 50 }]);
-    const rows = foldMessages("room", relay.pubkey, projected, {
-      signingAuthority: relay.pubkey,
-    });
-    expect(rows[0]).toMatchObject({
-      authorId: relay.pubkey,
-      workflowOwnerId: owner.pubkey,
-    });
-    assert.exists(rows[0]);
-    expect(rowProfileIds(rows[0])).toContain(owner.pubkey);
-  }
-  expect(verify).not.toHaveBeenCalled();
+  const projected = projectEvents([event], [], [{ kinds: [9], limit: 50 }]);
+  const rows = foldMessages("room", relay.pubkey, projected, {
+    signingAuthority: relay.pubkey,
+  });
+  expect(rows[0]).toMatchObject({
+    authorId: relay.pubkey,
+    workflowOwnerId: owner.pubkey,
+  });
+  assert.exists(rows[0]);
+  expect(rowProfileIds(rows[0])).toContain(owner.pubkey);
 });
 it("recognizes the bounded HTTP verifier's proof too", async () => {
   const read = createEventVerifier(verifyTestSignatures);

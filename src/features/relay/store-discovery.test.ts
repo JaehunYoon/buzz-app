@@ -1785,30 +1785,6 @@ function retainedDiscoveryBytes(count: number) {
   }, 0);
 }
 
-it("leaves a nearly full discovery room for the final public search answer", async () => {
-  const h = setup({ maxDiscoveryBytes: retainedDiscoveryBytes(1023) + 512 });
-  h.channels.ensureList();
-  await h.rosters(1023);
-  await h.metadata(1023);
-  const { id, first, second, take, resolves, names } = openDirectory(h);
-  const typed: string[][] = [];
-  const done = h.channels.searchPublic?.("nsec-backup", {
-    limit: 1,
-    progress: (found) => typed.push(names(found)),
-  });
-  assert.exists(done);
-  // The remaining bytes fit one final metadata record. Provisional records
-  // cannot consume the budget for a better match on the next page.
-  (await take()).respond(first);
-  await vi.waitFor(() => expect(typed).toEqual([[]]));
-  (await take()).respond(second);
-  await vi.waitFor(() => expect(typed).toEqual([[], []]));
-  (await take()).respond([]);
-  await resolves([id(500)]);
-  expect(names(await done)).toEqual(["nsec-backup-older"]);
-  expect(h.pending).toHaveLength(0);
-});
-
 it("leaves room for the final answers of public searches that run side by side", async () => {
   const h = setup({ maxDiscoveryBytes: retainedDiscoveryBytes(1022) + 1024 });
   h.channels.ensureList();

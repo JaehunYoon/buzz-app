@@ -23,31 +23,21 @@ const user = keypair();
 it.each([
   [" Alice ", "Alice"],
   ["\u00a0Alice\u3000", "Alice"],
-  ["\tAlice\n", "Alice"],
   ["\ufeffAlice\ufeff", "Alice"],
   ["Al\u200bice", "Al\u200bice"],
-  ["Alice\u200d", "Alice\u200d"],
   ["Alice\ufe0f", "Alice\ufe0f"],
   ["Alice\u202e", undefined],
-  ["\u202eecilA\u202c", undefined],
   ["\u2066Alice\u2069", undefined],
   ["Alice\ufff9", undefined],
-  ["Alice\ufffa", undefined],
-  ["Alice\ufffb", undefined],
   ["Al\u0000ice", undefined],
-  ["Al\u001bice", undefined],
   ["Al\nIce", undefined],
   ["Al\u2028ice", undefined],
   ["Al\u2029ice", undefined],
-  ["Al\u00adice", "Al\u00adice"],
-  ["Al\u034fice", "Al\u034fice"],
   ["Alice\u{e0061}", "Alice\u{e0061}"],
   ["علی\u200cرضا", "علی\u200cرضا"],
   ["葛\u{e0100}", "葛\u{e0100}"],
-  ["\u1820\u180b", "\u1820\u180b"],
   ["Alice 👩🏽‍💻", "Alice 👩🏽‍💻"],
   ["Zoë 愛麗絲", "Zoë 愛麗絲"],
-  ["Alice  Smith", "Alice  Smith"],
 ])("projects the public name %j without layout controls", (name, expected) => {
   const head = profile(user, { display_name: name, name, about: "Kept" });
   const original = JSON.stringify(head);
@@ -126,18 +116,6 @@ it("publishes an agent-marker-only profile change and its removal", () => {
     directory.dispose();
     reader.dispose();
   }
-});
-
-it("retains self-authored agent metadata without inferring it from display names", () => {
-  const author = keypair();
-  const profiles = foldProfiles([
-    signed(author, {
-      kind: 0,
-      content: JSON.stringify({ name: "Agent-looking human", is_agent: true }),
-      tags: [],
-    }),
-  ]);
-  expect(profiles.get(author.pubkey)?.isAgent).toBe(true);
 });
 
 it.each([

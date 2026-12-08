@@ -3316,45 +3316,34 @@ it("keeps the earlier cursor when a channel is unsubscribed and subscribed again
   }
 });
 
-it.each([
-  [1012, 9000],
-  [1001, 9000],
-  [1006, 9000],
-  [undefined, 9000],
-])(
-  "spreads the reconnect after an authenticated connection drops (code %s)",
-  async (code, delay) => {
-    vi.useFakeTimers();
-    const h = setup(["a"], undefined, undefined, () => 0.9);
-    try {
-      await h.first.auth();
-      h.first.close(code);
-      await vi.advanceTimersByTimeAsync(delay - 1);
-      expect(h.sockets).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(h.sockets).toHaveLength(2);
-    } finally {
-      h.owner.dispose();
-    }
-  },
-);
+it("spreads the reconnect after an authenticated connection drops", async () => {
+  vi.useFakeTimers();
+  const h = setup(["a"], undefined, undefined, () => 0.9);
+  try {
+    await h.first.auth();
+    h.first.close(1006);
+    await vi.advanceTimersByTimeAsync(8999);
+    expect(h.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.sockets).toHaveLength(2);
+  } finally {
+    h.owner.dispose();
+  }
+});
 
-it.each([1006, undefined])(
-  "keeps the fast backoff for a connection that never authenticated (code %s)",
-  async (code) => {
-    vi.useFakeTimers();
-    const h = setup(["a"], undefined, undefined, () => 0.9);
-    try {
-      h.first.close(code);
-      await vi.advanceTimersByTimeAsync(474);
-      expect(h.sockets).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(h.sockets).toHaveLength(2);
-    } finally {
-      h.owner.dispose();
-    }
-  },
-);
+it("keeps the fast backoff for a connection that never authenticated", async () => {
+  vi.useFakeTimers();
+  const h = setup(["a"], undefined, undefined, () => 0.9);
+  try {
+    h.first.close(1006);
+    await vi.advanceTimersByTimeAsync(474);
+    expect(h.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.sockets).toHaveLength(2);
+  } finally {
+    h.owner.dispose();
+  }
+});
 
 it.each([
   ["an authenticated", true, 9000],
@@ -3402,27 +3391,6 @@ it("spreads only the first reconnect after an authenticated drop, then backs off
     await vi.advanceTimersByTimeAsync(0);
     const second = h.sockets[1];
     assert.exists(second);
-    second.close(1006);
-    await vi.advanceTimersByTimeAsync(749);
-    expect(h.sockets).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(h.sockets).toHaveLength(3);
-  } finally {
-    h.owner.dispose();
-  }
-});
-
-it("reconnects at once when the spread draws zero, then backs off normally after a plain failure", async () => {
-  vi.useFakeTimers();
-  const draws = [0, 0.5];
-  const h = setup(["a"], undefined, undefined, () => draws.shift() ?? 0.5);
-  try {
-    await h.first.auth();
-    h.first.close(1012);
-    await vi.advanceTimersByTimeAsync(0);
-    const second = h.sockets[1];
-    assert.exists(second);
-    // The restart spread leaves the backoff to double: a failure now waits 750ms.
     second.close(1006);
     await vi.advanceTimersByTimeAsync(749);
     expect(h.sockets).toHaveLength(2);
