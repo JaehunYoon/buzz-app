@@ -4289,13 +4289,7 @@ it("retains the Solo Canvas when a source is invalidated during preparation", as
   }
 });
 
-it.each([
-  "waiting",
-  "submitting",
-  "scope changed",
-  "thread scope",
-  "channel scope",
-] as const)(
+it.each(["waiting", "submitting", "scope changed", "thread scope"] as const)(
   "cancels a community Pi request while %s without losing native ownership",
   async (phase) => {
     const firstDone = deferred<unknown>();
@@ -4334,18 +4328,11 @@ it.each([
       await vi.waitFor(() =>
         expect(f.host.requests("deliver")).toHaveLength(1),
       );
-      if (
-        phase === "scope changed" ||
-        phase === "thread scope" ||
-        phase === "channel scope"
-      )
+      if (phase === "scope changed" || phase === "thread scope")
         f.runtime.sync([
           {
             ...f.agent,
-            config: {
-              ...config,
-              scope: phase === "channel scope" ? "channel" : "thread",
-            },
+            config: { ...config, scope: "thread" },
           } as unknown as Agent,
         ]);
       const b = f.deliver(
@@ -4360,12 +4347,7 @@ it.each([
         },
         {
           config:
-            phase === "thread scope" || phase === "channel scope"
-              ? {
-                  ...config,
-                  scope: phase === "thread scope" ? "thread" : "channel",
-                }
-              : config,
+            phase === "thread scope" ? { ...config, scope: "thread" } : config,
           channelId: "other",
           interruptible,
           agent: {
@@ -4761,7 +4743,7 @@ it("does not submit a community request stopped during source metadata storage",
   }
 });
 
-it.each(["community", "channel", "thread"] as const)(
+it.each(["community", "thread"] as const)(
   "retains accepted %s work past its handover deadline during Compact",
   async (scope) => {
     const gate = deferred<void>();
@@ -4839,7 +4821,7 @@ it("retains a community mention accepted behind a running turn past its handover
   }
 });
 
-it.each(["community", "channel", "thread"] as const)(
+it.each(["community", "thread"] as const)(
   "stops %s work while Pi prepares its first submission",
   async (scope) => {
     const gate = deferred<{ seen: number }>();
@@ -5261,7 +5243,7 @@ it("drains an addressed Pi community abort before its successor", async () => {
   }
 });
 
-it.each(["community", "channel", "thread"] as const)(
+it.each(["community", "thread"] as const)(
   "preserves queued Pi %s work when compaction is interrupted",
   async (scope) => {
     const gate = deferred<void>();

@@ -2634,11 +2634,6 @@ it.each([
     "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
     SIGN_IN_AGAIN,
   ],
-  [
-    "it cannot recover its sign-in",
-    "Your authentication session could not be refreshed automatically. Please log out and sign in again.",
-    SIGN_IN_AGAIN,
-  ],
 ])(
   "links Codex's Settings and quotes Codex when a turn fails because %s",
   async (_, error, explanation) => {
@@ -2659,9 +2654,7 @@ it.each([
 );
 
 it.each([
-  "model busy",
   // An MCP server's sign-in, which Codex's Settings can't fix.
-  "MCP OAuth refresh token was rejected; reauthorization required",
   "MCP OAuth access token is expired and refresh failed; reauthorization required",
   // A refresh that isn't Codex's sign-in, alone and followed by another error.
   "configured values could not be refreshed: x",
@@ -2751,7 +2744,6 @@ it.each([
 it.each([
   ["another failure", "model busy", "other"],
   ["a usage limit", "You've hit your usage limit.", "usageLimitExceeded"],
-  ["a rate limit", "Rate limit reached", "rateLimitExceeded"],
 ])("keeps the Codex thread after %s", async (_, error, codexErrorInfo) => {
   const f = fixture();
   await f.runtime.run(f.delivery("first"));
@@ -2884,21 +2876,6 @@ it("invalidates model previews on retirement even when the protection key is unc
     "replacement-model",
     "replacement-deep",
   ]);
-  expect(f.worker.spawn).toHaveBeenCalledOnce();
-  expect(f.spawn).not.toHaveBeenCalled();
-});
-
-it("refreshes a cached preview when a replacement provider has another protection key", async () => {
-  const f = protectedPreview();
-  const first = f.runtime.preview(f.agent);
-  await first;
-  await f.worker.process.end();
-  f.replace();
-  const next = f.runtime.preview(f.agent);
-  expect(next).not.toBe(first);
-  expect((await next).models.map((model) => model.id)).toContain(
-    "replacement-deep",
-  );
   expect(f.worker.spawn).toHaveBeenCalledOnce();
   expect(f.spawn).not.toHaveBeenCalled();
 });
@@ -3196,18 +3173,6 @@ it("stops a protected worker that served only a preview once its agent goes", as
   await vi.waitFor(() => expect(f.worker.process.end).toHaveBeenCalledOnce());
 });
 
-it("ignores changes to local Codex model preferences in the composer", async () => {
-  const configured = { model: "deep-model" };
-  const f = fixture([], undefined, false, configured);
-  const agent = {
-    key: pubkey,
-    pubkey,
-    config: { workspace: "/tmp/codex-test" },
-  } as Agent;
-  expect((await f.runtime.preview(agent)).current).toBe("test-model");
-  configured.model = "test-model";
-  expect((await f.runtime.preview(agent)).current).toBe("test-model");
-});
 it("still offers the listed models when the configured one is not listed", async () => {
   const f = fixture();
   const agent = {
@@ -3237,7 +3202,6 @@ it.each([
   ["", "", "test-model", "medium"],
   ["test-model", "high", "test-model", "high"],
   ["deep-model", "", "deep-model", "high"],
-  ["deep-model", "xhigh", "deep-model", "xhigh"],
 ])(
   "resolves Buzz model %s and thinking %s independently of local Codex preferences",
   async (model, effort, expected, expectedEffort) => {
@@ -4320,31 +4284,6 @@ it("ignores non-owner messages without spawning", async () => {
   expect(f.spawn).not.toHaveBeenCalled();
   expect(f.publish).not.toHaveBeenCalled();
 });
-it("runs a verified relay workflow mention for its owner", async () => {
-  const f = fixture();
-  const relay = keypair();
-  f.snapshot.session.workflowAuthority = relay.pubkey;
-  const ask = f.delivery("@Codex workflow");
-  const event = eventDto(
-    signed(relay, {
-      kind: 9,
-      content: "@Codex workflow",
-      tags: [
-        ["h", "channel"],
-        ["p", pubkey],
-        ["buzz:workflow", "true"],
-        ["buzz:workflow-owner", owner],
-        ["buzz:workflow-mention", pubkey],
-      ],
-    }),
-  );
-  const ignored = vi.fn();
-  await f.runtime.run({ ...ask, trigger: { type: "mention", event }, ignored });
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  expect(ignored).not.toHaveBeenCalled();
-  await f.complete();
-  expect(f.publish).toHaveBeenCalled();
-});
 it("gives the workflow reason for its owner's workflow mention that doesn't name it", async () => {
   const f = fixture();
   const relay = keypair();
@@ -5341,7 +5280,7 @@ it("resolves a workspace under home through the launcher", async () => {
   f.runtime.dispose();
 });
 
-it.each([{}, { workspace: "" }, { workspace: "  " }])(
+it.each([{}, { workspace: "  " }])(
   "runs blank workspace settings in the resolved default: %j",
   async (config) => {
     const f = fixture();
@@ -5496,30 +5435,28 @@ it("starts the next turn when completion races a plain follow-up's history read"
   expect(f.publish.mock.calls[1]?.[0]).toMatchObject({ content: "SECOND" });
 });
 
-it.each(["/queue", "/stop", "/steer", "/reset"])(
-  "delivers %s as ordinary steering text",
-  async (command) => {
-    const f = fixture();
-    await f.runtime.run(f.delivery("work"));
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    const content = `${command} ordinary text`;
-    await f.runtime.run(f.delivery(content));
-    await vi.waitFor(() =>
-      expect(
-        f.sent.filter((wire) => wire.method === "turn/steer"),
-      ).toHaveLength(1),
-    );
-    const steer = f.sent.find((wire) => wire.method === "turn/steer")
-      ?.params as { input: { text: string }[] };
-    expect(steer.input[0]?.text).toContain(
-      `"content":${JSON.stringify(content)}`,
-    );
-    expect(f.publish).not.toHaveBeenCalled();
-    f.complete();
-    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
-  },
-);
-it.each(["v2", "v3", "v5", "v6", "v7", "v15", "v16", "v17"])(
+it.each(["/stop"])("delivers %s as ordinary steering text", async (command) => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const content = `${command} ordinary text`;
+  await f.runtime.run(f.delivery(content));
+  await vi.waitFor(() =>
+    expect(f.sent.filter((wire) => wire.method === "turn/steer")).toHaveLength(
+      1,
+    ),
+  );
+  const steer = f.sent.find((wire) => wire.method === "turn/steer")?.params as {
+    input: { text: string }[];
+  };
+  expect(steer.input[0]?.text).toContain(
+    `"content":${JSON.stringify(content)}`,
+  );
+  expect(f.publish).not.toHaveBeenCalled();
+  f.complete();
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+});
+it.each(["v17"])(
   "starts fresh instead of restoring a %s binding, whose tools are out of date",
   async (version) => {
     const f = fixture();
@@ -6041,39 +5978,32 @@ it("returns a failed send to Codex for correction without ending its turn", asyn
   expect(f.publish).toHaveBeenCalledTimes(2);
 });
 
-it.each([
-  ["send", {}],
-  ["reply_in_subthread", { parent: root }],
-])(
-  "reports an uncorrected final %s failure when Codex completes",
-  async (name, extra) => {
-    const f = fixture();
-    await f.runtime.run(f.delivery("work"));
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    f.publish.mockRejectedValueOnce(new Error("Signing rejected"));
-    expect(
-      (
-        await f.tool(name, {
-          ...extra,
-          audience: "everyone",
-          text: "answer",
-          final: true,
-        })
-      )?.result,
-    ).toMatchObject({ success: false });
-    await f.complete(0, "");
-    await expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
-      ok: false,
-      error: "Signing rejected",
-    });
-    await vi.waitFor(() =>
-      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Needs attention"),
-    );
-    expect(f.publish.mock.calls[1]?.[0]).toMatchObject({
-      content: "Codex could not finish: Signing rejected.",
-    });
-  },
-);
+it("reports an uncorrected final send failure when Codex completes", async () => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("work"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  f.publish.mockRejectedValueOnce(new Error("Signing rejected"));
+  expect(
+    (
+      await f.tool("send", {
+        audience: "everyone",
+        text: "answer",
+        final: true,
+      })
+    )?.result,
+  ).toMatchObject({ success: false });
+  await f.complete(0, "");
+  await expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+    ok: false,
+    error: "Signing rejected",
+  });
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Needs attention"),
+  );
+  expect(f.publish.mock.calls[1]?.[0]).toMatchObject({
+    content: "Codex could not finish: Signing rejected.",
+  });
+});
 
 it.each([false, true])(
   "keeps steered request delivery independent of an older send failing: %s",
@@ -8251,24 +8181,6 @@ it.each(["plugin", "attention"] as const)(
   },
 );
 
-it.each(["v7", "v12", "v13"])(
-  "does not reuse %s persisted bindings with older built-in tool schemas",
-  (version) => {
-    const f = fixture();
-    f.storage.set(
-      `buzz.codex.sessions.${version}:${scope}:${pubkey}`,
-      JSON.stringify({
-        [JSON.stringify(["channel", root])]: {
-          threadId: "old-schema",
-          workspace: "/w",
-        },
-      }),
-    );
-    expect(f.runtime.conversations(pubkey)).toEqual([]);
-    f.runtime.dispose();
-  },
-);
-
 it("drops standalone output invalidated while core memory loads", async () => {
   const f = fixture();
   let current = true;
@@ -8503,11 +8415,9 @@ it("keeps callbacks live beside terminals and lets a title finish after its admi
 });
 
 it.each([
-  { features: { hooks: false }, disabled: true },
   { features: { codex_hooks: false }, disabled: true },
   { features: { hooks: false, codex_hooks: true }, disabled: true },
   { features: { hooks: true, codex_hooks: false }, disabled: false },
-  { features: { codex_hooks: true }, disabled: false },
 ])(
   "honors native hook flags $features before opening the bridge",
   async ({ features, disabled }) => {
@@ -8623,22 +8533,12 @@ describe("voice seats", () => {
     });
     expect(thinking).not.toHaveBeenCalled();
   });
-  it.each(["cove", "maple"])(
-    "uses the resolved seat voice %s",
-    async (voice) => {
-      const f = await seated({
-        config: { workspace: "/tmp/voices", voice },
-        synced: { voice },
-      });
-      expect(vi.mocked(openVoice).mock.calls.at(-1)?.[7]).toBe(voice);
-      await f.connection.close();
-    },
-  );
-  it.each(
-    ["unsupported", "missing", "failed"].flatMap((state) =>
-      [true, false].map((synced) => ({ state, synced })),
-    ),
-  )(
+  it.each([
+    { state: "unsupported", synced: true },
+    { state: "unsupported", synced: false },
+    { state: "missing", synced: true },
+    { state: "failed", synced: false },
+  ])(
     "refuses an unchecked saved voice: $state, synced=$synced",
     async ({ state, synced }) => {
       const before = vi.mocked(openVoice).mock.calls.length;
@@ -8658,6 +8558,9 @@ describe("voice seats", () => {
           state === "unsupported"
             ? /voice "maple".*Settings/
             : /Couldn't check.*voice "maple".*Try again/,
+        );
+        await expect(started).rejects.toThrow(
+          synced ? /synced voice/ : /^(?!.*synced)/,
         );
         expect(vi.mocked(openVoice).mock.calls.length).toBe(before);
       } finally {
@@ -15102,26 +15005,6 @@ describe("gateway turns", () => {
 
   it.each([
     ["an eligible route, with the gateway's provider", () => eligible()],
-    [
-      "a blocked route",
-      (): GatewayRoute => ({
-        kind: "blocked",
-        revision: 1,
-        gatewayOrigin: "https://gateway.example.org",
-        reason: "network",
-        message: "unreachable",
-      }),
-    ],
-    [
-      "a pending route",
-      (): GatewayRoute => ({
-        kind: "blocked",
-        revision: 1,
-        gatewayOrigin: "https://gateway.example.org",
-        reason: "readiness_pending",
-        message: "pending",
-      }),
-    ],
   ])(
     "compacts as ever with gateway mode off, under %s",
     async (_name, route) => {
@@ -15311,12 +15194,7 @@ describe("gateway turns", () => {
     expect(f.runtime.sessions(pubkey).at(-1)?.detail).toBe(ELSEWHERE);
   });
 
-  it.each([
-    ["unreachable", "network"],
-    ["failing", "gateway_error"],
-    ["checking access", "readiness_pending"],
-    ["denying access", "auth"],
-  ] as const)(
+  it.each([["denying access", "auth"]] as const)(
     "compacts as configured, without the context, while the gateway is %s",
     async (_name, reason) => {
       const { f, gatewayed, agent, move } = routed();

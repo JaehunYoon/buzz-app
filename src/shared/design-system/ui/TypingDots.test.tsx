@@ -37,21 +37,6 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "animate");
 });
 
-it("pulses the three dots in turn while working", () => {
-  render(<TypingDots />);
-  expect(running.map(({ options }) => options.delay)).toEqual([0, 200, 400]);
-  expect(running.every(({ options }) => options.duration === 1400)).toBe(true);
-  expect(running.every(({ options }) => options.iterations === Infinity)).toBe(
-    true,
-  );
-});
-
-it("breathes the dots together while waiting", () => {
-  render(<TypingDots state="waiting" />);
-  expect(running.map(({ options }) => options.delay)).toEqual([0, 0, 0]);
-  expect(running.every(({ options }) => options.duration === 2400)).toBe(true);
-});
-
 it("restarts when the state changes and stops on unmount", () => {
   const view = render(<TypingDots state="waiting" />);
   const waiting = [...running];

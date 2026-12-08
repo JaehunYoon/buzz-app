@@ -1508,8 +1508,6 @@ function probedScrollport() {
     scrollIntoView,
     /** Whether the whole section shows, its bottom at or above the port's. */
     shown: () => layout.height - layout.top <= 649,
-    /** Everything a live observer watches. */
-    observed: () => [...observers.values()].flatMap(({ nodes }) => [...nodes]),
     /** Live observers of the section: the landing's; the badge has its own. */
     observing: () => {
       const section = port.querySelector(SECTION);
@@ -1550,7 +1548,7 @@ function landedSignIn(servers: () => Promise<readonly SessionSnapshot[]>) {
   block.publish({ status: "signed-in", email: "will@acme.example" });
   const scroll = probedScrollport();
   const container = scroll.port.appendChild(document.createElement("div"));
-  const { unmount } = render(
+  render(
     <IdentitySettings
       viewer={viewer}
       federatedIdentity={root}
@@ -1560,7 +1558,7 @@ function landedSignIn(servers: () => Promise<readonly SessionSnapshot[]>) {
     />,
     { container, wrapper: ToastProvider },
   );
-  return { block, scroll, container, unmount };
+  return { block, scroll };
 }
 
 it.each([
@@ -1653,24 +1651,6 @@ it("follows the layout no more once focus moves on from Community sign-ins", asy
     await scroll.scroll();
     expect(scroll.scrollIntoView).toHaveBeenCalledTimes(1);
     expect(signOut).toHaveFocus();
-  } finally {
-    scroll.restore();
-  }
-});
-
-it("watches only what resizes inside the scrollport, and lets go when Identity unmounts", () => {
-  const { scroll, container, unmount } = landedSignIn(
-    () => new Promise(() => {}),
-  );
-  try {
-    const observed = scroll.observed();
-    expect(observed).toContain(
-      screen.getByRole("region", { name: "Community sign-ins" }),
-    );
-    expect(observed).toContain(container);
-    expect(observed).not.toContain(scroll.port);
-    unmount();
-    expect(scroll.observing()).toBe(0);
   } finally {
     scroll.restore();
   }

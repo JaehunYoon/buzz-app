@@ -1676,61 +1676,6 @@ mod tests {
         assert!(decode_archive(&viewer_secret, &viewer, &observer, true).is_err());
     }
 
-    #[test]
-    #[ignore = "local performance measurement; run with --ignored --nocapture"]
-    fn measure_memory_batch_decode() {
-        let (secret, viewer) = fixture();
-        let agent_secret = [2; 32];
-        let agent = signed_event(&agent_secret, 1, vec![], String::new()).pubkey;
-        let conversation = ConversationKey::derive(
-            &NostrSecretKey::from_slice(&agent_secret).unwrap(),
-            &NostrPublicKey::from_hex(&viewer).unwrap(),
-        )
-        .unwrap();
-        let events: Vec<_> = (0..256)
-            .map(|index| {
-                let name = format!("mem/note-{index}");
-                let mut mac = Hmac::<Sha256>::new_from_slice(conversation.as_bytes()).unwrap();
-                mac.update(b"agent-memory/v1/d-tag\0");
-                mac.update(name.as_bytes());
-                let content = json!({"slug": name, "value": "x".repeat(1024)}).to_string();
-                let encrypted = STANDARD.encode(
-                    nip44::v2::encrypt_to_bytes_with_nonce(
-                        &conversation,
-                        content.as_bytes(),
-                        [7; 32],
-                    )
-                    .unwrap(),
-                );
-                Some(json!(signed_event(
-                    &agent_secret,
-                    30174,
-                    vec![
-                        vec!["d".into(), hex_digest(&mac.finalize().into_bytes())],
-                        vec!["p".into(), viewer.clone()],
-                    ],
-                    encrypted
-                )))
-            })
-            .collect();
-        for _ in 0..2 {
-            decode_memories_with_key(&secret, &viewer, &viewer, &agent, &events, || false).unwrap();
-        }
-        let started = std::time::Instant::now();
-        for _ in 0..20 {
-            let result =
-                decode_memories_with_key(&secret, &viewer, &viewer, &agent, &events, || false)
-                    .unwrap();
-            assert_eq!(result["entries"].as_array().unwrap().len(), 256);
-            assert_eq!(result["partial"], false);
-            std::hint::black_box(result);
-        }
-        eprintln!(
-            "memory batch: 256 x 1 KiB, 20 iterations: {:?}",
-            started.elapsed()
-        );
-    }
-
     /// Pages `events` the way the relay answers `until`, `before_id` and
     /// `limit` (`created_at DESC, id ASC`), recording each cursor asked for.
     /// With `honor_before_id` false it acts like a relay that drops the

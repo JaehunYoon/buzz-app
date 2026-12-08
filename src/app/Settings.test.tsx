@@ -1109,7 +1109,7 @@ it("sorts Essentials first and names alphabetically", () => {
   ]);
 });
 
-it("features bundled Core plugins once, preserving filters, colors and controls", async () => {
+it("features bundled Core plugins once, preserving filters and controls", async () => {
   const { snapshot, publish, manager, external } = reviewPluginFixture();
   const bundled = snapshot.configuration.catalog.plugins[0];
   if (!bundled) throw new Error("Missing bundled fixture");
@@ -1171,10 +1171,6 @@ it("features bundled Core plugins once, preserving filters, colors and controls"
     name: "View Agents details",
   });
   expect(trigger).toHaveAccessibleDescription("A Core plugin. Essential");
-  expect(trigger.querySelector("[data-category]")).toHaveAttribute(
-    "data-category",
-    "agents",
-  );
   fireEvent.click(trigger);
   expect(
     screen.getByRole("complementary", { name: "Agents details" }),

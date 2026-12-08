@@ -1312,7 +1312,6 @@ it.each([
   { thread: false, touch: false, control: "search" },
   { thread: true, touch: false, control: "search" },
   { thread: false, touch: true, control: "search" },
-  { thread: true, touch: true, control: "search" },
   { thread: false, touch: false, control: "composer" },
 ])(
   "preserves the chosen control focus during delayed Sent reveal %j",

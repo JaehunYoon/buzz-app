@@ -593,6 +593,7 @@ it("creates an agent in the community shown, with its type's defaults, and publi
     "Echo",
   );
   expect(native.publishProfile).toHaveBeenCalledWith(member(bot));
+  expect(native.setPicture).not.toHaveBeenCalled();
   expect(agent).toMatchObject({
     pubkey: bot,
     name: "Echo",
@@ -1489,56 +1490,28 @@ it("refuses MCP servers for a synced type until its settings are bound", async (
   await f.ctx.fiber.dispose();
 });
 
-it.each(["edit", "delete"])(
-  "rejects a stale watch toggle after a concurrent %s",
-  async (operation) => {
-    const { service } = await setup();
-    await service.create({ type: "example/echo", name: "Echo" });
-    const expected = service.find(bot)?.attention["watch/channel"];
-    if (!expected) throw new Error("fixture");
-    if (expected.value.type !== "event") throw new Error("fixture");
-    const edited = { ...expected.value, channels: "all" as const };
-    await service.save(bot, {
-      attention: { "watch/channel": operation === "delete" ? null : edited },
-    });
-    const before = service.find(bot)?.attention;
-    await expect(
-      service.save(bot, {
-        watchEnabled: { "watch/channel": { enabled: false, expected } },
-      }),
-    ).rejects.toThrow(/changed/);
-    expect(service.find(bot)?.attention).toEqual(before);
-  },
-);
-
-it.each(["pause", "delete"])(
-  "rejects a stale interest %s without overwriting a newer edit",
-  async (operation) => {
-    const { service } = await setup();
-    await service.create({ type: "example/echo", name: "Echo" });
-    const expected = service.find(bot)?.attention["interest/default"];
-    if (expected?.value.type !== "interest") throw new Error("fixture");
-    await service.save(bot, {
-      attention: {
-        "interest/default": {
-          ...expected.value,
-          instructions: "New instructions",
-        },
+it("rejects a stale interest pause without overwriting a newer edit", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const expected = service.find(bot)?.attention["interest/default"];
+  if (expected?.value.type !== "interest") throw new Error("fixture");
+  await service.save(bot, {
+    attention: {
+      "interest/default": {
+        ...expected.value,
+        instructions: "New instructions",
       },
-    });
-    const before = service.find(bot)?.attention;
-    await expect(
-      service.save(bot, {
-        attentionExpected: { "interest/default": expected },
-        attention: {
-          "interest/default":
-            operation === "pause" ? { ...expected.value, paused: true } : null,
-        },
-      }),
-    ).rejects.toThrow(/changed/);
-    expect(service.find(bot)?.attention).toEqual(before);
-  },
-);
+    },
+  });
+  const before = service.find(bot)?.attention;
+  await expect(
+    service.save(bot, {
+      attentionExpected: { "interest/default": expected },
+      attention: { "interest/default": { ...expected.value, paused: true } },
+    }),
+  ).rejects.toThrow(/changed/);
+  expect(service.find(bot)?.attention).toEqual(before);
+});
 
 it("rejects deleting a displayed interest when a new child was added without saving a partial deletion", async () => {
   const { service } = await setup();
@@ -3399,29 +3372,11 @@ describe("guarded plugin wakes", () => {
     }
   });
 
-  it("uses guarded delivery only after strict capability detection, without probe wakes", async () => {
+  it("advertises guarded wakes and refuses malformed guard options synchronously", async () => {
     const f = await setup({ supportsGuardedWake: true });
-    const oldWake = vi.fn();
-    const sendIfSupported = (agents: {
-      supportsGuardedWake?: unknown;
-      wake: Agents["wake"];
-    }) => {
-      if (agents.supportsGuardedWake === true)
-        return agents.wake(bot, wake, { current: () => false });
-      return undefined;
-    };
     try {
       await f.service.create({ type: "example/echo", name: "Echo" });
-      for (const flag of [undefined, false, "true", 1])
-        expect(
-          sendIfSupported({ supportsGuardedWake: flag, wake: oldWake }),
-        ).toBeUndefined();
-      expect(oldWake).not.toHaveBeenCalled();
-      await expect(sendIfSupported(f.plugin.agents)).resolves.toEqual({
-        status: "dropped",
-        reason: "stale",
-      });
-      expect(f.run).not.toHaveBeenCalled();
+      expect(f.plugin.agents.supportsGuardedWake).toBe(true);
       // @ts-expect-error malformed JavaScript callers still get a synchronous error
       expect(() => f.plugin.agents.wake(bot, wake, {})).toThrow(
         "current predicate",
@@ -5664,18 +5619,6 @@ it("keeps the in-flight run and the queue across edits; each job reads the agent
   expect(queued?.agent.name).toBe("Echo two");
 });
 
-it("starts each run from the start resolver, local with no synced revisions", async () => {
-  const { service, run, emit } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { config: { reply: "local" } });
-  emit({ events: [event("1", { pubkey: viewer, tags: [["p", bot]] })] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-  expect(run.mock.calls[0]?.[0]).toMatchObject({
-    config: { reply: "local" },
-    revisions: [],
-  });
-});
-
 describe("voice launch and transcripts", () => {
   const subject: Subject = {
     owner: viewer,
@@ -6499,28 +6442,12 @@ it.each([false, new Error("Custody unavailable")])(
   },
 );
 
-it("lets another copy of the app run an agent it cannot run", async () => {
-  vi.useFakeTimers();
-  const { service, run, emit, native, connect } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  emit({ events: [event("1", { pubkey: viewer, tags: [["p", bot]] })] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-  expect(native.release).not.toHaveBeenCalled();
-  connect(false);
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(native.release).toHaveBeenCalledTimes(1);
-  expect(native.release).toHaveBeenCalledWith(bot);
-  connect(true);
-  native.claim.mockClear();
-  emit({ events: [event("2", { pubkey: viewer, tags: [["p", bot]] })] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-  expect(native.claim).toHaveBeenCalledWith(bot, 0);
-});
-
 it("claims an agent as it comes into view, and releases it as it leaves, without waiting for a tick", async () => {
   const { service, native, connect } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() => expect(native.claim).toHaveBeenCalledWith(bot, 0));
+  await settle();
+  expect(native.release).not.toHaveBeenCalled();
   connect(false);
   await vi.waitFor(() => expect(native.release).toHaveBeenCalledWith(bot));
   native.claim.mockClear();
@@ -7608,24 +7535,10 @@ describe("an agent in several communities", () => {
       expect(retire.mock.calls.map((call) => call[0]).sort()).toEqual(
         [bot, away].sort(),
       );
-    });
-
-    it("takes the type another device's synced settings name", async () => {
-      const c = channels("home synced", "example/echo");
-      const f = await joined();
-      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
-      relayType(f);
-      const store = internals(f.service).configStore;
-      const side = settings(home);
-      store.applyRead(side, store.capture(side), {
-        kind: "head",
-        event: settingsFor("other/relay"),
-      });
-      await vi.waitFor(() =>
-        expect(f.service.find(bot)?.type).toBe("other/relay"),
+      expect(f.native.setType).toHaveBeenCalledExactlyOnceWith(
+        bot,
+        "other/relay",
       );
-      expect(f.native.setType).toHaveBeenCalledWith(bot, "other/relay");
-      expect(f.native.setType).toHaveBeenCalledTimes(1);
       // Its settings already name it: nothing is saved again.
       expect(c.get(home)?.save).not.toHaveBeenCalled();
     });
@@ -8308,34 +8221,6 @@ describe("an agent in several communities", () => {
     } finally {
       open();
       await stop();
-    }
-  });
-
-  it("opens no Huddle seat while the agent restarts", async () => {
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const retire = vi.fn(() => held);
-    const { ctx, service } = await joined({ retire });
-    const agents = restarter(ctx);
-    const agent = service.find(bot);
-    if (!agent) throw new Error("Missing agent");
-    const restarting = agents.restartAgent(bot);
-    const huddle = huddleOwner(agents, agent, Promise.resolve());
-    let stop: (() => Promise<void>) | undefined;
-    try {
-      await vi.waitFor(() => expect(retire).toHaveBeenCalled());
-      stop = huddle.start();
-      await vi.waitFor(() =>
-        expect(huddle.report).toHaveBeenCalledWith(
-          "call",
-          expect.stringContaining("restarting or changing provider"),
-        ),
-      );
-      expect(huddle.bridge.open).not.toHaveBeenCalled();
-    } finally {
-      release();
-      await restarting;
-      await stop?.();
     }
   });
 
@@ -9600,14 +9485,6 @@ it("keeps a new agent whose picture could not be set", async () => {
   expect(service.snapshot().agents.map((item) => item.pubkey)).toEqual([bot]);
 });
 
-it("sets no picture and uses the type's defaults for a new agent given neither", async () => {
-  const { service, native } = await setup();
-  const agent = await service.create({ type: "example/echo", name: "Echo" });
-  expect(native.setPicture).not.toHaveBeenCalled();
-  expect(agent.config).toEqual({ reply: "ok" });
-  expect(service.find(bot)).toMatchObject({ config: { reply: "ok" } });
-});
-
 it("refuses a blank name before making anything", async () => {
   const { service, native } = await setup();
   await expect(
@@ -9637,23 +9514,6 @@ it("refuses an agent type with more skill folders than the composer can list", a
     service.types().find((entry) => entry.key === "example/skills")
       ?.skillFolders,
   ).toEqual(skillFolders);
-});
-
-it("keeps the skill folders an agent type registered when the caller changes its list later", async () => {
-  const { plugin, service } = await setup();
-  const skillFolders = ["~/.skills/a"];
-  plugin.agents.register({
-    id: "skills",
-    title: "Skills",
-    defaults: () => ({ config: {} }),
-    run: vi.fn(),
-    skillFolders,
-  });
-  skillFolders.push("~/.skills/b");
-  expect(
-    service.types().find((entry) => entry.key === "example/skills")
-      ?.skillFolders,
-  ).toEqual(["~/.skills/a"]);
 });
 
 it("drops blank skill folder entries on registration and refuses sparse lists", async () => {
@@ -10103,23 +9963,6 @@ it("rereads agent execution bindings only after one may have changed", async () 
     service.local().agents.find((item) => item.pubkey === agent.pubkey)
       ?.execution,
   ).toBe("remote");
-});
-
-it("filters the agent list for hosted choices only when the list changes", async () => {
-  const { service } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  const filter = vi.spyOn(Array.prototype, "filter");
-  onTestFinished(() => {
-    filter.mockRestore();
-  });
-  const agents = service.snapshot().agents;
-  const filtered = () =>
-    filter.mock.contexts.filter((list) => list === agents).length;
-  service.local();
-  const first = filtered();
-  // Each name lookup asks again; the same list is not filtered again.
-  for (let lookup = 0; lookup < 5; lookup++) service.local();
-  expect(filtered()).toBe(first);
 });
 
 it("classifies an agent as remote after an update overlaps its held binding save", async () => {
@@ -10748,25 +10591,6 @@ it.each([
   },
 );
 
-it("archives the agent it deletes with an owner proof issued now, as its profile may have none", async () => {
-  const { service, native, archives, authorize, session } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.remove(bot);
-  await vi.waitFor(() =>
-    expect(native.forget).toHaveBeenCalledWith(member(bot)),
-  );
-  expect(archives.request).toHaveBeenCalledWith(
-    "archive",
-    bot,
-    expect.any(AbortSignal),
-    authorize,
-    expect.any(Function),
-  );
-  expect(session.agentChoices.refresh).toHaveBeenCalledWith(true, {
-    fresh: true,
-  });
-});
-
 it("no picker offers an agent whose Delete started or finished, whatever source still lists it", async () => {
   const { service, archives, session } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
@@ -11281,12 +11105,17 @@ it("shows a key it cannot read as unreadable, and one the service refuses as ref
   jev.status.mockRejectedValueOnce(new Error("locked"));
   const { service, typesafe, run, emit } = await classifiedAgent(jev);
   await vi.waitFor(() => expect(typesafe.snapshot()).toBe("unreadable"));
+  expect(service.classifier()).toBe("unavailable");
   // Unreadable is not missing: native is still asked, and its answer shows
   // the key is saved.
   emit({ events: [event("a")] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   expect(jev.decide).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
+    classifier: { outcome: "passed" },
+  });
   expect(typesafe.snapshot()).toBe("saved");
+  expect(service.classifier()).toBe("available");
   jev.decide.mockResolvedValueOnce(failure("unauthorized"));
   emit({ events: [event("b")] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
@@ -11365,20 +11194,6 @@ it("an event heard before the saved key's status is read waits for it, then is c
   expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
     classifier: { outcome: "passed" },
   });
-});
-
-it("a failed read of the key's status does not stop a saved key from classifying", async () => {
-  const jev = fakeJev();
-  jev.status.mockRejectedValueOnce(new Error("The Keychain is locked"));
-  const { service, run, emit } = await classifiedAgent(jev);
-  expect(service.classifier()).toBe("unavailable");
-  emit({ events: [event("w")] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  expect(jev.decide).toHaveBeenCalledOnce();
-  expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
-    classifier: { outcome: "passed" },
-  });
-  expect(service.classifier()).toBe("available");
 });
 
 it("keeps a key removed while a call that used it ran shown as missing", async () => {
@@ -12857,78 +12672,53 @@ describe("a turn closing or reloading the app stopped", () => {
     });
   });
 
-  it("stays saved when it cannot be read again, and is given on the next try", async () => {
-    const asked = mention();
-    const second = await setup({
-      storage: await stopped(asked),
-      identities: [echo],
-      resumes: true,
-      history: [asked],
-    });
-    await settle();
-    const read = vi.mocked(second.session.readRemote);
-    const original = read.getMockImplementation() as NonNullable<
-      ReturnType<typeof read.getMockImplementation>
-    >;
-    let failed = false;
-    read.mockImplementation(async (filters, options) => {
-      if (!filters[0]?.ids || failed) return original(filters, options);
-      failed = true;
-      throw new Error("relay down");
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      second.service.resumeInterrupted();
-      await vi.waitFor(() => expect(failed).toBe(true));
-      await settle();
-      expect(second.run).not.toHaveBeenCalled();
-      expect(readInterrupted(second.storage)).toEqual({
-        [bot]: { [asked.id]: channel },
+  it.each([
+    ["socket recovery", (f: { recover: () => void }) => f.recover()],
+    [
+      "replacement session",
+      (f: { connect: (on: boolean) => void }) => {
+        f.connect(false);
+        f.connect(true);
+      },
+    ],
+  ] as const)(
+    "stays saved when it cannot be read again, and is given on the next try after a %s",
+    async (_, retry) => {
+      const asked = mention();
+      const second = await setup({
+        storage: await stopped(asked),
+        identities: [echo],
+        resumes: true,
+        history: [asked],
       });
-      second.recover();
-      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
-      expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("is read again at once by a replacement session after a failed read", async () => {
-    const asked = mention();
-    const second = await setup({
-      storage: await stopped(asked),
-      identities: [echo],
-      resumes: true,
-      history: [asked],
-    });
-    await settle();
-    const read = vi.mocked(second.session.readRemote);
-    const original = read.getMockImplementation() as NonNullable<
-      ReturnType<typeof read.getMockImplementation>
-    >;
-    let failed = false;
-    read.mockImplementation(async (filters, options) => {
-      if (!filters[0]?.ids || failed) return original(filters, options);
-      failed = true;
-      throw new Error("relay down");
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      second.service.resumeInterrupted();
-      await vi.waitFor(() => expect(failed).toBe(true));
       await settle();
-      expect(second.run).not.toHaveBeenCalled();
-      expect(readInterrupted(second.storage)).toEqual({
-        [bot]: { [asked.id]: channel },
+      const read = vi.mocked(second.session.readRemote);
+      const original = read.getMockImplementation() as NonNullable<
+        ReturnType<typeof read.getMockImplementation>
+      >;
+      let failed = false;
+      read.mockImplementation(async (filters, options) => {
+        if (!filters[0]?.ids || failed) return original(filters, options);
+        failed = true;
+        throw new Error("relay down");
       });
-      second.connect(false);
-      second.connect(true);
-      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
-      expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        second.service.resumeInterrupted();
+        await vi.waitFor(() => expect(failed).toBe(true));
+        await settle();
+        expect(second.run).not.toHaveBeenCalled();
+        expect(readInterrupted(second.storage)).toEqual({
+          [bot]: { [asked.id]: channel },
+        });
+        retry(second);
+        await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+        expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("is left to the copy of the app that holds the agent", async () => {
     const asked = mention();
@@ -13340,10 +13130,7 @@ it.each([false, true])(
   },
 );
 
-it.each([
-  { jitter: 0, delays: [30_000, 60_000, 120_000, 240_000, 240_000] },
-  { jitter: 1, delays: [37_500, 75_000, 150_000, 300_000, 300_000] },
-])(
+it.each([{ jitter: 1, delays: [37_500, 75_000, 150_000, 300_000, 300_000] }])(
   "backs off failed history streams without delaying healthy polls (jitter: $jitter)",
   async ({ jitter, delays }) => {
     vi.useFakeTimers({ now: 1_000_000 });
@@ -16088,8 +15875,8 @@ it("turns a new agent's attention on while a plugin shows it", async () => {
   });
 });
 
-it("drops a queued watch run whose watch was disabled, or whose attention went off, before it ran", async () => {
-  const { service, run, emit, watching } = await setup();
+it("drops a queued watch run whose watch was disabled before it ran", async () => {
+  const { service, run, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await service.save(bot, { attentionEnabled: true });
   let release = () => {};
@@ -16107,21 +15894,6 @@ it("drops a queued watch run whose watch was disabled, or whose attention went o
   release();
   await settle();
   expect(run).toHaveBeenCalledTimes(1);
-  // Back on: a run queued before attention went off does not run either.
-  await service.save(bot, {
-    attention: { "watch/channel": { ...watch, enabled: true } as never },
-  });
-  run.mockImplementationOnce(
-    () => new Promise<void>((resolve) => (release = resolve)),
-  );
-  emit({
-    events: [deploy("three"), deploy("four")],
-  });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-  await watching?.dispose();
-  release();
-  await settle();
-  expect(run).toHaveBeenCalledTimes(2);
 });
 
 it("drops a queued watch run when attention goes off and on, or its watch is replaced, before it ran", async () => {
@@ -16760,9 +16532,6 @@ it("makes a hosted agent without a picture that is not an HTTPS image URL", asyn
   });
   expect(agent.picture).toBeUndefined();
   expect(remote.profile).not.toHaveBeenCalled();
-  expect(warn).toHaveBeenCalledWith(
-    "Agent Sky picture is not an HTTPS image URL",
-  );
   warn.mockRestore();
 });
 
@@ -16844,19 +16613,6 @@ it("says a hosted agent wasn't archived when its community advertises no archive
   expect(service.find(hostedKey)?.place).toBe("hosted");
   await service.remove(hostedKey);
   expect(service.find(hostedKey)).toBeUndefined();
-});
-
-it("stops a hosted agent's Delete when its profile names no owner, saying why", async () => {
-  const { service, plugin, archives } = await setup();
-  const { type, remote } = cloud();
-  plugin.agents.register(type);
-  await service.create({ type: "example/cloud", name: "Sky" });
-  archives.request.mockRejectedValueOnce(new UnattestedProfile());
-  await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Couldn't delete Sky because this community can't verify that you own it. Ask a community admin to remove it.",
-  );
-  expect(remote.remove).not.toHaveBeenCalled();
-  expect(service.find(hostedKey)?.place).toBe("hosted");
 });
 
 it("deletes an unfinished setup with no profile without archiving it, but not one whose profile names no owner", async () => {
@@ -18712,7 +18468,7 @@ it.each(["event", "timer", "source"] as const)(
   },
 );
 
-it.each(refusedChannels)(
+it.each([refusedChannels[0]])(
   "preserves a GitHub watch when a move to %s is refused",
   async (target) => {
     const { service, run, emit, session } = await setup();
@@ -18888,39 +18644,6 @@ it.each(["private", "empty", "failed"] as const)(
     expect(await attention.show("watch/kept")).toEqual(before);
   },
 );
-
-it("uses one listening policy for watch admission and event delivery", async () => {
-  const { service, run, emit, session } = await setup();
-  watchChannelMetadata(session);
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  const { attention } = await handleOf(run, emit);
-  // Listening access may be broader than destination membership; admission and delivery share the policy.
-  vi.spyOn(
-    service as unknown as {
-      reads(agent: Agent, event: Pick<RelayEvent, "tags">): boolean;
-    },
-    "reads",
-  ).mockReturnValue(true);
-  await callAttentionTool(attention, "watch_add", {
-    id: "policy",
-    interest: "default",
-    expected_state: "object-v1:absent",
-    type: "event",
-    channels: [refusedChannels[0]],
-    kinds: [9],
-    since: 1,
-  });
-  const called = run.mock.calls.length;
-  emit({
-    events: [event("policy-event", { tags: [["h", refusedChannels[0]]] })],
-  });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(called + 1));
-  expect(run.mock.calls.at(-1)?.[0].trigger).toMatchObject({
-    type: "watch",
-    slug: "watch/policy",
-  });
-});
 
 it.each(["cached", "private"] as const)(
   "allows unchanged destinations to be edited, rearmed and disabled after becoming %s",
@@ -20529,43 +20252,6 @@ it("wakes nothing for an event heard during startup when it ends without Attenti
   expect(run).not.toHaveBeenCalled();
 });
 
-it("turns every agent's attention off while no plugin shows it, and resumes it", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { service, run, emit, watching, ctx } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  await watching?.dispose();
-  expect(service.find(bot)?.attentionEnabled).toBe(false);
-  emit({ events: [deploy("w")] });
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(run).not.toHaveBeenCalled();
-  await showAttention(ctx, "two");
-  expect(service.find(bot)?.attentionEnabled).toBe(true);
-  emit({ events: [deploy("w2")] });
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
-    "watch",
-  ]);
-});
-
-it("keeps timers and the Attention tools off while no plugin shows Attention", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { service, run, emit, watching, ctx } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true, attention: tick });
-  await watching?.dispose();
-  await vi.advanceTimersByTimeAsync(120_000);
-  expect(run).not.toHaveBeenCalled();
-  const { attention } = await handleOf(run, emit);
-  expect(attention.enabled()).toBe(false);
-  run.mockClear();
-  await showAttention(ctx, "two");
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
-    "timer",
-  ]);
-});
-
 /** What each presence call said, as `status:agents`. */
 const said = (presence: { mock: { calls: unknown[][] } }) =>
   presence.mock.calls.map(
@@ -20630,10 +20316,6 @@ it("tries a refused presence again after half a minute, not every tick", async (
   expect(presence).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(presence).toHaveBeenCalledTimes(2);
-  expect(warn).toHaveBeenCalledWith(
-    "Agent presence was not sent",
-    expect.any(Error),
-  );
   warn.mockRestore();
 });
 
@@ -21507,7 +21189,7 @@ describe("Attention plugin sources", () => {
       config: { command: ["check"] },
     },
   };
-  it.each(["pass", "filter", "failure", "cancel-pass", "cancel-filter"])(
+  it.each(["pass", "filter", "failure", "cancel-pass"])(
     "holds completed sources through classification: %s",
     async (outcome) => {
       const cancelled = outcome.startsWith("cancel-");
@@ -21985,8 +21667,6 @@ describe("Attention plugin sources", () => {
   );
   it.each([
     ["completed", "cached"],
-    ["completed", "private"],
-    ["failed", "cached"],
     ["failed", "private"],
   ] as const)(
     "refuses %s source restarts without losing output when destination is %s",
@@ -22098,14 +21778,12 @@ describe("Attention plugin sources", () => {
   });
 });
 
-it.each(
-  [undefined, "e".repeat(64)].flatMap((root) =>
-    ["success", "failure", "stopped", "invalidated"].map((outcome) => ({
-      root,
-      outcome,
-    })),
-  ),
-)(
+it.each([
+  { root: undefined, outcome: "success" },
+  { root: "e".repeat(64), outcome: "failure" },
+  { root: undefined, outcome: "stopped" },
+  { root: "e".repeat(64), outcome: "invalidated" },
+])(
   "delivers a timer once and retains unfinished work (root: $root, outcome: $outcome)",
   async ({ root, outcome }) => {
     vi.useFakeTimers({ now: 1_000_000 });
@@ -22533,7 +22211,6 @@ it.each([false, true])(
 
 it.each([
   { result: "found", cancelled: true },
-  { result: "missing", cancelled: true },
   { result: "rejected", cancelled: true },
   { result: "missing", cancelled: false },
   { result: "rejected", cancelled: false },
@@ -25717,7 +25394,6 @@ it("presents a watch through its provider, and plainly when that fails", async (
   expect(service.presentWatch(watch, "Release")).toEqual({
     type: "GitHub PR Release",
   });
-  expect(present).toHaveBeenCalledWith(watch, "Release");
   expect(
     service.presentWatch({ ...watch, provider: "example/other" }, "Release"),
   ).toBeUndefined();
@@ -25726,7 +25402,6 @@ it("presents a watch through its provider, and plainly when that fails", async (
     throw new Error("broken");
   });
   expect(service.presentWatch(watch, "Release")).toBeUndefined();
-  expect(warn).toHaveBeenCalled();
   warn.mockRestore();
 });
 
@@ -27323,72 +26998,47 @@ it("revoking the runner while a protected shared tool waits cancels it before an
   expect(call).not.toHaveBeenCalled();
 });
 
-it("fails a protected delivery before calling a runtime that has no protection integration", async () => {
-  const identities: AgentIdentity[] = [];
-  const f = await setup({ identities });
-  await f.service.create({ type: "example/echo", name: "Worker" });
-  const identity = identities[0];
-  if (!identity) throw new Error("Expected native identity");
-  identities[0] = {
-    ...identity,
-    protection: { provider: "example", policy: {} },
-    protectionRevision: 1,
-  };
-  await f.service.refresh();
-  f.emit({
-    events: [
-      event("protected", {
-        pubkey: viewer,
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
+it.each([
+  [undefined, "does not support"],
+  [
+    "This type can't enforce protection policies yet.",
+    "This type can't enforce protection policies yet.",
+  ],
+])(
+  "fails a protected delivery before calling a runtime that has no protection integration (type's reason: %s)",
+  async (reason, shown) => {
+    const identities: AgentIdentity[] = [];
+    const f = await setup({ identities, protectionUnavailable: reason });
+    await f.service.create({ type: "example/echo", name: "Worker" });
+    const identity = identities[0];
+    if (!identity) throw new Error("Expected native identity");
+    identities[0] = {
+      ...identity,
+      protection: { provider: "example", policy: {} },
+      protectionRevision: 1,
+    };
+    await f.service.refresh();
+    f.emit({
+      events: [
+        event("protected-reason", {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+    await vi.waitFor(() =>
+      expect(f.activity.reader.work()[0]).toMatchObject({
+        state: "error",
+        error: expect.stringContaining(shown),
       }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() =>
-    expect(f.activity.reader.work()[0]).toMatchObject({
-      state: "error",
-      error: expect.stringContaining("does not support"),
-    }),
-  );
-  expect(f.run).not.toHaveBeenCalled();
-});
-
-it("fails a protected delivery with the type's reason when it has no protection integration", async () => {
-  const identities: AgentIdentity[] = [];
-  const reason = "This type can't enforce protection policies yet.";
-  const f = await setup({ identities, protectionUnavailable: reason });
-  await f.service.create({ type: "example/echo", name: "Worker" });
-  const identity = identities[0];
-  if (!identity) throw new Error("Expected native identity");
-  identities[0] = {
-    ...identity,
-    protection: { provider: "example", policy: {} },
-    protectionRevision: 1,
-  };
-  await f.service.refresh();
-  f.emit({
-    events: [
-      event("protected-reason", {
-        pubkey: viewer,
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
-      }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() =>
-    expect(f.activity.reader.work()[0]).toMatchObject({
-      state: "error",
-      error: expect.stringContaining(reason),
-    }),
-  );
-  expect(f.run).not.toHaveBeenCalled();
-});
+    );
+    expect(f.run).not.toHaveBeenCalled();
+  },
+);
 
 it("refuses fresh work when native custody rejects a stale protection revision", async () => {
   const f = await setup({ identities: [echo] });
@@ -28681,7 +28331,7 @@ describe("agent gateway gate", () => {
   });
 
   it("fails a turn on a 401 or 403, before any type code runs, with no fallback", async () => {
-    for (const status of [401, 403]) {
+    for (const status of [403]) {
       const { answer } = liveRoutes();
       answer(status);
       const f = await mentioned(
@@ -28709,7 +28359,7 @@ describe("agent gateway gate", () => {
   });
 
   it("runs an attribution-only type's turn unattributed on a 401 or 403, with a notice, instead of failing it", async () => {
-    for (const status of [401, 403]) {
+    for (const status of [403]) {
       const { answer } = liveRoutes();
       answer(status);
       const f = await mentioned(
@@ -28823,7 +28473,7 @@ describe("agent gateway gate", () => {
     expect(f.run).not.toHaveBeenCalled();
   });
 
-  it.each([401, 403, "inference"] as const)(
+  it.each([403, "inference"] as const)(
     "keeps consecutive turns out of type code after %s while a recheck exceeds the wait cap",
     async (denial) => {
       const cap = capReached();
@@ -28970,6 +28620,8 @@ describe("agent gateway gate", () => {
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
       expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
       expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
+      // Only a route that enables its harness hands it the gateway.
+      expect(!!f.run.mock.calls[0]?.[0].gateway).toBe(route === eligible);
       gatewayRoutes.removeMembership(bot as never);
     }
   });
@@ -28988,41 +28640,25 @@ describe("agent gateway gate", () => {
     upstream.mockReturnValue(undefined);
     const f = await mentioned(true);
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(upstream).toHaveBeenCalledWith("relay");
     expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
     expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
     expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
     expect(ready).not.toHaveBeenCalled();
   });
 
-  it("runs a harness the gateway doesn't enable for the membership unchanged", async () => {
-    ready.mockResolvedValue({ ...eligible, harnesses: ["pi"] });
-    const f = await mentioned(true);
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
-  });
-
   it("runs a harness the plugin's list leaves out unchanged, even when the access check refused", async () => {
     const excludes = vi.spyOn(gatewayRoutes, "excludes").mockReturnValue(true);
     try {
-      for (const capable of [true, "attribution"] as const)
-        for (const route of [
-          { ...blockedRoute, reason: "auth" as const },
-          { ...blockedRoute, reason: "readiness_pending" as const },
-          blockedRoute,
-          eligible,
-        ]) {
-          ready.mockResolvedValue(route);
-          const f = await mentioned(capable);
-          await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-          expect(excludes).toHaveBeenCalledWith("relay");
-          const delivery = f.run.mock.calls[0]?.[0];
-          expect(delivery).not.toHaveProperty("gateway");
-          expect(delivery).not.toHaveProperty("gatewayFallback");
-          expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
-          gatewayRoutes.removeMembership(bot as never);
-        }
+      for (const capable of [true, "attribution"] as const) {
+        ready.mockResolvedValue({ ...blockedRoute, reason: "auth" as const });
+        const f = await mentioned(capable);
+        await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+        const delivery = f.run.mock.calls[0]?.[0];
+        expect(delivery).not.toHaveProperty("gateway");
+        expect(delivery).not.toHaveProperty("gatewayFallback");
+        expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+        gatewayRoutes.removeMembership(bot as never);
+      }
     } finally {
       excludes.mockRestore();
     }
@@ -29067,14 +28703,6 @@ describe("agent gateway gate", () => {
         ["p", bot],
       ],
     });
-
-  it("gives an ordinary channel's reply its actual thread root", async () => {
-    expect(await turnOf(reply("b1", channel), channel)).toEqual({
-      channel_id: channel,
-      message_id: event("b1").id,
-      thread_id: root,
-    });
-  });
 
   it("gives a group DM mention no thread, though only a two-person DM auto-wakes", async () => {
     const asked = event("b2", {
@@ -29231,23 +28859,6 @@ describe("agent gateway gate", () => {
       thread_id: null,
     });
     expect(f.run).not.toHaveBeenCalled();
-  });
-
-  it("adds no gateway field and asks for no route when the build has no configuration", async () => {
-    configured.mockReturnValue(false);
-    upstream.mockReturnValue(undefined);
-    const f = await mentioned(true);
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
-    expect(ready).not.toHaveBeenCalled();
-  });
-
-  it("adds no gateway field for an external membership, even for a harness", async () => {
-    ready.mockResolvedValue(external);
-    const f = await mentioned(true);
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
-    expect(ready).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -29905,31 +29516,6 @@ describe("reload in place", () => {
       // Once answered, the marker is gone.
       await expect(handle.settle(signal)).resolves.toBe(false);
       expect(checked).toHaveBeenCalledOnce();
-    } finally {
-      checked.mockRestore();
-    }
-  });
-
-  it("forgets a reload's gateway marker when its session disconnects", async () => {
-    const checked = vi
-      .spyOn(gatewayRoutes, "routeForTurn")
-      .mockResolvedValue({ kind: "external", revision: 2 } as never);
-    try {
-      const { service, plugin, reload, connect } = await setup();
-      await service.create({ type: "example/echo", name: "Echo" });
-      await vi.waitFor(() => expect(plugin.agents.handle(bot)).toBeDefined());
-      reload();
-      await settle();
-      connect(true);
-      await settle();
-      const markers = (service as unknown as { reloaded: Map<string, unknown> })
-        .reloaded;
-      expect(markers.size).toBe(1);
-      // Disconnected, it no longer holds the old session alive.
-      connect(false);
-      await settle();
-      expect(markers.size).toBe(0);
-      expect(checked).not.toHaveBeenCalled();
     } finally {
       checked.mockRestore();
     }

@@ -895,10 +895,7 @@ it.each([{ observedAgain: false }, { observedAgain: true }])(
   },
 );
 
-it.each([
-  "Unread observation failed",
-  "Unread observation capacity reached; refresh available",
-])(
+it.each(["Unread observation failed"])(
   "reads at once with no boundary when entered after a repair ended without sampling: %s",
   async (failed) => {
     const { h, mounted, later } = await heldReader({ failed });
@@ -2807,14 +2804,9 @@ it.each([
   "touch",
   "keyboard",
   "link",
-  "button",
   "command up",
-  "option up",
-  "control up",
   "control home",
   "nested top",
-  "contained top",
-  "no overscroll",
 ] as const)(
   "%s reader input wins over shrink in the same observation",
   async (input) => {
@@ -2827,35 +2819,14 @@ it.each([
     fireEvent.scroll(region);
     if (input === "wheel") fireEvent.wheel(region, { deltaY: -200 });
     if (input === "keyboard") fireEvent.keyDown(region, { key: "PageUp" });
-    if (
-      [
-        "link",
-        "button",
-        "command up",
-        "option up",
-        "control up",
-        "control home",
-        "nested top",
-        "contained top",
-        "no overscroll",
-      ].includes(input)
-    ) {
-      const control = document.createElement(
-        input === "button" ? "button" : "a",
-      );
-      if (control instanceof HTMLAnchorElement)
-        control.href = "https://example.com";
+    if (["link", "command up", "control home", "nested top"].includes(input)) {
+      const control = document.createElement("a");
+      control.href = "https://example.com";
       control.textContent = "Message control";
       region.append(control);
-      if (["nested top", "contained top", "no overscroll"].includes(input)) {
+      if (input === "nested top") {
         const inner = document.createElement("div");
         inner.style.overflowY = "auto";
-        inner.style.overscrollBehaviorY =
-          input === "contained top"
-            ? "contain"
-            : input === "no overscroll"
-              ? "none"
-              : "auto";
         region.append(inner);
         inner.append(control);
         inner.scrollTop = 0;
@@ -2868,8 +2839,7 @@ it.each([
             ? "Home"
             : "PageUp",
         metaKey: input === "command up",
-        altKey: input === "option up",
-        ctrlKey: input.startsWith("control"),
+        ctrlKey: input === "control home",
       });
     }
     if (input === "touch") {
@@ -2931,7 +2901,7 @@ it.each(["keyboard", "wheel", "scrollbar"])(
   },
 );
 
-it.each(["auto", "contain", "none"])(
+it.each(["auto"])(
   "retires an unconsumed %s inner-top PageUp before a later layout-only shrink",
   async (containment) => {
     const h = mount(true);

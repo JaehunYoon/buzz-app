@@ -3235,19 +3235,19 @@ it.each([
   },
 );
 
-it.each(
-  ["missing", "rejected"].flatMap((ownership) => [
-    ...["transfer", "restore"].flatMap((failureAt) =>
-      [false, true].map((newer) => ({
-        ownership,
-        failureAt,
-        newer,
-        reset: false,
-      })),
-    ),
-    { ownership, failureAt: "transfer", newer: false, reset: true },
-  ]),
-)(
+it.each([
+  // SoloDraft sees the same rejection whether locks are missing or refuse.
+  { ownership: "missing", failureAt: "transfer", newer: false, reset: false },
+  ...["transfer", "restore"].flatMap((failureAt) =>
+    [false, true].map((newer) => ({
+      ownership: "rejected",
+      failureAt,
+      newer,
+      reset: false,
+    })),
+  ),
+  { ownership: "rejected", failureAt: "transfer", newer: false, reset: true },
+])(
   "retains a refused start for retry after $ownership ownership at $failureAt, protecting newer work=$newer, reset=$reset",
   async ({ ownership, failureAt, newer, reset }) => {
     const test = setup(),

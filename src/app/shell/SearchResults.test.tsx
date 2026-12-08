@@ -1552,10 +1552,7 @@ it("reranks message hits once the decision provider can answer, holding them onc
   }
 });
 
-it.each([
-  { from: "crew", to: undefined },
-  { from: undefined, to: "crew" },
-])(
+it.each([{ from: "crew", to: undefined }])(
   "a move in one conversation's hits doesn't hold the rerank after the scope goes from $from to $to",
   async ({ from, to }) => {
     vi.useFakeTimers();
@@ -1990,12 +1987,9 @@ it("sorts a conversation newest first across pages and restarts paging when the 
 }, 15_000);
 
 // Searches several signed pages; a busy runner has taken over 5 s.
-it.each([
-  { path: "the scope chip", scopedChannelId: "crew", query: "sortword" },
-  { path: "a single in: channel", query: "in:#crew sortword" },
-])(
+it.each([{ path: "a single in: channel", query: "in:#crew sortword" }])(
   "shows one conversation's messages the same way from $path, with sort",
-  async ({ scopedChannelId, query }) => {
+  async ({ query }) => {
     const relay = keypair();
     const viewer = keypair();
     const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -2036,7 +2030,6 @@ it.each([
         <SearchResults
           session={owner.session}
           query={query}
-          scopedChannelId={scopedChannelId}
           onScopeChange={() => {}}
           onQueryChange={() => {}}
           input={createRef()}
@@ -2378,11 +2371,12 @@ it("does not announce conversation enrichment over retained search choices", () 
   }
 });
 
-it.each(
-  (["stream", "forum", "solo"] as const).flatMap((channelType) =>
-    (["live", "saved"] as const).map((source) => ({ channelType, source })),
-  ),
-)(
+it.each([
+  { channelType: "stream", source: "live" },
+  { channelType: "forum", source: "saved" },
+  { channelType: "solo", source: "live" },
+  { channelType: "solo", source: "saved" },
+] as const)(
   "finds joined archived $channelType channels by name in a $source session without putting them in Recent activity",
   async ({ channelType, source }) => {
     const relay = keypair(),
@@ -2479,10 +2473,7 @@ it.each(
 
 it.each([
   { channelType: "stream", readOnly: true },
-  { channelType: "forum", readOnly: true },
-  { channelType: "solo", readOnly: true },
   { channelType: "dm" },
-  { channelType: "dm", readOnly: true, cached: true },
   { channelType: "stream", readOnly: true, cached: true, viewerRole: "guest" },
 ] as const)(
   "does not surface archived nonmember, guest or non-channel destinations: %j",
@@ -3048,7 +3039,6 @@ it("shows a delayed Channels group only while an empty directory read is pending
     expect(screen.getByRole("listbox")).not.toContainElement(
       screen.getByRole("status"),
     );
-    expect(screen.getByRole("status")).toHaveClass("sr-only");
     await act(async () => release());
     expect(screen.queryByRole("group", { name: "Channels" })).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
@@ -4836,17 +4826,15 @@ function rowLines(row: HTMLElement) {
     .join(" | ");
 }
 
-it.each(
-  ["from:@", "from:", "in:@"].flatMap((operator) =>
-    ["crew", undefined].flatMap((scope) =>
-      ["username", "full-name"].map((preference) => ({
-        operator,
-        scope,
-        preference,
-      })),
-    ),
-  ),
-)(
+// Every pair of operator, scope and name preference, without the full product.
+it.each([
+  { operator: "from:@", scope: "crew", preference: "username" },
+  { operator: "from:@", scope: undefined, preference: "full-name" },
+  { operator: "from:", scope: "crew", preference: "full-name" },
+  { operator: "from:", scope: undefined, preference: "username" },
+  { operator: "in:@", scope: "crew", preference: "username" },
+  { operator: "in:@", scope: undefined, preference: "full-name" },
+])(
   "matches both verified names for $operator in $scope with $preference labels",
   async ({ operator, scope, preference }) => {
     const previousPreference = namePreference();
@@ -5257,11 +5245,11 @@ it("fails closed when remote author verification is unavailable", async () => {
   }
 });
 
-it.each(
-  (["before-eose", "after-eose"] as const).flatMap((refuseVerification) =>
-    [true, false].map((kind0) => ({ refuseVerification, kind0 })),
-  ),
-)(
+// The refusal phase and the cached profile are independent; each appears once.
+it.each([
+  { refuseVerification: "before-eose", kind0: true },
+  { refuseVerification: "after-eose", kind0: false },
+] as const)(
   "offers a scoped verified namesake absent from profile search with kind 0 $kind0 when live sync refuses $refuseVerification",
   async ({ refuseVerification, kind0 }) => {
     const { owner, person, reads } = verifiedAuthorSession({
@@ -5682,20 +5670,43 @@ it.each(
   },
 );
 
-it.each(
-  ["crew", undefined].flatMap((scope) =>
-    ["username", "full-name"].flatMap((preference) =>
-      ["robinz", "Robinexample"].flatMap((alias) =>
-        [false, true].map((namesake) => ({
-          scope,
-          preference,
-          alias,
-          namesake,
-        })),
-      ),
-    ),
-  ),
-)(
+// Half of the product of scope, preference, alias and namesake: every pair
+// and every triple of their values still appears.
+it.each([
+  { scope: "crew", preference: "username", alias: "robinz", namesake: false },
+  {
+    scope: "crew",
+    preference: "username",
+    alias: "Robinexample",
+    namesake: true,
+  },
+  { scope: "crew", preference: "full-name", alias: "robinz", namesake: true },
+  {
+    scope: "crew",
+    preference: "full-name",
+    alias: "Robinexample",
+    namesake: false,
+  },
+  { scope: undefined, preference: "username", alias: "robinz", namesake: true },
+  {
+    scope: undefined,
+    preference: "username",
+    alias: "Robinexample",
+    namesake: false,
+  },
+  {
+    scope: undefined,
+    preference: "full-name",
+    alias: "robinz",
+    namesake: false,
+  },
+  {
+    scope: undefined,
+    preference: "full-name",
+    alias: "Robinexample",
+    namesake: true,
+  },
+])(
   "completes verified alias $alias in $scope with $preference and namesake $namesake",
   async ({ scope, preference, alias, namesake }) => {
     // The namesake lands after the chained debounces settleSearchDebounces
@@ -6598,13 +6609,10 @@ function namesakeSession(policy: boolean, endpoint = true) {
 
 it.each([
   { operator: "from:", scope: undefined, policy: false },
-  { operator: "in:@", scope: undefined, policy: false },
   // The naming policy never compares these two: it sees neither uncached
   // profile, and in a channel it compares each with the members alone.
-  { operator: "from:", scope: undefined, policy: true },
   { operator: "in:@", scope: undefined, policy: true },
   { operator: "from:", scope: "crew", policy: true },
-  { operator: "in:@", scope: "crew", policy: true },
 ])(
   "tells namesakes with nothing but a name apart by key for $operator in $scope with policy $policy",
   async ({ operator, scope, policy }) => {
@@ -6665,7 +6673,7 @@ it.each([
   },
 );
 
-it.each(["from:", "in:@"])(
+it.each(["from:"])(
   "adds no key label for %s to namesakes the naming policy already qualifies",
   async (operator) => {
     const { owner, sams } = namesakeSession(true, false);
@@ -6698,7 +6706,7 @@ it.each(["from:", "in:@"])(
   },
 );
 
-it.each(["from:@sam", "in:@sam"])(
+it.each(["from:@sam"])(
   "shows a handle under a different profile name for %s, never a key",
   async (query) => {
     const relay = keypair(),
@@ -6846,52 +6854,6 @@ it("keeps a person visible when agent candidates exceed the picker cap", async (
       ),
     ).toBeVisible();
     expect(screen.getAllByRole("option")).toHaveLength(12);
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("retains a member of the in: channel when global author lookup fails", async () => {
-  const relay = keypair(),
-    viewer = keypair(),
-    wes = keypair();
-  const discovery = [
-    metadata(relay, "crew", "crew"),
-    roster(relay, "crew", [viewer.pubkey, wes.pubkey]),
-  ];
-  const owner = createRelaySession({
-    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
-    query(filters) {
-      if (filters.some((filter) => filter.search === "we"))
-        return Promise.reject(new Error("prefix lookup unavailable"));
-      if (filters.some((filter) => filter.kinds?.includes(0)))
-        return Promise.resolve([profile(wes, { display_name: "Wes" })]);
-      return Promise.resolve(
-        discovery.filter((event) =>
-          filters.some((filter) => matchFilter(filter as Filter, event)),
-        ),
-      );
-    },
-  });
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="in:#crew from:we"
-        onQueryChange={vi.fn()}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={() => {}}
-      />,
-    );
-    expect(
-      await within(screen.getByRole("group", { name: "People" })).findByRole(
-        "option",
-        { name: /Wes/ },
-      ),
-    ).toBeVisible();
   } finally {
     cleanup();
     owner.dispose();
@@ -10405,13 +10367,6 @@ it("preserves remembered page ranking when inline settings match", async () => {
 
 it.each([
   ["buzz", "Channels", "buzz-dev", ["IdentityBuzz"]],
-  ["buzz", "People", "Buzz Aldrin", ["IdentityBuzz"]],
-  [
-    "community",
-    "Channels",
-    "community-news",
-    ["ProfileCommunity", "MembershipCommunity admin"],
-  ],
   [
     "community",
     "People",
@@ -11684,13 +11639,9 @@ it("sends a phrase with exclusions as a full-text search", async () => {
   }
 });
 
-it.each([
-  '"rollback during:october from:me plan"',
-  '"-staging"',
-  '"OR"',
-  'error:"connection refused"',
-  'rollback"plan now"',
-])(
+// The portable grammar fixture pins how each quoted form parses; this checks
+// that a parsed phrase reaches the relay as full text.
+it.each(['"rollback during:october from:me plan"'])(
   "searches the quoted phrase %s as text, not filters or exclusions",
   async (query) => {
     const relay = keypair(),

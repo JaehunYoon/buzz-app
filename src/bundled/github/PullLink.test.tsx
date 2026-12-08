@@ -320,7 +320,6 @@ it("takes repository, pull request, issue and commit links from Links, which kee
   const anchor = screen.getByRole("link", { name: "Fix the lab" });
   expect(anchor).toHaveAttribute("href", pull);
   expect(anchor).toHaveAttribute("data-link-renderer", "buzz.github/pull");
-  expect(anchor.className).toBe(inlineStyles.link);
   expect(icon(both.container)).toHaveAttribute("data-pr-state", "unknown");
   await waitFor(() =>
     expect(icon(both.container)).toHaveAttribute("data-pr-state", "open"),

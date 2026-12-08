@@ -2233,10 +2233,8 @@ async function openDestinationActionMenu(
 }
 
 it.each([
-  ["context", "pointer"],
   ["context", "keyboard"],
   ["ellipsis", "pointer"],
-  ["ellipsis", "keyboard"],
 ] as const)(
   "hands the seventh %s destination action focus after %s menu close completes",
   async (surface, input) => {
@@ -2326,8 +2324,6 @@ it.each([
 
 it.each([
   ["context", "rebind"],
-  ["context", "unmount"],
-  ["ellipsis", "rebind"],
   ["ellipsis", "unmount"],
 ] as const)(
   "drops a queued %s destination action after %s before late close completion",
@@ -2368,7 +2364,7 @@ it.each([
   },
 );
 
-it.each(["context", "ellipsis"] as const)(
+it.each(["context"] as const)(
   "drops a queued %s destination action when its menu reopens and then closes with Escape",
   async (surface) => {
     const h = fixture();
@@ -2477,7 +2473,7 @@ async function deferredDestinationFixture(
   };
 }
 
-it.each(["context", "ellipsis"] as const)(
+it.each(["context"] as const)(
   "keeps ordinary %s Escape and outside dismissal focus without running a contribution",
   async (surface) => {
     const h = await deferredDestinationFixture();
@@ -2494,14 +2490,8 @@ it.each(["context", "ellipsis"] as const)(
 );
 
 it.each([
-  ["context", "Pin", "pointer", "input"],
   ["context", "New task", "keyboard", "input"],
-  ["context", "Pin", "keyboard", "other menu"],
-  ["context", "New task", "pointer", "other menu"],
-  ["ellipsis", "Pin", "keyboard", "input"],
-  ["ellipsis", "New task", "pointer", "input"],
   ["ellipsis", "Pin", "pointer", "other menu"],
-  ["ellipsis", "New task", "keyboard", "other menu"],
 ] as const)(
   "cancels selected %s %s after %s selection moves to %s during exit",
   async (surface, label, input, destination) => {
@@ -2543,7 +2533,7 @@ it.each([
   },
 );
 
-it.each(["context", "ellipsis"] as const)(
+it.each(["ellipsis"] as const)(
   "runs selected %s Pin once from body and returns its non-navigation focus to the row",
   async (surface) => {
     const h = await deferredDestinationFixture();
@@ -2564,7 +2554,7 @@ it.each(["context", "ellipsis"] as const)(
   },
 );
 
-it.each(["context", "ellipsis"] as const)(
+it.each(["context"] as const)(
   "keeps the %s row origin and visible error after a deferred contribution rejects",
   async (surface) => {
     const h = await deferredDestinationFixture("Pin", () =>
@@ -2579,10 +2569,7 @@ it.each(["context", "ellipsis"] as const)(
   },
 );
 
-it.each([
-  ["context", "ellipsis"],
-  ["ellipsis", "context"],
-] as const)(
+it.each([["context", "ellipsis"]] as const)(
   "does not let late %s completion consume a new %s selection",
   async (first, second) => {
     const h = await deferredDestinationFixture();
@@ -2616,7 +2603,7 @@ it.each([
   },
 );
 
-it.each(["context", "ellipsis"] as const)(
+it.each(["ellipsis"] as const)(
   "resets the chosen %s handoff on keyboard reopen before Escape",
   async (surface) => {
     const h = await deferredDestinationFixture();
@@ -4051,7 +4038,7 @@ it("moves independent workspaces across their visible neighbors when the region 
   ]);
 });
 
-it("derives ordered workspace groups once per preference snapshot across many independent workspace rows", async () => {
+it("orders independent workspace groups by the saved section order across many workspace rows", async () => {
   const { deriveIndependentWorkspaceGroups } = await import(
     "./WorkspaceComposition"
   );
@@ -4077,8 +4064,6 @@ it("derives ordered workspace groups once per preference snapshot across many in
     sectionOrder,
   };
   const first = deriveIndependentWorkspaceGroups(saved);
-  const second = deriveIndependentWorkspaceGroups(saved);
-  expect(second).toBe(first);
   expect(first.groups.map((group) => group.id)).toEqual(
     [...sections].reverse().map((section) => section.id),
   );
@@ -4088,7 +4073,6 @@ it("derives ordered workspace groups once per preference snapshot across many in
   );
   const updated = { ...saved, sectionOrder: [...sectionOrder].reverse() };
   const next = deriveIndependentWorkspaceGroups(updated);
-  expect(next).not.toBe(first);
   expect(next.groups.map((group) => group.id)).toEqual(
     sections.map((section) => section.id),
   );

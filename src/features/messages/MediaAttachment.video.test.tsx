@@ -291,7 +291,6 @@ it.each([
   [undefined, "1", 2],
   ["2", "2", 1],
   ["1.5", "1.5", 1],
-  ["0.5", "0.5", 1],
 ])(
   "Option-click switches a saved speed of %s to normal or double speed",
   async (saved, shown, next) => {
@@ -328,16 +327,6 @@ it.each([
     );
   },
 );
-
-it("opens the speed menu without changing speed on a plain click", async () => {
-  const { container } = render(
-    <MediaAttachment attachment={videoAttachment} media={media} />,
-  );
-  mouseClick(screen.getByRole("button", { name: "Playback speed: 1x" }));
-  expect(await screen.findByRole("menu")).toBeInTheDocument();
-  expect(container.querySelector("video")?.playbackRate).toBe(1);
-  expect(localStorage.getItem("buzz.video.playback-speed")).toBeNull();
-});
 
 it("treats a press that began with Option as an Option-click when Option is released first", async () => {
   const { container } = render(

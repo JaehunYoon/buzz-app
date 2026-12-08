@@ -257,17 +257,20 @@ test("web forwards Vite arguments without reinterpreting or splitting them", () 
   assert.deepEqual(launched("web", ...args).call, ["dev", ...args]);
 });
 
-for (const value of ["1431", "1", "65535", "01431"]) {
-  for (const args of [["--port", value], [`--port=${value}`]]) {
-    test(`desktop translates ${args.join(" ")} to matched endpoints`, () => {
-      const { call, stdout } = launched("desktop", ...args);
-      assert.deepEqual(call.slice(0, 3), ["tauri", "dev", "--config"]);
-      assert.equal(call.length, 4);
-      assert.deepEqual(JSON.parse(call[3]), overlay(Number(value)));
-      // Nothing is derived, so nothing is offered for override.
-      assert.match(stdout, announced(Number(value), { derived: false }));
-    });
-  }
+for (const [value, args] of [
+  ["1431", ["--port", "1431"]],
+  ["1", ["--port=1"]],
+  ["65535", ["--port", "65535"]],
+  ["01431", ["--port=01431"]],
+]) {
+  test(`desktop translates ${args.join(" ")} to matched endpoints`, () => {
+    const { call, stdout } = launched("desktop", ...args);
+    assert.deepEqual(call.slice(0, 3), ["tauri", "dev", "--config"]);
+    assert.equal(call.length, 4);
+    assert.deepEqual(JSON.parse(call[3]), overlay(Number(value)));
+    // Nothing is derived, so nothing is offered for override.
+    assert.match(stdout, announced(Number(value), { derived: false }));
+  });
 }
 
 for (const args of [["--scheme", "buzz-dev"], ["--scheme=buzz-dev"]]) {
@@ -702,7 +705,8 @@ test("desktop refuses me after other arguments", () => {
 });
 
 // `.env.local` is a launch environment source for `BUZZ_` names, so native
-// build inputs such as the FI descriptor can live there.
+// build inputs such as the FI descriptor can live there. Both launchers share
+// launchEnvironment, so desktop-bundle only checks that it is wired in.
 const descriptor = '{"version":1,"id":"example"}';
 for (const target of ["desktop", "desktop-bundle"])
   for (const [name, settings, expected] of [
@@ -742,7 +746,7 @@ for (const target of ["desktop", "desktop-bundle"])
       {},
     ],
     ["unset", {}, {}],
-  ])
+  ].slice(0, target === "desktop" ? undefined : 1))
     test(`${target} passes .env.local BUZZ_ values to Tauri: ${name}`, () => {
       const result = recipe(target, settings);
       assert.equal(result.status, 0, result.stderr);

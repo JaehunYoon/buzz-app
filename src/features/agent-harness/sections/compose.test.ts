@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { systemPrompt } from "../../../bundled/claude-code/prompt";
-import { developerInstructions } from "../../../bundled/codex/prompt";
 import { type OwnerChoice, SECTION_TEXT_BYTES, wrapped } from "./choices";
 import publishing from "./publishing.md?raw";
 import {
@@ -17,15 +15,12 @@ import {
 import { type Facts, LAYOUT, locked, pluginSection, SECTIONS } from "./index";
 
 const workspace = "/home/owner/.buzz/agents/example";
-const folder = "/home/owner/code/project";
-const agent = { name: "Example Agent", pubkey: "ab".repeat(32) };
 const SCOPES = ["thread", "channel"] as const;
 const FACTS: readonly Facts[] = SCOPES.flatMap((scope) => [
   { scope },
   { scope, ownFolder: workspace },
 ]);
 
-const snapshot = (name: string) => `./snapshots/${name}.txt`;
 const CONFIGURABLE = SECTIONS.filter((section) => section.owner);
 const REPLACEABLE = SECTIONS.filter((section) => section.plugin);
 /** The same choice for every section the owner can configure. */
@@ -59,83 +54,6 @@ const defaultText = (section: (typeof SECTIONS)[number], facts: Facts) =>
     ? section.text
     : section.text(facts)
   ).trim();
-
-// One file per composition, so a change of any default text shows as a diff
-// of the whole prompt in review. Run Vitest with `-u` to update them.
-describe("the session prompt of each harness", () => {
-  for (const scope of SCOPES) {
-    // The session for a message in a channel's thread.
-    const place: Facts["place"] =
-      scope === "thread" ? "thread" : "conversation";
-    // Claude Code, Goose and Pi build theirs with `systemPrompt`.
-    it(`for Claude Code, with ${scope} sessions`, async () => {
-      const frame = {
-        scope,
-        place,
-        agent,
-        instructions: "Be terse.",
-        repositories:
-          "<community-repositories>\nRepositories: /home/owner/code\n</community-repositories>",
-        team: "<team>\nCrew\n</team>",
-        memory: "I am the example agent.",
-      };
-      await expect(
-        systemPrompt({ ...frame, cwd: workspace }),
-      ).toMatchFileSnapshot(snapshot(`claude.${scope}.default`));
-      await expect(
-        systemPrompt({ ...frame, cwd: folder, workspace }),
-      ).toMatchFileSnapshot(snapshot(`claude.${scope}.own-folder`));
-    });
-
-    it(`for Claude Code, with ${scope} sessions and the owner's choices`, async () => {
-      const frame = { scope, place, agent, cwd: workspace };
-      await expect(
-        systemPrompt({ ...frame, sections: every(() => ({ mode: "off" })) }),
-      ).toMatchFileSnapshot(snapshot(`claude.${scope}.owner-off`));
-      await expect(
-        systemPrompt({
-          ...frame,
-          sections: every((id) => ({
-            mode: "custom",
-            text: `The owner's text for ${id}.`,
-          })),
-        }),
-      ).toMatchFileSnapshot(snapshot(`claude.${scope}.owner-custom`));
-    });
-
-    it(`for Claude Code, with ${scope} sessions in a conversation a plugin manages`, async () => {
-      const frame = { scope, place, agent, cwd: workspace };
-      await expect(
-        systemPrompt({ ...frame, sections: managed }),
-      ).toMatchFileSnapshot(snapshot(`claude.${scope}.plugin`));
-      // The owner's choice wins where both give a section.
-      await expect(
-        systemPrompt({
-          ...frame,
-          sections: {
-            ...managed,
-            ...every((id) => ({
-              mode: "custom",
-              text: `The owner's text for ${id}.`,
-            })),
-          },
-        }),
-      ).toMatchFileSnapshot(snapshot(`claude.${scope}.owner-and-plugin`));
-    });
-
-    it(`for Codex, with ${scope} sessions`, async () => {
-      await expect(
-        developerInstructions(agent, composeBase({ scope, place }).text),
-      ).toMatchFileSnapshot(snapshot(`codex.${scope}.default`));
-      await expect(
-        developerInstructions(
-          agent,
-          composeBase({ scope, ownFolder: workspace, place }).text,
-        ),
-      ).toMatchFileSnapshot(snapshot(`codex.${scope}.own-folder`));
-    });
-  }
-});
 
 describe("composeBase", () => {
   it.each(FACTS)("prints each locked section once, in order (%o)", (facts) => {

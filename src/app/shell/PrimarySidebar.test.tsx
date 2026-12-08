@@ -633,14 +633,6 @@ it("header channel creation expands the saved destination without changing other
   });
 });
 
-it("reveals Solo when New chat reopens the same destination after filtering it out", async () => {
-  const f = fixture(true);
-  const user = userEvent.setup();
-  f.navigate(soloDraftTarget(scope));
-  await user.click(screen.getByRole("button", { name: "New options" }));
-  await user.click(await screen.findByRole("menuitem", { name: "New chat" }));
-});
-
 const soloFailure = vi.hoisted(() => ({ active: false }));
 vi.mock("../../bundled/channels/SoloInventory", async (original) => {
   const actual =

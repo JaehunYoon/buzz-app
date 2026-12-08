@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { Profiler } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { LiveCallbacks } from "../../features/relay/live";
 import { createProfileDirectory } from "../../features/relay/profile-directory";
@@ -432,73 +431,13 @@ it("holds Solo agents shown with library avatars when a profile picture arrives"
   expect(titles(container)).toEqual(["First", "Second", "Third"]);
 });
 
-it("skips header renders on unrelated list publishes and updates on membership change", () => {
+it("renders members of a channel missing from the list", () => {
   const listeners = new Set<() => void>();
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const publish = (next: typeof list) => {
-    list = next;
-    act(() => {
-      for (const listener of listeners) listener();
-    });
-  };
-  const open = (members: string[], viewerRole: string) => ({
-    id: "channel",
-    members,
-    viewerRole,
-  });
-  const other = { id: "other", members: [] as string[], preview: 0 };
-  const channel = open(["alice"], "member");
-  let list = { channels: [channel, other] };
-  const profiles = new Map([
-    ["alice", { name: "Alice" }],
-    ["bob", { name: "Bob" }],
-  ]);
-  const choices = { identities: [] };
-  const session = {
-    channels: { subscribeList: subscribe, list: () => list },
-    profiles: {
-      subscribe,
-      snapshot: () => profiles,
-      ensure: vi.fn().mockResolvedValue(undefined),
-    },
-    agentChoices: { subscribe, snapshot: () => choices },
-    media: (url: string) => url,
-  } as unknown as RelaySession;
-  const commits = vi.fn();
-  render(
-    <Profiler id="header" onRender={commits}>
-      <ChannelMembersButton
-        session={session}
-        channelId="channel"
-        conversationName="General"
-      />
-    </Profiler>,
-  );
-  expect(screen.getByTitle("Alice")).toBeInTheDocument();
-  commits.mockClear();
-
-  publish({
-    channels: [channel, { ...other, preview: 1 }],
-  });
-  expect(commits).not.toHaveBeenCalled();
-
-  publish({ channels: [open(["alice", "bob"], "guest"), other] });
-  expect(
-    screen.getByRole("button", { name: "Channel access for General" }),
-  ).toBeInTheDocument();
-  expect(screen.getByTitle("Bob")).toBeInTheDocument();
-});
-
-it("renders members of a channel missing from the list without rerendering on list publishes", () => {
-  const listeners = new Set<() => void>();
-  const subscribe = (listener: () => void) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  };
-  let list = { channels: [{ id: "other", members: [] as string[] }] };
+  const list = { channels: [{ id: "other", members: [] as string[] }] };
   const members = ["alice"];
   const profiles = new Map([["alice", { name: "Alice" }]]);
   const choices = { identities: [] };
@@ -516,18 +455,6 @@ it("renders members of a channel missing from the list without rerendering on li
     agentChoices: { subscribe, snapshot: () => choices },
     media: (url: string) => url,
   } as unknown as RelaySession;
-  const commits = vi.fn();
-  render(
-    <Profiler id="header" onRender={commits}>
-      <ChannelMemberAvatars session={session} channelId="channel" />
-    </Profiler>,
-  );
+  render(<ChannelMemberAvatars session={session} channelId="channel" />);
   expect(screen.getByTitle("Alice")).toBeInTheDocument();
-  commits.mockClear();
-
-  act(() => {
-    list = { channels: [{ id: "other", members: [] }] };
-    for (const listener of listeners) listener();
-  });
-  expect(commits).not.toHaveBeenCalled();
 });

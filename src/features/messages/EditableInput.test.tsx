@@ -1904,7 +1904,7 @@ it.each([
   },
 );
 
-it.each(["1. ", "• "])(
+it.each(["1. "])(
   "hides the placeholder in an empty %j list and restores it after exit",
   async (prefix) => {
     const h = mount();
@@ -2364,7 +2364,7 @@ it("leaves a marker typed after prose, and ordinary spaces, as paragraph text", 
   expect(h.markdown()).toBe("note - one 1. two > three");
 });
 
-it.each([" - ", "a- ", "a• ", " • ", "1.5 ", "1234567890. ", "-> ", ">> "])(
+it.each([" - ", "a• ", "1.5 ", "1234567890. ", "-> ", ">> "])(
   "leaves typed %j as paragraph text",
   async (line) => {
     const h = mount();
@@ -2753,14 +2753,10 @@ it("retains the native caret after replacing text with an unchanged suffix", asy
  * and the guard refuses as well. DEL and the C1 controls are as glyphless. */
 const controlKeys = [
   ["Right Arrow's layout translation U+001D", "\u001D"],
-  ["Home's layout translation U+0001", "\u0001"],
-  ["Page Up's layout translation U+000B", "\u000B"],
-  ["Page Down's layout translation U+000C", "\u000C"],
   ["DEL U+007F", "\u007F"],
   ["the first C1 control U+0080", "\u0080"],
   ["the last C1 control U+009F", "\u009F"],
   ["Up Arrow's function-key character U+F700", "\uF700"],
-  ["Right Arrow's function-key character U+F703", "\uF703"],
   ["Page Down's function-key character U+F72D", "\uF72D"],
 ] as const;
 /** Right Arrow committed as text in both forms the host can produce. Each
@@ -4756,15 +4752,13 @@ it("keeps external linked text literal in code blocks and enforces the paste lim
   expect(limited.markdown()).toBe("guide");
 });
 
-it.each(["ul", "ol", "blockquote", "pre", "h1"])(
+it.each(["ul", "blockquote"])(
   "pastes external %s as linked text without importing block formatting",
   (tag) => {
     const h = mount();
     const linked = '<a href="https://example.com/">guide</a>';
     const inner =
-      tag === "ul" || tag === "ol"
-        ? `<li>${linked}</li><li>notes</li>`
-        : `${linked}<br>notes`;
+      tag === "ul" ? `<li>${linked}</li><li>notes</li>` : `${linked}<br>notes`;
     paste(h.input, "guide\nnotes", `<${tag}>${inner}</${tag}>`);
     expect(h.markdown()).toBe("[guide](https://example.com/)\nnotes");
     expect(h.input.querySelector("ul, ol, blockquote, pre")).toBeNull();

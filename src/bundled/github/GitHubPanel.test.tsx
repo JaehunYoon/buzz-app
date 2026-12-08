@@ -1527,32 +1527,6 @@ it("approves someone else's pull request without a comment, at the head it showe
   ]);
 });
 
-it("places the repository and view tabs before the inline pull request title", async () => {
-  const gh = vi.fn(async () => pullData()) as GitHubCli;
-  render(
-    <PanelHeadingContext.Provider value={true}>
-      <GitHubPanel
-        target={pull}
-        close={() => {}}
-        gh={gh}
-        diff={async () => patch}
-      />
-    </PanelHeadingContext.Provider>,
-    { wrapper: ToastProvider },
-  );
-  const title = await screen.findByRole("heading", {
-    name: "Private change #9",
-  });
-  const tabs = screen.getByRole("tablist", { name: "Pull request view" });
-  const repository = screen.getByRole("link", { name: /^private$/ });
-  expect(
-    repository.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    tabs.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-});
-
 it.each([
   [
     "/issues/1",

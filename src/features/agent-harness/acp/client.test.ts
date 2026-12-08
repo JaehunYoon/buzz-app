@@ -3161,14 +3161,9 @@ describe("a turn a final send ends", () => {
     return { commit, lost, process };
   };
 
-  it("saves its resume point", async () => {
-    const { commit, process } = await ended({});
+  it("saves its resume point, keeping a resumed session's pointer", async () => {
+    const { commit, lost, process } = await ended({ resumed: true });
     expect(process.cancelled).toHaveLength(1);
-    expect(commit).toHaveBeenCalledWith(through);
-  });
-
-  it("keeps a resumed session's saved pointer", async () => {
-    const { commit, lost } = await ended({ resumed: true });
     expect(commit).toHaveBeenCalledWith(through);
     expect(lost).not.toHaveBeenCalled();
   });

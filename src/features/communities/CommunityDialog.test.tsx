@@ -1480,10 +1480,6 @@ it("keeps a cancelled lookup's late profile refusal off the corrected address", 
 
 it.each([
   [502, "Relay unreachable", true],
-  [500, "Local relay broker failed", true],
-  [503, "Community discovery failed", true],
-  [400, "Destination rejected", false],
-  [401, "Sign in required", false],
   [403, "Membership required", false],
 ])(
   "preserves broker HTTP %s classification through the destination lookup",

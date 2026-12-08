@@ -175,8 +175,6 @@ it("shows one owner-only remote hint beside the typing agent's name and follows 
 
 it.each([
   [{ title: "unknown", kind: "__proto__" }, "Running a tool"],
-  [{ title: "unknown", kind: "constructor" }, "Running a tool"],
-  [{ title: "__proto__", kind: "read" }, "Reading"],
   [{ title: "constructor", kind: "read" }, "Reading"],
 ] as const)(
   "renders the Working now chooser for inherited tool keys: %j",

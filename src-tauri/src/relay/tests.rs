@@ -3903,31 +3903,6 @@ fn general_signing_never_accepts_read_state_kind() {
     assert!(validate_event("https://relay.test", &event).is_err());
 }
 
-#[tokio::test]
-#[ignore = "local performance measurement; run with --ignored --nocapture"]
-async fn measure_preference_batch_decode() {
-    let host = IdentityHost::fixture();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let blob = serde_json::json!({"v":1,"client_id":"fixture","contexts":{"channel":now}});
-    let event = host
-        .sign_read_state("a".repeat(32), now, blob)
-        .await
-        .unwrap();
-    let events = vec![event; 16];
-    host.decode_read_state(events.clone()).await.unwrap();
-    let started = Instant::now();
-    for _ in 0..100 {
-        std::hint::black_box(host.decode_read_state(events.clone()).await.unwrap());
-    }
-    eprintln!(
-        "read-state batch: 16 slots, 100 iterations: {:?}",
-        started.elapsed()
-    );
-}
-
 #[test]
 fn upload_hash_reads_exact_bytes_from_disk() {
     let directory = tempfile::tempdir().unwrap();

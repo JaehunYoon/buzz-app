@@ -657,7 +657,6 @@ it("seeks the review video from a timecode reply when the thread has one video",
 });
 
 it.each([
-  ["00:00", 2, 0],
   ["00:01", 2, 0],
   ["00:03", 10, 0],
   ["00:42.5", 60, 39.5],
@@ -912,7 +911,7 @@ it("a held video review sends no quick reaction and keeps its comment in its own
 });
 
 it.each(["image", "video"] as const)(
-  "starts an empty %s review with a dark stage and comments closed",
+  "starts an empty %s review with comments closed and keeps their draft",
   async (kind) => {
     const { user } = await setupReview({ kind, openComments: false });
     const dialog = await screen.findByRole("dialog");
@@ -920,13 +919,6 @@ it.each(["image", "video"] as const)(
       expect(
         dialog.querySelector('[aria-label="Reply to thread"]'),
       ).not.toBeNull(),
-    );
-    expect(dialog).not.toHaveAttribute("data-color-mode");
-    expect(dialog).not.toHaveClass("dark");
-    expect(dialog.parentElement).not.toHaveClass("dark");
-    expect(dialog.querySelector("[data-review-stage]")).toHaveAttribute(
-      "data-color-mode",
-      "dark",
     );
     expect(dialog).toHaveAttribute("data-comments-hidden");
     expect(

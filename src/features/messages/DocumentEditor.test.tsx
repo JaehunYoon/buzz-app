@@ -142,14 +142,10 @@ it("shows CommonMark soft breaks as spaces in rich mode", () => {
   ).toBe("First Second");
 });
 
-it("omits Spoiler from the document formatting controls", () => {
-  mount();
-  expect(screen.queryByRole("button", { name: "Spoiler" })).toBeNull();
-});
-
 it("ignores document spoiler commands while retaining literal pipe source", () => {
   const value = "Keep ||literal|| source";
   const h = mount({}, { initialValue: value });
+  expect(screen.queryByRole("button", { name: "Spoiler" })).toBeNull();
   const input = screen.getByRole("textbox", {
     name: "Document body",
   }) as ComposerInputElement;

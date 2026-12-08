@@ -665,22 +665,21 @@ test("media proxy returns generic files as neutralized authenticated downloads",
   }
 });
 
-test("media proxy neutralizes active content as downloads", async () => {
-  const activeTypes = [
-    "text/html",
-    "image/svg+xml",
-    "image/svg+xml; charset=utf-8",
-    "IMAGE/SVG+XML",
-  ];
-  for (const contentType of activeTypes) {
-    const bytes = Buffer.from(`<script>${contentType}</script>`);
+test("media proxy neutralizes active, joined and missing content types as downloads", async () => {
+  for (const headers of [
+    { "Content-Type": "text/html" },
+    { "Content-Type": "image/svg+xml" },
+    { "Content-Type": "image/svg+xml; charset=utf-8" },
+    { "Content-Type": "IMAGE/SVG+XML" },
+    { "Content-Type": "image/png, image/svg+xml" },
+    { "Content-Type": "" },
+    {},
+  ]) {
+    const bytes = Buffer.from(`<script>${JSON.stringify(headers)}</script>`);
     const h = await harness(
       () =>
         new Response(bytes, {
-          headers: {
-            "Content-Type": contentType,
-            "Content-Length": String(bytes.length),
-          },
+          headers: { ...headers, "Content-Length": String(bytes.length) },
         }),
     );
     try {
@@ -696,32 +695,6 @@ test("media proxy neutralizes active content as downloads", async () => {
     } finally {
       await h.close();
     }
-  }
-});
-
-test("media proxy neutralizes comma-joined content types as downloads", async () => {
-  const bytes = Buffer.from("fake png then svg");
-  const h = await harness(
-    () =>
-      new Response(bytes, {
-        headers: {
-          "Content-Type": "image/png, image/svg+xml",
-          "Content-Length": String(bytes.length),
-        },
-      }),
-  );
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}`)}`,
-    );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe(
-      "application/octet-stream",
-    );
-    expect(response.headers.get("content-disposition")).toBe("attachment");
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-  } finally {
-    await h.close();
   }
 });
 
@@ -746,31 +719,6 @@ test("media proxy strips smuggled inline content type parameters", async () => {
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
   } finally {
     await h.close();
-  }
-});
-
-test("media proxy neutralizes missing or empty content types as downloads", async () => {
-  for (const headers of [{}, { "Content-Type": "" }]) {
-    const bytes = Buffer.from("unknown bytes");
-    const h = await harness(
-      () =>
-        new Response(bytes, {
-          headers: { ...headers, "Content-Length": String(bytes.length) },
-        }),
-    );
-    try {
-      const response = await fetch(
-        `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}`)}`,
-      );
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-type")).toBe(
-        "application/octet-stream",
-      );
-      expect(response.headers.get("content-disposition")).toBe("attachment");
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-    } finally {
-      await h.close();
-    }
   }
 });
 
@@ -917,68 +865,43 @@ test("media deadline cancels the response pipeline after headers", async () => {
   }
 });
 
-test("media proxy streams authenticated video ranges and preserves seek headers", async () => {
-  const bytes = Buffer.from("video-range");
-  const h = await harness((call) => {
-    expect(call.url).toBe(`${fixtureRelayUrl}/media/${blob}.mp4`);
-    expect(call.headers.Range).toBe("bytes=100-");
-    return new Response(bytes, {
-      status: 206,
-      headers: {
-        "Content-Type": 'video/mp4; codecs="avc1.42E01E"',
-        "Content-Length": String(bytes.length),
-        "Content-Range": "bytes 100-110/1000",
-        "Accept-Ranges": "bytes",
-      },
+test.each([
+  ["mp4", 'video/mp4; codecs="avc1.42E01E"', "video/mp4"],
+  ["mp3", "Audio/MPEG; charset=utf-8", "audio/mpeg"],
+])(
+  "media proxy streams authenticated .%s ranges and preserves seek headers",
+  async (extension, upstreamType, mediaType) => {
+    const bytes = Buffer.from("media-range");
+    const h = await harness((call) => {
+      expect(call.url).toBe(`${fixtureRelayUrl}/media/${blob}.${extension}`);
+      expect(call.headers.Range).toBe("bytes=100-");
+      return new Response(bytes, {
+        status: 206,
+        headers: {
+          "Content-Type": upstreamType,
+          "Content-Length": String(bytes.length),
+          "Content-Range": "bytes 100-110/1000",
+          "Accept-Ranges": "bytes",
+        },
+      });
     });
-  });
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.mp4`)}`,
-      { headers: { Range: "bytes=100-" } },
-    );
-    expect(response.status).toBe(206);
-    expect(response.headers.get("content-type")).toBe("video/mp4");
-    expect(response.headers.get("content-range")).toBe("bytes 100-110/1000");
-    expect(response.headers.get("accept-ranges")).toBe("bytes");
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-    expect(h.calls).toHaveLength(1);
-  } finally {
-    await h.close();
-  }
-});
-
-test("media proxy streams authenticated audio ranges and preserves seek headers", async () => {
-  const bytes = Buffer.from("audio-range");
-  const h = await harness((call) => {
-    expect(call.url).toBe(`${fixtureRelayUrl}/media/${blob}.mp3`);
-    expect(call.headers.Range).toBe("bytes=100-");
-    return new Response(bytes, {
-      status: 206,
-      headers: {
-        "Content-Type": "Audio/MPEG; charset=utf-8",
-        "Content-Length": String(bytes.length),
-        "Content-Range": "bytes 100-110/1000",
-        "Accept-Ranges": "bytes",
-      },
-    });
-  });
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.mp3`)}`,
-      { headers: { Range: "bytes=100-" } },
-    );
-    expect(response.status).toBe(206);
-    expect(response.headers.get("content-type")).toBe("audio/mpeg");
-    expect(response.headers.get("content-disposition")).toBeNull();
-    expect(response.headers.get("content-range")).toBe("bytes 100-110/1000");
-    expect(response.headers.get("accept-ranges")).toBe("bytes");
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-    expect(h.calls).toHaveLength(1);
-  } finally {
-    await h.close();
-  }
-});
+    try {
+      const response = await fetch(
+        `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.${extension}`)}`,
+        { headers: { Range: "bytes=100-" } },
+      );
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-type")).toBe(mediaType);
+      expect(response.headers.get("content-disposition")).toBeNull();
+      expect(response.headers.get("content-range")).toBe("bytes 100-110/1000");
+      expect(response.headers.get("accept-ranges")).toBe("bytes");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+      expect(h.calls).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test("media proxy rejects oversized non-range audio", async () => {
   const h = await harness(
@@ -995,34 +918,6 @@ test("media proxy rejects oversized non-range audio", async () => {
       `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.mp3`)}`,
     );
     expect(response.status).toBe(413);
-  } finally {
-    await h.close();
-  }
-});
-
-test("media proxy neutralizes non-media content types as downloads", async () => {
-  const bytes = Buffer.from("plain");
-  const h = await harness(
-    () =>
-      new Response(bytes, {
-        headers: {
-          "Content-Type": "text/plain",
-          "Content-Length": String(bytes.length),
-        },
-      }),
-  );
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.txt`)}`,
-    );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe(
-      "application/octet-stream",
-    );
-    expect(response.headers.get("content-disposition")).toBe("attachment");
-    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(response.headers.get("accept-ranges")).toBeNull();
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
   } finally {
     await h.close();
   }

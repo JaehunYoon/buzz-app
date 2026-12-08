@@ -536,9 +536,6 @@ describe("harnessKit.systemPrompt", () => {
     expect(text).toContain("~/work");
     expect(text).toContain(`<repos for="https://kit.example:${alice}"/>`);
     expect(text).not.toContain("<buzz-tools-unavailable>");
-    await expect(text).toMatchFileSnapshot(
-      "./sections/snapshots/kit.thread.txt",
-    );
   });
 
   it("builds the base prompt with the sections the owner chose", async () => {

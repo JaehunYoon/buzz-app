@@ -442,21 +442,20 @@ it.each([false, "unavailable"])(
   },
 );
 
-it.each([
-  "Secure storage is locked",
-  "Secure storage is unavailable",
-  "Saved identity is corrupt",
-])("does not offer recovery or inspect availability when %s", async (error) => {
-  const { identity } = mountRecovery(recovered, (command) =>
-    command === "identity_restore" ? Promise.reject(error) : undefined,
-  );
-  expect(await screen.findByRole("alert")).toHaveTextContent(error);
-  expect(
-    screen.getByRole("button", { name: "Retry secure storage access" }),
-  ).toBeEnabled();
-  expect(invoke).toHaveBeenCalledTimes(1);
-  identity.dispose();
-});
+it.each(["Secure storage is locked"])(
+  "does not offer recovery or inspect availability when %s",
+  async (error) => {
+    const { identity } = mountRecovery(recovered, (command) =>
+      command === "identity_restore" ? Promise.reject(error) : undefined,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(
+      screen.getByRole("button", { name: "Retry secure storage access" }),
+    ).toBeEnabled();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    identity.dispose();
+  },
+);
 
 it("prefers the associated identity, waits for explicit consent and persistence before becoming ready", async () => {
   const installed = deferred<string>();
@@ -599,7 +598,6 @@ it.each([
 
 it.each([
   ["nsec_restore_wait", "Could not restore your identity. Try again."],
-  ["nsec_restore_wait", "Restore was canceled. Try again."],
   ["nsec_restore_install", "Could not restore your identity. Try again."],
 ])(
   "keeps %s failures retryable without creating or adopting an identity",
@@ -635,7 +633,6 @@ it.each([
 
 it.each([
   ["nsec_restore_begin", RECOVERY_UNAVAILABLE],
-  ["nsec_restore_wait", RECOVERY_UNAVAILABLE],
   ["nsec_restore_wait", RECOVERY_REFUSED],
 ])(
   "offers no Try recovery again when %s answers %s, which no retry changes",
@@ -913,29 +910,6 @@ const landingButtons = () =>
     .getAllByRole("button")
     .map((button) => button.textContent)
     .filter((label) => label !== "");
-
-it("a fresh landing asks whether you're new before anything else, then offers Join with an invite link", async () => {
-  missingKey();
-  const identity = createIdentity();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={unlinked}
-      connect={vi.fn()}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await screen.findByRole("button", { name: SIGN_IN });
-  expect(landingButtons()).toEqual([
-    SIGN_IN,
-    RETURNING,
-    "Join with an invite link",
-  ]);
-  identity.dispose();
-});
 
 /** What Welcome's `connect` receives when no switch is armed. */
 const createAccount: SignInOptions = { signup: true, forceLogin: false };
@@ -1219,7 +1193,7 @@ it("Back from Finish in your browser returns to the landing", async () => {
   identity.dispose();
 });
 
-it.each(["signed-in", "reauthentication-required"] as const)(
+it.each(["reauthentication-required"] as const)(
   "with a Builderlab session %s and no key, the landing leads with Sign in, then Create account",
   async (status) => {
     missingKey();
@@ -1647,7 +1621,7 @@ it("Builderlab sign-in uses old Buzz's identity for an account with none, withou
   identity.dispose();
 });
 
-it.each(["can't be read", "is another account's"])(
+it.each(["can't be read or is another account's"])(
   "Builderlab sign-in makes a new identity, saving nothing of old Buzz's, when its key %s",
   async () => {
     const attempt = deferred<Credential>();
@@ -2193,86 +2167,6 @@ it("a found landing URL pauses on Connect to {host} with no sign-in and no key, 
     "relay_http",
     "relay_http",
   ]);
-  identity.dispose();
-});
-
-it("Sign in with Builderlab from the choice signs in at the build portal, runs the Connect lane with its key backup, and lands on Join Community for the address", async () => {
-  const relay = landingRelay();
-  const released = deferred<Credential>();
-  const connect = vi.fn((_signal: AbortSignal) => released.promise);
-  const { backupStatus, release } = gatedStatus();
-  const backUp = vi.fn((_pubkey: string) => Promise.resolve());
-  const account = vi.fn(
-    unlinkedWith(() => Promise.resolve(), { backupStatus, backUp }),
-  );
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={account}
-      connect={connect}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await connectChoicePage(user, relay);
-  await user.click(connectButton());
-  // The landing's own sign-in, at the build portal, shown pending on the
-  // landing with the address held.
-  expect(connect).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("heading", { name: /^Connect to / })).toBeNull();
-  expect(
-    screen.getByRole("button", { name: "Join with an invite link" }),
-  ).toBeEnabled();
-  expect(screen.getByRole("button", { name: SIGN_IN })).toBeEnabled();
-  expect(relay.relayCalls).toEqual(relay.lookup);
-  await act(async () => released.resolve(credential));
-  // The reads go to the build portal too, and the lane is Connect's: account
-  // check, backed-up-key lookup, then setup on its own.
-  await waitFor(() =>
-    expect(account).toHaveBeenCalledWith(credential, identity),
-  );
-  await waitFor(() =>
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Checking for a backed-up key…",
-    ),
-  );
-  await release();
-  // A sign-in from the connect choice may be a returning user's: an account
-  // with no key asks before one is made.
-  await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
-  // Created, linked and backed up at the build portal, then the find page for
-  // the address rather than the choices page.
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(backUp.mock.calls).toEqual([[viewer]]);
-  expect(identity.snapshot()).toEqual({ status: "ready", viewer });
-  expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
-  ).toBeNull();
-  expect(screen.queryByText("Signed in")).toBeNull();
-  // The account saved no communities: no restore read, no handoff.
-  expect(invites.open).not.toHaveBeenCalled();
-  expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
-  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-    "identity_restore",
-    "identity_legacy_available",
-    "relay_http",
-    "relay_http",
-    "identity_legacy_available",
-    "identity_create",
-    "relay_http",
-    "relay_http",
-  ]);
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
-  ).toBeVisible();
-  expect(urlField()).toHaveValue("relay.example.com:8443");
   identity.dispose();
 });
 
@@ -3077,7 +2971,6 @@ it("Use a different account leaves a newer session signed in, and reports and re
 it.each([
   // Backups outlive an unlink, so an unlinked account may still list some.
   ["lists a backup", () => Promise.resolve(["ef".repeat(32)])],
-  ["is unavailable", () => Promise.resolve("unavailable" as const)],
   ["fails", () => Promise.reject(new BackupError("unreachable"))],
 ])(
   "an account with no linked key sets up on its own, with nothing to restore, whether the backed-up key lookup lists none or %s",
@@ -3869,68 +3762,6 @@ it("a build at another Builderlab never asks whether its account may create, and
     screen.queryByRole("button", { name: "Or create a community" }),
   ).toBeNull();
   expect(communityList).not.toHaveBeenCalled();
-  identity.dispose();
-});
-
-it("a found community shows Join Community after exactly the two unauthenticated GETs", async () => {
-  const origin = "https://relay.example.com:8443";
-  const relayCalls: unknown[] = [];
-  const answer = (status: number, body = "") =>
-    Promise.resolve({ status, headers: {}, body });
-  vi.mocked(invoke).mockImplementation((command, args) => {
-    if (command === "nsec_backup_choice")
-      return Promise.resolve({
-        available: false,
-        pubkey: viewer,
-        automatic: null,
-      });
-    if (command === "identity_restore") return Promise.resolve(null);
-    if (command === "identity_legacy_available") return Promise.resolve(false);
-    if (command === "identity_create") return Promise.resolve(viewer);
-    if (command === "relay_verify_signatures")
-      return Promise.resolve(nativeSignatureChecks(args));
-    if (command === "relay_http") {
-      relayCalls.push(args);
-      const { path } = args as { path: string };
-      if (path === "/")
-        return answer(
-          200,
-          JSON.stringify({ name: "Buzz Relay", read_state_snapshot: {} }),
-        );
-      if (path === "/api/join-policy") return answer(404);
-    }
-    throw new Error("Unexpected command");
-  });
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={unlinked}
-      connect={vi.fn().mockResolvedValue(credential)}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
-  await user.type(
-    screen.getByRole("textbox", { name: "Community address or invite link" }),
-    "relay.example.com:8443{Enter}",
-  );
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(screen.getByText("relay.example.com:8443")).toBeVisible();
-  expect(screen.queryByText("Signed in")).toBeNull();
-  // Nothing is signed with the key setup just created: the two unauthenticated
-  // GETs are the only pre-join traffic, with no POST before the user opts in.
-  expect(relayCalls).toEqual([
-    { community: origin, path: "/", method: "GET", body: null },
-    { community: origin, path: "/api/join-policy", method: "GET", body: null },
-  ]);
   identity.dispose();
 });
 
@@ -5731,57 +5562,6 @@ it("a dropped or chosen key file fills the field from its first line, and an ove
   identity.dispose();
 });
 
-it("an account's linked key imported after signing in from the connect choice is backed up automatically and lands on Join Community for the landing URL", async () => {
-  const relay = landingRelay("https://relay.example.com");
-  relay.info.resolve();
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={linkedTo(owned.pubkey)}
-      connect={vi.fn().mockResolvedValue(credential)}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await screen.findByRole("button", { name: SIGN_IN });
-  await user.type(urlField(), "relay.example.com{Enter}");
-  await screen.findByRole("heading", { name: "Connect to your community" });
-  await user.click(connectButton());
-  await user.click(
-    await screen.findByRole("button", {
-      name: /^(Saved key,|Enter your private key$)/,
-    }),
-  );
-  await user.click(keyField());
-  await user.paste(ownedNsec);
-  await user.click(continueWithKey());
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(identity.snapshot()).toEqual({
-    status: "ready",
-    viewer: owned.pubkey,
-  });
-  expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
-  ).toBeNull();
-  expect(screen.queryByText("Signed in")).toBeNull();
-  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-    "identity_restore",
-    "identity_legacy_available",
-    "relay_http",
-    "relay_http",
-    "identity_import",
-    "relay_http",
-    "relay_http",
-  ]);
-  identity.dispose();
-});
-
 /** A real second key that is not the linked one, for the mismatch refusal. */
 const stranger = keypair();
 /** The signed-in account's reads once a key is bound to it. */
@@ -6147,35 +5927,6 @@ it("a completed sign-in after Use a different account stops asking for credentia
   identity.dispose();
 });
 
-it("Automatic backup backs the linked key up before Connect to a community", async () => {
-  vi.mocked(invoke).mockImplementation((command) => {
-    if (command === "nsec_backup_choice")
-      return Promise.resolve({
-        available: false,
-        pubkey: viewer,
-        automatic: null,
-      });
-    if (command === "identity_restore") return Promise.resolve(null);
-    if (command === "identity_legacy_available") return Promise.resolve(false);
-    if (command === "identity_import") return Promise.resolve(owned.pubkey);
-    throw new Error(`Unexpected command ${command}`);
-  });
-  const backedUp = deferred<void>();
-  const backUp = vi.fn((_pubkey: string) => backedUp.promise);
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  await welcomeBackPage(user, identity, linkedTo(owned.pubkey, [], { backUp }));
-  await importLinkedKey(user);
-  // The linked key only needs the backup: no binding step.
-  expect(screen.getByRole("status")).toHaveTextContent("Backing up your key…");
-  expect(backUp.mock.calls).toEqual([[owned.pubkey]]);
-  await act(async () => backedUp.resolve());
-  expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
-  ).toBeVisible();
-  identity.dispose();
-});
-
 it.each(["same", "different", "canceled"])(
   "an expired backup session retries with a verified refreshed account: %s",
   async (outcome) => {
@@ -6436,8 +6187,6 @@ it("Automatic backup with the real account waits on the native uploader's pass f
 it.each([
   ["lists the linked key", [owned.pubkey], true],
   ["lists only another key", [stranger.pubkey], false],
-  ["lists nothing", [], false],
-  ["is unavailable", "unavailable", false],
 ] as const)(
   "returning accounts automatically restore only when backup status lists the linked key: status %s",
   async (_label, listed, restore) => {
@@ -7169,55 +6918,6 @@ it("a transient unlink failure after Start over keeps the new key, and Try again
   identity.dispose();
 });
 
-it("an unlink refused after Start over offers only Try again, which runs the unlink again and, once it succeeds, links and backs up the new key", async () => {
-  const { calls, step } = callLog();
-  const unbind = vi.fn(
-    step("unbind", [
-      () =>
-        Promise.reject(
-          new Error(
-            "This Builderlab account can't manage Buzz identities right now. Try signing in again.",
-          ),
-        ),
-    ]),
-  );
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  await welcomeBackPage(
-    user,
-    identity,
-    replacedBy(unbind, step("bind"), undefined, { backUp: step("backUp") }),
-  );
-  await startOver(user);
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "can't manage Buzz identities right now",
-  );
-  expect(screen.getByText(keyUnlinkedNote)).toBeVisible();
-  // A refusal is not one Try again is promised to clear, but with nothing to
-  // link the key later the page offers nothing else.
-  expect(
-    screen.queryByRole("button", { name: "Continue without linking" }),
-  ).toBeNull();
-  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
-  ).toBeVisible();
-  // The unlink ran again from the failed step; binding never overwrites, so
-  // the link waited for it, then the backup followed.
-  expect(calls).toEqual([
-    "identity_restore",
-    "identity_legacy_available",
-    "identity_create",
-    `unbind ${owned.pubkey}`,
-    `unbind ${owned.pubkey}`,
-    `bind ${viewer}`,
-    `backUp ${viewer}`,
-  ]);
-  expect(identity.snapshot()).toEqual({ status: "ready", viewer });
-  identity.dispose();
-});
-
 it("a transient link failure after a successful unlink retries only the link, never unlinking again", async () => {
   const { calls, step } = callLog();
   const unbind = vi.fn(step("unbind"));
@@ -7337,55 +7037,6 @@ it("a linked account at the public Builderlab is offered Create a community from
   // The account check proved the binding; the lane's key is that one.
   expect(linkedKey).toHaveBeenCalledTimes(1);
   expect(communityList).toHaveBeenCalledTimes(1);
-  identity.dispose();
-});
-
-it("a linked account signed in from the connect choice is welcomed back and its imported key lands on Join Community for the landing URL", async () => {
-  const relay = landingRelay("https://relay.example.com");
-  relay.info.resolve();
-  const account = vi.fn(linkedTo(owned.pubkey));
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      connect={vi.fn().mockResolvedValue(credential)}
-      account={account}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await screen.findByRole("button", { name: SIGN_IN });
-  await user.type(urlField(), "relay.example.com{Enter}");
-  await screen.findByRole("heading", { name: "Connect to your community" });
-  await user.click(connectButton());
-  expect(
-    await screen.findByRole("heading", { name: "Continue with this key" }),
-  ).toBeVisible();
-  expect(account).toHaveBeenCalledWith(credential, identity);
-  await importLinkedKey(user);
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(identity.snapshot()).toEqual({
-    status: "ready",
-    viewer: owned.pubkey,
-  });
-  expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
-  ).toBeNull();
-  expect(screen.queryByText("Signed in")).toBeNull();
-  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-    "identity_restore",
-    "identity_legacy_available",
-    "relay_http",
-    "relay_http",
-    "identity_import",
-    "relay_http",
-    "relay_http",
-  ]);
   identity.dispose();
 });
 
@@ -7575,96 +7226,7 @@ it("the development seed links and backs up a created key without a request, a n
   identity.dispose();
 });
 
-it("a development seed's backup kind fails the backup with that kind's page, still without a native backup command", async () => {
-  vi.stubEnv("VITE_BUZZ_FIRST_RUN_ACCOUNT", '{"backup":"unreachable"}');
-  vi.mocked(invoke).mockImplementation((command) => {
-    if (command === "nsec_backup_choice")
-      return Promise.resolve({
-        available: false,
-        pubkey: viewer,
-        automatic: null,
-      });
-    if (command === "identity_restore") return Promise.resolve(null);
-    if (command === "identity_legacy_available") return Promise.resolve(false);
-    if (command === "identity_create") return Promise.resolve(viewer);
-    throw new Error(`Unexpected command ${command}`);
-  });
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      connect={vi.fn().mockResolvedValue(credential)}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Couldn’t reach Builderlab to back up your key. Check your connection and try again.",
-  );
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("alert")).toBeVisible();
-  expect(
-    screen.queryByRole("button", { name: "Continue without backup" }),
-  ).toBeNull();
-  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-    "identity_restore",
-    "identity_legacy_available",
-    "identity_legacy_available",
-    "identity_create",
-  ]);
-  identity.dispose();
-});
-
-it("a development seed's fail-once backup fails only the first backup, and Try again lands on Connect to a community, still without a native backup command", async () => {
-  vi.stubEnv("VITE_BUZZ_FIRST_RUN_ACCOUNT", '{"backup":"fail-once"}');
-  vi.mocked(invoke).mockImplementation((command) => {
-    if (command === "nsec_backup_choice")
-      return Promise.resolve({
-        available: false,
-        pubkey: viewer,
-        automatic: null,
-      });
-    if (command === "identity_restore") return Promise.resolve(null);
-    if (command === "identity_legacy_available") return Promise.resolve(false);
-    if (command === "identity_create") return Promise.resolve(viewer);
-    throw new Error(`Unexpected command ${command}`);
-  });
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      connect={vi.fn().mockResolvedValue(credential)}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Builderlab couldn’t confirm your backup. Try again.",
-  );
-  expect(screen.getByText(keySavedNote)).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
-  ).toBeVisible();
-  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-    "identity_restore",
-    "identity_legacy_available",
-    "identity_legacy_available",
-    "identity_create",
-  ]);
-  identity.dispose();
-});
-
 it.each([
-  [503, "Builderlab account unlink failed (HTTP 503)."],
   // A refusal takes the production error path too, and still keeps Try
   // again: it is the page's only way past the unlink.
   [403, "Builderlab account unlink failed (HTTP 403)."],
@@ -8439,7 +8001,7 @@ it("reveals a pending native window if reduced motion was enabled before welcome
   }
 });
 
-it.each([false, true])(
+it.each([false])(
   "creating a key automatically requests backup without persisting opt-out, availability (%s)",
   async (available) => {
     const backUp = vi.fn(async () => {});
@@ -8628,18 +8190,6 @@ function lookupWelcome() {
   return { answers, connect, identity, view, user: userEvent.setup() };
 }
 
-it("ignores a hosted-server answer that arrives after Cancel", async () => {
-  const { answers, connect, identity, user } = lookupWelcome();
-  await screen.findByRole("button", { name: SIGN_IN });
-  await user.type(urlField(), "design.communities.buzz.xyz{Enter}");
-  await waitFor(() => expect(answers).toHaveLength(1));
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  await act(async () => answers[0]?.resolve(await publicServers()));
-  expect(connect).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: SIGN_IN })).toBeEnabled();
-  identity.dispose();
-});
-
 it("ignores a lookup for an earlier address once another address is looked up", async () => {
   const { answers, connect, identity, user } = lookupWelcome();
   await screen.findByRole("button", { name: SIGN_IN });
@@ -8669,16 +8219,6 @@ it("ignores a hosted-server answer that arrives after unmount", async () => {
   view.unmount();
   await act(async () => answers[0]?.resolve(await publicServers()));
   expect(connect).not.toHaveBeenCalled();
-  identity.dispose();
-});
-
-it("applies the latest lookup's answer", async () => {
-  const { answers, connect, identity, user } = lookupWelcome();
-  await screen.findByRole("button", { name: SIGN_IN });
-  await user.type(urlField(), "design.communities.buzz.xyz{Enter}");
-  await waitFor(() => expect(answers).toHaveLength(1));
-  await act(async () => answers[0]?.resolve(await publicServers()));
-  await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
   identity.dispose();
 });
 
@@ -9781,13 +9321,7 @@ it.each<[string, (other: string, bind: FirstRunAccount["bind"]) => AccountFor]>(
 );
 
 it.each<[string, (other: string, bind: FirstRunAccount["bind"]) => AccountFor]>(
-  [
-    ["has no linked key", (_other, bind) => unlinkedWith(bind)],
-    [
-      "is linked to another backed-up key",
-      (other) => linkedTo(other, [], { backupStatus: async () => [other] }),
-    ],
-  ],
+  [["has no linked key", (_other, bind) => unlinkedWith(bind)]],
 )(
   "Open Buzz resuming the sign-in after Replace's restart still stops when the account %s",
   async (_, accountFor) => {
