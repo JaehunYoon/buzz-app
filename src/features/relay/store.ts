@@ -213,6 +213,11 @@ const sameKeys = (a?: readonly string[], b?: readonly string[]) =>
     (a ?? []).every((key, index) => key === b?.[index]));
 /** Relay page size, separate from discovery's retained-entry budget. */
 const DISCOVERY_LIMIT = 500;
+/** After a stream drop, each batch re-reading the saved metadata of public
+ * previews the viewer has not joined waits a uniform random time up to this.
+ * Joined channels are read first, without waiting, so a fleet that reconnects
+ * at once spreads its preview reads instead of sending them all together. */
+export const PREVIEW_METADATA_SPREAD_MS = 30_000;
 /** Channels one creator-proof filter names. Each has one creation, so a limit
  * of twice this, the relay's maximum, leaves room for strays; a filter that
  * reaches it proves only the channels whose creation arrived. */
@@ -465,6 +470,8 @@ export function createChannelStore(
    * confirmation owed to the next discovery, as a failed roster read would. */
   let confirmingMetadata = false,
     metadataOwed = false;
+  /** The running `confirmMetadata` pass, which a new drop supersedes. */
+  let confirmController: AbortController | undefined;
   const checkedMetadata = new Set<string>();
   const heads = new ByteLru<Head>(maxHeads, maxHeadBytes);
   const windows = new Map<string, WindowState>();
@@ -2621,6 +2628,116 @@ export function createChannelStore(
         listed.add(tag(event, "d") ?? "");
     return ids.filter((id) => !listed.has(id));
   }
+  /** Reads again the metadata still unconfirmed, as after a continuous
+   * resume that skips the roster read and so the discovery that would, or
+   * after a discovery that left previews to it. In discovery's bounded
+   * batches, joined channels first; each batch of previews waits up to
+   * `PREVIEW_METADATA_SPREAD_MS`. One that does not finish, failed or
+   * cancelled, owes a discovery (`rosterOwed`), which recovery and Retry
+   * dispatch within the relay's cooldown. */
+  async function confirmMetadata() {
+    if (
+      disposed ||
+      !transport ||
+      !discovery ||
+      options.cachedOnly ||
+      confirmingMetadata ||
+      listBusy
+    )
+      return;
+    const ids = [...pendingMetadata].filter(authorized);
+    if (!ids.length) return;
+    const joined = ids.filter((id) => discovery.authorized(id));
+    const previews = ids.filter((id) => !discovery.authorized(id));
+    const batches: { batch: string[]; paced: boolean }[] = [];
+    for (const [list, paced] of [
+      [joined, false],
+      [previews, true],
+    ] as const)
+      for (let offset = 0; offset < list.length; offset += DISCOVERY_LIMIT)
+        batches.push({
+          batch: list.slice(offset, offset + DISCOVERY_LIMIT),
+          paced,
+        });
+    const generation = epoch;
+    const controller = new AbortController();
+    controllers.add(controller);
+    confirmController = controller;
+    confirmingMetadata = true;
+    let finished = false;
+    const omittedPreviews = new Map<string, OmittedPreview>();
+    try {
+      for (const { batch, paced } of batches) {
+        if (paced)
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(
+              resolve,
+              Math.random() * PREVIEW_METADATA_SPREAD_MS,
+            );
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(controller.signal.reason);
+              },
+              { once: true },
+            );
+          });
+        if (disposed || generation !== epoch) return;
+        const versions = new Map(
+          batch.map((id) => [id, discovery.metadataVersion(id)]),
+        );
+        const observedAt = now();
+        const metadata = await transport.read(
+          [
+            {
+              kinds: [39000],
+              authors: [transport.relayAuthor],
+              "#d": batch,
+              limit: DISCOVERY_LIMIT,
+            },
+          ],
+          { signal: controller.signal, priority: "background", fresh: true },
+        );
+        if (disposed || generation !== epoch) return;
+        applyDiscovery(metadata);
+        for (const id of batch)
+          if (
+            !discovery.authorized(id) &&
+            omittedPreview(id, metadata, versions)
+          )
+            omittedPreviews.set(id, {
+              version: versions.get(id),
+              observedAt,
+            });
+      }
+      finished = true;
+      denyOmitted(omittedPreviews);
+    } catch (error) {
+      if (
+        !disposed &&
+        generation === epoch &&
+        error instanceof ReadError &&
+        error.retryAfterMs !== undefined
+      )
+        listRetryAt = performance.now() + error.retryAfterMs;
+    } finally {
+      controllers.delete(controller);
+      const superseded = confirmController !== controller;
+      if (!superseded) {
+        confirmController = undefined;
+        confirmingMetadata = false;
+      }
+      // A revocation elsewhere cancels this read too, but not the need.
+      if (
+        !finished &&
+        !superseded &&
+        !disposed &&
+        [...pendingMetadata].some(authorized)
+      )
+        metadataOwed = true;
+    }
+  }
   /** Apply roster authority as soon as it succeeds; names are a separate,
    * optional read and cannot delay revocation or overwrite newer live grants. */
   async function discover(force = false, strong = false) {
@@ -2687,6 +2804,7 @@ export function createChannelStore(
      * denied only once every batch has been read. */
     const omittedPreviews = new Map<string, OmittedPreview>();
     let metadataRead = false;
+    let deferredPreviews = false;
     try {
       const ids = new Set<string>();
       let scannedBytes = 0;
@@ -2886,9 +3004,11 @@ export function createChannelStore(
       }
       // Saved metadata of a channel the viewer has not joined, as a public
       // preview's, is read again here too: the roster read never returns it.
+      // After a drop, `confirmMetadata` reads it once this pass ends, paced.
       const outsideRoster = [...pendingMetadata].filter(
         (id) => !ids.has(id) && authorized(id),
       );
+      deferredPreviews = streamDrops > 0 && outsideRoster.length > 0;
       const wanted = [
         ...[...ids].filter(
           (id) =>
@@ -2896,7 +3016,7 @@ export function createChannelStore(
             !named.has(id) &&
             (force || pendingMetadata.has(id) || !discovery.named(id)),
         ),
-        ...outsideRoster,
+        ...(deferredPreviews ? [] : outsideRoster),
       ];
       generation = epoch;
       readingRoster = false;
@@ -3023,6 +3143,8 @@ export function createChannelStore(
         if (metadataRead) denyOmitted(omittedPreviews);
         if (again) void discover(true);
         else transport.rosterChanged?.();
+        if (deferredPreviews && outcome.state === "verified" && !again)
+          void confirmMetadata();
         if (outcome.state === "verified")
           for (const id of windows.keys()) revalidateCached(id);
       }
@@ -5123,6 +5245,12 @@ export function createChannelStore(
      * `confirmMetadata` reads it again. */
     staleMetadata() {
       if (disposed || !transport || !discovery) return;
+      // A pass reading for an earlier drop ends; this drop's resume reads.
+      if (confirmController) {
+        confirmController.abort();
+        confirmController = undefined;
+        confirmingMetadata = false;
+      }
       let changed = false;
       for (const id of discovery.metadataIds())
         if (authorized(id) && !pendingMetadata.has(id)) {
@@ -5131,78 +5259,7 @@ export function createChannelStore(
         }
       if (changed) setList(list, true);
     },
-    /** Reads again the metadata still unconfirmed, as after a continuous
-     * resume that skips the roster read and so the discovery that would. In
-     * discovery's bounded batches, beside a discovery already reading it.
-     * One that does not finish, failed or cancelled, owes a discovery
-     * (`rosterOwed`), which recovery and Retry dispatch within the relay's
-     * cooldown. */
-    async confirmMetadata() {
-      if (
-        disposed ||
-        !transport ||
-        !discovery ||
-        options.cachedOnly ||
-        confirmingMetadata ||
-        listBusy
-      )
-        return;
-      const ids = [...pendingMetadata].filter(authorized);
-      if (!ids.length) return;
-      const generation = epoch;
-      const controller = new AbortController();
-      controllers.add(controller);
-      confirmingMetadata = true;
-      let finished = false;
-      const omittedPreviews = new Map<string, OmittedPreview>();
-      try {
-        for (let offset = 0; offset < ids.length; offset += DISCOVERY_LIMIT) {
-          const batch = ids.slice(offset, offset + DISCOVERY_LIMIT);
-          const versions = new Map(
-            batch.map((id) => [id, discovery.metadataVersion(id)]),
-          );
-          const observedAt = now();
-          const metadata = await transport.read(
-            [
-              {
-                kinds: [39000],
-                authors: [transport.relayAuthor],
-                "#d": batch,
-                limit: DISCOVERY_LIMIT,
-              },
-            ],
-            { signal: controller.signal, priority: "background", fresh: true },
-          );
-          if (disposed || generation !== epoch) return;
-          applyDiscovery(metadata);
-          for (const id of batch)
-            if (
-              !discovery.authorized(id) &&
-              omittedPreview(id, metadata, versions)
-            )
-              omittedPreviews.set(id, {
-                version: versions.get(id),
-                observedAt,
-              });
-        }
-        finished = true;
-        denyOmitted(omittedPreviews);
-      } catch (error) {
-        if (
-          !disposed &&
-          generation === epoch &&
-          error instanceof ReadError &&
-          error.retryAfterMs !== undefined
-        )
-          listRetryAt = performance.now() + error.retryAfterMs;
-      } finally {
-        controllers.delete(controller);
-        confirmingMetadata = false;
-        // A revocation elsewhere cancels this read too, but not the need.
-        if (!finished && !disposed && [...pendingMetadata].some(authorized))
-          metadataOwed = true;
-      }
-    },
+    confirmMetadata,
     /** A disconnected stream invalidates a head's freshness lease, not its content.
      * Inactive cached heads will revalidate when demanded, without an all-roster read.
      * The session drops its queued catch-ups with the stream, so an empty window

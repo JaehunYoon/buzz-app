@@ -10,7 +10,11 @@ const viewer = keypair(),
 const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
   for (const owner of owners.splice(0)) owner.dispose();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
+/** The previews' re-read after a drop then waits no time before each batch. */
+const unpaced = () => vi.spyOn(Math, "random").mockReturnValue(0);
 const OPEN = "33333333-3333-4333-8333-333333333333";
 const CLOSED = "44444444-4444-4444-8444-444444444444";
 
@@ -1161,6 +1165,7 @@ it("keeps the agents-only mark another agents' read set on a channel whose queue
 });
 
 it("counts a public preview's metadata as only saved from a stream drop until discovery reads it again, though the viewer has not joined", async () => {
+  unpaced();
   const h = harness();
   const summary = () => h.owner.session.channels.get?.(OPEN);
   const lookup = () =>
@@ -1396,6 +1401,7 @@ it.each(["loading", "error"] as const)(
 );
 
 it("stops counting an attended preview's saved grant once a read after a drop omits it, and hears it once a later lookup finds it public again", async () => {
+  unpaced();
   for (const continuous of [false, true]) {
     const h = harness();
     const summary = () => h.owner.session.channels.get?.(OPEN);
@@ -1445,28 +1451,18 @@ it("stops counting an attended preview's saved grant once a read after a drop om
 });
 
 it("keeps an attended preview that newer metadata or a membership reaches while a later batch of the read after a drop is in flight", async () => {
-  // The viewer joins enough channels that a confirmation needs two batches.
+  unpaced();
+  // Enough other public previews that a confirmation needs two batches.
   // Signed once: the two cases share them.
-  const joined = Array.from({ length: 500 }, (_, i) => {
+  const previews = Array.from({ length: 500 }, (_, i) => {
     const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
-    return [
-      signed(relay, {
-        kind: 39000,
-        content: "",
-        created_at: 10,
-        tags: [["d", id], ["name", id.slice(-4)], ["public"]],
-      }),
-      signed(relay, {
-        kind: 39002,
-        content: "",
-        created_at: 10,
-        tags: [
-          ["d", id],
-          ["p", viewer.pubkey],
-        ],
-      }),
-    ];
-  }).flat() as RelayEvent[];
+    return signed(relay, {
+      kind: 39000,
+      content: "",
+      created_at: 10,
+      tags: [["d", id], ["name", id.slice(-4)], ["public"]],
+    });
+  }) as RelayEvent[];
   for (const arrival of ["metadata", "membership"] as const) {
     const h = harness();
     const summary = () => h.owner.session.channels.get?.(OPEN);
@@ -1489,7 +1485,7 @@ it("keeps an attended preview that newer metadata or a membership reaches while 
       ?.respond(channel(OPEN, "public") as RelayEvent[]);
     await vi.waitFor(() => expect(summary()?.visibility).toBe("public"));
     // The preview, saved first, is in the first batch.
-    h.receive(joined);
+    h.receive(previews);
     await flush();
     while (live(() => true) !== -1)
       h.wire.pending
@@ -1536,4 +1532,88 @@ it("keeps an attended preview that newer metadata or a membership reaches while 
     stop();
     h.owner.dispose();
   }
-}, 15_000); // This case signs and applies 1,000 relay events.
+}, 15_000); // This case signs and applies 500 relay events.
+
+it("reads joined channels' metadata at once after a drop and spreads the previews' batches, again after a second drop", async () => {
+  const h = harness();
+  const id = (prefix: string, i: number) =>
+    `${prefix}-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const meta = (d: string) =>
+    signed(relay, {
+      kind: 39000,
+      content: "",
+      created_at: 10,
+      tags: [["d", d], ["name", d.slice(-4)], ["public"]],
+    });
+  // A large roster: 300 joined channels and 1,000 public previews.
+  const joined = Array.from({ length: 300 }, (_, i) => id("11111111", i));
+  const previews = Array.from({ length: 1000 }, (_, i) => id("22222222", i));
+  const metadata = new Map(
+    [...joined, ...previews].map((d) => [d, meta(d) as RelayEvent]),
+  );
+  const rosters = joined.map(
+    (d) =>
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        created_at: 10,
+        tags: [
+          ["d", d],
+          ["p", viewer.pubkey],
+        ],
+      }) as RelayEvent,
+  );
+  const live = () =>
+    h.wire.pending.filter(
+      (entry) =>
+        !entry.signal?.aborted &&
+        entry.filters.some((filter) => filter["#d"]?.length),
+    );
+  /** Answers every metadata read the relay gets within `ms`, as it arrives. */
+  const answered = async (ms: number) => {
+    const reads: string[][] = [];
+    for (let elapsed = 0; elapsed <= ms; elapsed += 100) {
+      for (const entry of live()) {
+        h.wire.pending.splice(h.wire.pending.indexOf(entry), 1);
+        const ids = entry.filters.flatMap((filter) => filter["#d"] ?? []);
+        reads.push(ids);
+        entry.respond(ids.flatMap((d) => metadata.get(d) ?? []));
+      }
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    return reads;
+  };
+  const cached = (ids: readonly string[]) =>
+    ids.filter((d) => h.owner.session.channels.get?.(d)?.metadataCached).length;
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  h.connect();
+  await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+  h.wire.next().respond(rosters);
+  expect(await answered(1000)).toEqual([joined]);
+  h.receive(previews.flatMap((d) => metadata.get(d) ?? []));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cached([...joined, ...previews])).toBe(0);
+  for (const drop of [1, 2]) {
+    h.state({ status: "retrying", routes: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cached(previews), `drop ${drop}`).toBe(1000);
+    h.state({ status: "connected", routes: [] });
+    h.establish(undefined, { route: "membership", continuous: true });
+    // The first second sends one read, of the joined channels only.
+    const burst = await answered(1000);
+    expect(
+      burst.map((ids) => ids.length),
+      `drop ${drop}`,
+    ).toEqual([300]);
+    expect(cached(joined)).toBe(0);
+    // Still only saved, each preview waits for its own paced batch.
+    expect(cached(previews)).toBe(1000);
+    const paced = await answered(15_000);
+    expect(paced.map((ids) => ids.length)).toEqual([500]);
+    expect(cached(previews)).toBe(500);
+  }
+  // The second drop cancelled the first pass's wait; its own pass ends.
+  expect((await answered(15_000)).map((ids) => ids.length)).toEqual([500]);
+  expect(cached(previews)).toBe(0);
+}, 20_000); // This case signs and applies 1,600 relay events.
