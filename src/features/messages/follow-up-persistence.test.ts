@@ -608,8 +608,15 @@ it("recovers an interrupted send in place, then sends its upload only on Send", 
   expect(row?.error).toBeUndefined();
   // Only the row's sending mark changed; nothing else was written.
   expect(followUpStorage(scope).load()).toEqual([
-    { ...saved, sending: undefined },
+    { ...saved, sending: undefined, held: true },
   ]);
+  // On disk it keeps its sending mark, so earlier builds still hold it.
+  const raw = Object.keys(localStorage).find((key) => key.includes(id));
+  expect(JSON.parse(localStorage.getItem(raw ?? "") ?? "null")).toMatchObject({
+    sending: true,
+    held: true,
+  });
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
   await Promise.resolve();
   expect(first.send).not.toHaveBeenCalled();
   expect(restarted.send).not.toHaveBeenCalled();
@@ -692,7 +699,7 @@ it("shows another window's recovery without a reload", async () => {
   await vi.waitFor(() =>
     expect(restarted.queue.snapshot()[0]?.error).toBeTruthy(),
   );
-  followUpStorage(scope).sending(id, false);
+  followUpStorage(scope).hold(id);
   window.dispatchEvent(new StorageEvent("storage"));
   await vi.waitFor(() =>
     expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
@@ -719,9 +726,88 @@ it("holds a recovered row through Resume until its own Send", async () => {
   await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
 });
 
+it("holds a recovered row through Resume after a restart; a later ordinary row drains after its Send", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  await restarted.queue.edit(id).save("Checked");
+  restarted.enqueue({ ...message, text: "Ordinary" });
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Checked",
+    held: true,
+  });
+  expect(followUpStorage(scope).load()[1]?.held).toBeUndefined();
+  const again = fixture();
+  again.finish();
+  again.queue.resumeAfter(agent, { original: "chat" });
+  again.work("original", "working");
+  again.work("original", "done");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Resume releases neither: the ordinary row keeps its place behind it.
+  expect(again.send).not.toHaveBeenCalled();
+  expect(again.queue.snapshot()[0]).toMatchObject({
+    id,
+    restored: true,
+    recoveredSend: true,
+  });
+  expect(again.queue.snapshot()[1]?.restored).toBe(false);
+  again.queue.sendNow(id);
+  await vi.waitFor(() => expect(again.send).toHaveBeenCalledOnce());
+  expect(JSON.stringify(again.send.mock.calls[0])).toContain(upload.sha256);
+  const sentId = again.send.mock.results[0]?.value as string;
+  again.work(sentId, "working");
+  again.work(sentId, "done");
+  await vi.waitFor(() => expect(again.send).toHaveBeenCalledTimes(2));
+  expect(JSON.stringify(again.send.mock.calls[1])).toContain("Ordinary");
+});
+
+it("keeps an interrupted row offering Recover through storage events", async () => {
+  const { restarted } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ interrupted: true });
+  expect(restarted.queue.snapshot()[0]?.sending).toBeFalsy();
+});
+
+it("keeps a recovered row's saved hold when its Send fails", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  restarted.send.mockImplementationOnce(() => {
+    throw new Error("Publish unavailable");
+  });
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.error).toBe("Publish unavailable"),
+  );
+  expect(followUpStorage(scope).load()[0]).toMatchObject({ id, held: true });
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+  const again = fixture();
+  again.finish();
+  again.queue.resumeAfter(agent, { original: "chat" });
+  again.work("original", "working");
+  again.work("original", "done");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(again.send).not.toHaveBeenCalled();
+  expect(again.queue.snapshot()[0]).toMatchObject({ id, recoveredSend: true });
+});
+
+it("marks a recovered row's own Send as sending to other windows", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  followUpStorage(scope).sending(id, true);
+  expect(followUpStorage(scope).isSending(id)).toBe(true);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    sending: true,
+    held: "sending",
+  });
+  followUpStorage(scope).sending(id, false);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({ held: true });
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+});
+
 it("finishes a recover that another window already made", async () => {
   const { restarted, id } = await interruptedRow();
-  followUpStorage(scope).sending(id, false);
+  followUpStorage(scope).hold(id);
   await restarted.queue.recover(id);
   expect(restarted.queue.snapshot()[0]).toMatchObject({ restored: true });
   expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();

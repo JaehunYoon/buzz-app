@@ -95,9 +95,11 @@ function createQueue(session: RelaySession) {
           if (existing.interrupted && !saved.sending) {
             existing.interrupted = false;
             existing.restored = true;
+            delete existing.error;
+          }
+          if (saved.held && !existing.recoveredSend) {
             existing.recoveredSend = true;
             existing.resumeCancelled = true;
-            delete existing.error;
           }
           return existing;
         }
@@ -106,6 +108,8 @@ function createQueue(session: RelaySession) {
           message: saved,
           restored: true,
           recovered: true,
+          // A recovered send waits for its own Send in every window, not Resume.
+          ...(saved.held ? { recoveredSend: true, resumeCancelled: true } : {}),
           ...followUpMessage(session, saved),
         };
       });
@@ -126,10 +130,12 @@ function createQueue(session: RelaySession) {
           entry.predecessorRemoved = true;
         }
         if (!entry.error)
+          // An interrupted row stays interrupted, not sending, until Recover.
           entry.sending =
             !entry.dismissedDelivery &&
             (!!entry.deliveryId ||
-              saved.find((row) => row.id === entry.id)?.sending === true);
+              (!entry.interrupted &&
+                saved.find((row) => row.id === entry.id)?.sending === true));
       }
       storageError = undefined;
       refreshSending();
@@ -1184,9 +1190,10 @@ function createQueue(session: RelaySession) {
               "This message is already being delivered. Check it in the conversation.",
             );
           }
-          // No window holds the row and the Outbox never took it, so
-          // clearing its sending mark makes it an ordinary held message.
-          if (saved.sending) storage.sending(id, false);
+          // No window holds the row and the Outbox never took it. One write
+          // clears its sending mark and saves the hold, so every window that
+          // loads it waits for its own Send, not a Resume.
+          if (saved.held !== true) storage.hold(id);
         });
         entry.interrupted = false;
         entry.restored = true;
