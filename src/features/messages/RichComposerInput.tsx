@@ -83,6 +83,7 @@ const TokenChip = memo(function TokenChip({
   avatar,
   qualifier,
   reveal,
+  muted,
 }: {
   kind: "agent" | "person";
   id: string;
@@ -90,6 +91,8 @@ const TokenChip = memo(function TokenChip({
   avatar: string | undefined;
   qualifier: string | undefined;
   reveal: boolean;
+  /** Why the chip is muted, read after the name; absent when it is not. */
+  muted: string | undefined;
 }) {
   return (
     <InlineChip
@@ -109,6 +112,7 @@ const TokenChip = memo(function TokenChip({
             }
           : undefined
       }
+      muted={muted}
       interactive={false}
     />
   );
@@ -122,6 +126,8 @@ export function RichComposerInput({
   channelId,
   extensions,
   emoji,
+  muted,
+  mutedPlace = "channel",
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -130,6 +136,10 @@ export function RichComposerInput({
   channelId: string;
   extensions: ConversationExtensions | undefined;
   emoji: readonly CustomEmoji[];
+  /** Recipients outside the channel who would be sent as references. */
+  muted?: readonly string[] | undefined;
+  /** What those recipients are outside of. */
+  mutedPlace?: "channel" | "DM" | "chat" | undefined;
 }) {
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
@@ -414,6 +424,11 @@ export function RichComposerInput({
               )}
               qualifier={qualifier}
               reveal={!!mention && reveal.has(mention)}
+              muted={
+                mention && muted?.includes(mention)
+                  ? `not in this ${mutedPlace}, won't be notified`
+                  : undefined
+              }
             />
           ) : (
             <TokenMarkdown

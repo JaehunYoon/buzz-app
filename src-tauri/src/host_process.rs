@@ -403,8 +403,9 @@ enum Stream {
 /// environment, less any Buzz identity: an agent's key never leaves the app.
 /// `secrets` names native-held secrets, each only for the processes it belongs
 /// to; a secret that is not saved is left unset. `agent-env`, the device's list
-/// then the local agent `env_agent`'s, is set before `env` so the harness's
-/// variables win; the others are set after it.
+/// then the local agent `env_agent`'s and the values of its MCP slots
+/// `mcp_slots`, is set before `env` so the harness's variables win; the
+/// others are set after it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
@@ -425,6 +426,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     secrets: Option<Vec<String>>,
     env_agent: Option<String>,
     version: Option<String>,
+    mcp_slots: Option<Vec<String>>,
 ) -> Result<u64, String> {
     // Any plugin process with either ID conservatively blocks managed deletion
     // app-wide, regardless of program/path. Attachment adapters use these IDs.
@@ -544,6 +546,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
             &app.state(),
             &secrets,
             env_agent.as_deref(),
+            mcp_slots.as_deref().unwrap_or_default(),
             &declared,
             &revision,
             protected,
@@ -1082,6 +1085,40 @@ pub(crate) fn env_present(command: &Command, name: &str) -> bool {
     inherited(command, name).is_some_and(|value| !value.is_empty())
 }
 
+/// The folder `name` names in the environment a declared process would start
+/// with, when that is an absolute path, for a name its manifest lists in
+/// `managed.envFolders`, which only a bundled plugin declares.
+#[tauri::command]
+pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    revision: String,
+    process_id: String,
+    name: String,
+) -> Result<Option<String>, String> {
+    let lookup = revision.clone();
+    let declared = with_manager(manager, move |manager| {
+        declared_process(&manager, &id, &lookup, &process_id)
+    })
+    .await?;
+    if !folder_declared(&declared, &name) {
+        return Err("The variable is not declared".into());
+    }
+    let command = spawn_environment(&app, &declared, &revision, None).await?;
+    Ok(inherited(&command, &name)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| std::path::Path::new(value).is_absolute()))
+}
+
+/// Whether `process` lists `name` in `managed.envFolders`.
+fn folder_declared(process: &HostProcess, name: &str) -> bool {
+    process
+        .managed
+        .as_ref()
+        .is_some_and(|managed| managed.env_folders.iter().any(|declared| declared == name))
+}
+
 /// A declared process's NO_PROXY and no_proxy, empty where unset, and whether
 /// it would start with a proxy, whose value (it may hold a password) is never
 /// returned.
@@ -1162,6 +1199,8 @@ pub(crate) async fn spawn_environment<R: tauri::Runtime>(
             &app.state(),
             &secrets,
             env_agent,
+            // Its MCP values are named only for the harness that starts the servers.
+            &[],
             declared,
             revision,
             false,

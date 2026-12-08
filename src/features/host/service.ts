@@ -7,6 +7,7 @@ import { writeClipboardText } from "../../shared/clipboard";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { SoloRegionBinding } from "../channel-navigation/solo-navigation-contract";
 import { repositoryFolders } from "../communities/repositories";
+import { isBundledOwner } from "../../plugins/provenance";
 
 export type HostListedFile = Readonly<{ path: string; mtimeMs: number }>;
 export type HostFileStat = Readonly<{
@@ -14,6 +15,14 @@ export type HostFileStat = Readonly<{
   mtimeMs: number;
   ctimeMs: number;
   fileId: string;
+}>;
+export type HostCopyOptions = Readonly<{
+  keepMtime?: boolean;
+  noClobber?: boolean;
+  ensureTrailingNewline?: boolean;
+  replaceLink?: boolean;
+  followFrom?: boolean;
+  unchanged?: Readonly<{ size: number; mtimeMs: number }>;
 }>;
 export type HostPlatform = Readonly<{ os: string; arch: string }>;
 
@@ -102,6 +111,18 @@ export type HostByteResponse = Readonly<{
   headers: Readonly<Record<string, string>>;
   body: Uint8Array;
 }>;
+/** Raw byte POST to an exact declared HTTPS origin. Desktop only. */
+export type HostBytePostRequest = Readonly<{
+  url: string;
+  headers?: Readonly<Record<string, string>>;
+  /** 1–180000 milliseconds; defaults to 30000. */
+  timeoutMs?: number;
+}>;
+export type HostBytePostResponse = Readonly<{
+  status: number;
+  headers: Readonly<Record<string, string>>;
+  body: Uint8Array;
+}>;
 /** What a public page names in its head for a link preview. URLs are
  * absolute HTTPS; read the image with `requestBytes` and `host.publicImages`. */
 export type HostPagePreview = Readonly<{
@@ -170,6 +191,9 @@ export type HostProcessOptions = Readonly<{
   /** The version of a managed process to run; required for one, refused for
    * any other. A version that is not installed fails with `not-installed`. */
   version?: string;
+  /** The MCP slots of `envAgent` whose values `agent-env` adds: those of the
+   * servers the process starts itself, as 16 upper-case hex digits. */
+  mcpSlots?: readonly string[];
   onStdout?(data: string): void;
   onStderr?(data: string): void;
 }>;
@@ -287,6 +311,15 @@ export interface Host {
     start: number,
     end: number,
   ) => Promise<Readonly<{ bytes: Uint8Array; size: number }>>;
+  /** The names directly in the folder `dir`, which must not be a link.
+   * `host.files`. */
+  listEntries?: (dir: string) => Promise<readonly string[]>;
+  /** What the link at `path` names, or `null` when it is not a link.
+   * `host.files`. */
+  readLink?: (path: string) => Promise<string | null>;
+  /** The folder the variable `name` names in the environment the declared
+   * process would start with, when that is an absolute path, for a name in its `managed.envFolders`; bundled plugins only. */
+  envFolder?: (processId: string, name: string) => Promise<string | null>;
   /** Buzz's private folder `name` beside its data, created only the user can
    * open; refuses one that is a link. `host.files`. */
   privateFolder?: (name: string) => Promise<string>;
@@ -344,6 +377,11 @@ export interface Host {
   ) => Promise<HostResponse>;
   /** No automatic replay protection or text/array fallback. */
   requestBytes?: (input: HostByteRequest) => Promise<HostByteResponse>;
+  /** POST raw bytes to an exact declared HTTPS origin; returns raw response bytes. Desktop only. */
+  postBytes?: (
+    bytes: Uint8Array,
+    input: HostBytePostRequest,
+  ) => Promise<HostBytePostResponse>;
   /** One GET for a public HTTPS page, for a plugin whose manifest declares
    * `host.publicPages`. No cookies and no redirects followed. Desktop only. */
   readPage?: (
@@ -376,6 +414,35 @@ export interface Host {
    * often rejects `navigator.clipboard` writes. Needs no manifest grant. */
   writeClipboardText?: (text: string) => Promise<void>;
 }
+
+/** File writes only bundled plugins get, through {@link bundledFileWrites};
+ * no write follows a link. Kept off `Host`, so installed plugins never see
+ * them. */
+export type HostFileWrites = Readonly<{
+  /** Writes `bytes` to `path`, replacing it whole through a temp file beside
+   * it, at most 4 MiB. Refuses a link at `path` or any folder above it, as
+   * every write does. `host.fileWrites`, bundled plugins only. */
+  writeFile: (path: string, bytes: Uint8Array) => Promise<void>;
+  /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
+   * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
+   * adds it only when nothing is at `to`, resolving `false` if something was,
+   * `replaceLink` replaces a link at `to` without following it, and
+   * `followFrom` reads a link at `from` as the file it names.
+   * `host.fileWrites`, bundled plugins only. */
+  copyFile: (
+    from: string,
+    to: string,
+    options?: HostCopyOptions,
+  ) => Promise<boolean>;
+  /** Removes a file; a missing one is fine. `host.fileWrites`, bundled plugins only. */
+  removeFile: (path: string) => Promise<void>;
+  /** Deletes a whole private folder, or anything in one; a link goes, never
+   * what it names. `host.fileWrites`, bundled plugins only. */
+  deletePrivate: (path: string) => Promise<void>;
+  /** Links `path` to `target` unless something is there: a symlink, or on
+   * Windows a junction, for folders only. `host.fileWrites`, bundled plugins only. */
+  link: (target: string, path: string) => Promise<void>;
+}>;
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -456,7 +523,7 @@ const callContexts = new WeakMap<
   }
 >();
 
-export class HostService extends Service implements Host {
+export class HostService extends Service implements Host, HostFileWrites {
   constructor(context: Context) {
     super(context, "host");
   }
@@ -521,6 +588,7 @@ export class HostService extends Service implements Host {
       ...(options.secrets?.length && { secrets: options.secrets }),
       ...(options.envAgent && { envAgent: options.envAgent }),
       ...(options.version && { version: options.version }),
+      ...(options.mcpSlots?.length && { mcpSlots: options.mcpSlots }),
       onEvent,
     });
     // The host takes at most 1 MiB a write, so a longer one goes in pieces,
@@ -750,6 +818,14 @@ export class HostService extends Service implements Host {
     return new Uint8Array(data);
   }
 
+  /** A file command only bundled plugins may call, refused before any IPC. */
+  private bundled<T>(command: string, args: Record<string, unknown>) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner))
+      return Promise.reject(new Error("Only a bundled plugin can do this"));
+    return this.files<T>(command, args);
+  }
+
   private files<T>(command: string, args: Record<string, unknown>) {
     const owner = this.ctx.pluginOwner;
     if (!owner || !isTauri())
@@ -792,6 +868,48 @@ export class HostService extends Service implements Host {
 
   privateFolder(name: string) {
     return this.files<string>("plugin_host_private_folder", { name });
+  }
+
+  writeFile(path: string, bytes: Uint8Array) {
+    return this.bundled<void>("plugin_host_write_file", {
+      path,
+      bytes: Array.from(bytes),
+    });
+  }
+
+  copyFile(from: string, to: string, options: HostCopyOptions = {}) {
+    return this.bundled<boolean>("plugin_host_copy_file", {
+      from,
+      to,
+      options,
+    });
+  }
+
+  removeFile(path: string) {
+    return this.bundled<void>("plugin_host_remove_file", { path });
+  }
+
+  deletePrivate(path: string) {
+    return this.bundled<void>("plugin_host_delete_private", { path });
+  }
+
+  link(target: string, path: string) {
+    return this.bundled<void>("plugin_host_link", { target, path });
+  }
+
+  listEntries(dir: string) {
+    return this.files<string[]>("plugin_host_list_entries", { dir });
+  }
+
+  readLink(path: string) {
+    return this.files<string | null>("plugin_host_read_link", { path });
+  }
+
+  envFolder(processId: string, name: string) {
+    return this.bundled<string | null>("plugin_host_env_folder", {
+      processId,
+      name,
+    });
   }
 
   envPresent(
@@ -997,6 +1115,44 @@ export class HostService extends Service implements Host {
     }
   }
 
+  async postBytes(
+    bytes: Uint8Array,
+    input: HostBytePostRequest,
+  ): Promise<HostBytePostResponse> {
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
+    if (!owner || !isTauri())
+      throw new Error("Byte requests require an installed desktop plugin");
+    if (
+      !(bytes instanceof Uint8Array) ||
+      bytes.byteLength > POST_BYTE_LIMIT ||
+      typeof input?.url !== "string" ||
+      (input.timeoutMs !== undefined &&
+        (!Number.isInteger(input.timeoutMs) ||
+          input.timeoutMs < 1 ||
+          input.timeoutMs > 180_000))
+    )
+      throw new Error("Invalid byte post request");
+    const snapshot = new Uint8Array(bytes);
+    const metadata = asciiJson({
+      id: owner.id,
+      revision: owner.revision,
+      request: input,
+    });
+    if (metadata.length > UPLOAD_METADATA_LIMIT)
+      throw new Error("Byte post metadata is too large");
+    const lifetime = byteLifetime(ctx);
+    try {
+      const frame = await invoke<unknown>("plugin_host_post_bytes", snapshot, {
+        headers: { "x-buzz-post-bytes": metadata },
+      }).catch(rethrow);
+      lifetime.active();
+      return decodeByteFrame(frame, BYTE_LIMIT);
+    } finally {
+      lifetime.release();
+    }
+  }
+
   async readPage(
     url: string,
     options?: Readonly<{ timeoutMs?: number }>,
@@ -1195,6 +1351,7 @@ async function protectedCall<T>(
   return result;
 }
 
+const POST_BYTE_LIMIT = 1024 * 1024;
 const BYTE_LIMIT = 16 * 1024 * 1024;
 
 /** Per-operation cooperative lifetime, deliberately independent of POST context. */
@@ -1321,5 +1478,18 @@ function mcpError(id: unknown, error: unknown) {
       code: -32603,
       message: error instanceof Error ? error.message : String(error),
     },
+  };
+}
+
+/** `host`'s file writes, for a bundled plugin: the host refuses them to any
+ * other. */
+export function bundledFileWrites(host: Host): HostFileWrites | undefined {
+  if (!(host instanceof HostService)) return undefined;
+  return {
+    writeFile: host.writeFile.bind(host),
+    copyFile: host.copyFile.bind(host),
+    removeFile: host.removeFile.bind(host),
+    deletePrivate: host.deletePrivate.bind(host),
+    link: host.link.bind(host),
   };
 }

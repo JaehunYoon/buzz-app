@@ -1,5 +1,13 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
+import {
+  ArtifactFrameTooLarge,
+  signArtifactWithinFrame,
+} from "./artifact-event-limits";
+import {
+  createArtifactSummaryReader,
+  type ArtifactSummaryReader,
+} from "./artifact-summaries";
 import type { VerifiedProfileAuthority } from "./verified-profile";
 import type { ReminderHost } from "./reminders";
 import {
@@ -35,6 +43,7 @@ import {
   readSnapshotText,
 } from "./read-state-snapshot";
 import type { AgentLibraryReader } from "../agents/library";
+import type { CancelTurn } from "../agents/agent-control";
 import {
   projectSidebarPreferences,
   projectWorkspaceGroups,
@@ -53,7 +62,7 @@ import {
   type SidebarGroups,
 } from "./sidebar-preferences";
 import { createHostAdmission } from "./host-admission";
-import { relayOrigin } from "../communities/destination";
+import { communityDestination, relayOrigin } from "../communities/destination";
 import {
   admittedApiRequest,
   ApiPaused,
@@ -106,12 +115,14 @@ export interface RelayWriter {
  * its agents left behind. `"ask"` lets
  * the relay decide: agents join, and people joining a DM of two or more
  * people are refused with `NEEDS_HISTORY_CHOICE` so the adder chooses.
+ * `"agents"` adds agents alone to this DM, and the relay refuses an add
+ * naming anyone else with `ONLY_AGENTS_JOIN`, changing nothing.
  * Without `channelId`, it opens a DM: with `includeHistory`, the DM of these
  * people, adding any named agents to it; otherwise the DM of exactly these
  * members. */
 export type DirectMessageHistory =
   | { readonly channelId?: string; readonly includeHistory: boolean }
-  | { readonly channelId: string; readonly includeHistory: "ask" };
+  | { readonly channelId: string; readonly includeHistory: "ask" | "agents" };
 
 export interface ReadTransport {
   /** Hear the relay refuse this account for the whole community, on any
@@ -121,6 +132,7 @@ export interface ReadTransport {
     listener: (kind: CommunityRefusal) => void,
   ) => () => void;
   readonly artifactIncremental?: ArtifactIncrementalReader;
+  readonly artifactSummaries?: ArtifactSummaryReader;
   readonly projectGit?: RepoGit;
   readonly readAgentMemories?: MemoryReader;
   /** Session-scoped owner proof, not an arbitrary signing capability. */
@@ -157,6 +169,15 @@ export interface ReadTransport {
   readonly identityArchive?: RelayWriter;
   /** Purpose-bound observer decoding on the shared host live stream. */
   readonly agentActivity?: boolean;
+  /** Purpose-bound NIP-AO stop frame, `cancel_turn` or `cancel_thread_turn`:
+   * encrypted to one of the viewer's agents with the viewer's key, signed for
+   * the session to send on its live socket. Never a general encrypting
+   * signer. */
+  readonly signAgentControl?: (
+    agent: string,
+    payload: CancelTurn,
+    signal: AbortSignal,
+  ) => Promise<RelayEvent>;
   /** Explicit relay-advertised session command support. */
   /** Host-projected local library; display only, never relay authority. */
   readonly readAgentLibrary?: AgentLibraryReader;
@@ -175,6 +196,11 @@ export interface ReadTransport {
   /** The relay advertises `buzz-search-sort`: bridge search accepts
    * `search_sort: "newest"`. Older relays silently rank by relevance. */
   readonly searchSort?: true;
+  /** The relay advertises `buzz-dm-agents`: kind:41011 with
+   * `["history","agents"]` adds agents to this DM in place or changes
+   * nothing. Older relays ignore the tag and may start another DM, so
+   * without it the tag is never sent. */
+  readonly directMessageAgents?: true;
   /** The relay advertises `buzz-search-from`: bridge search accepts
    * `search_from: "people" | "agents"`. Older relays silently ignore it. */
   readonly searchFrom?: true;
@@ -635,8 +661,11 @@ export async function connectBrokerTransport(
     channelIdentity?: boolean;
     soloMemberRoleUpdates?: boolean;
     searchSort?: boolean;
+    directMessageAgents?: boolean;
     searchFrom?: boolean;
     artifactSync?: boolean;
+    artifactSummaries?: boolean;
+    artifactFrameBytes?: number;
     sidebarPreferenceWrites?: boolean;
     sidebarSectionRemoval?: boolean;
     sidebarSectionOrder?: boolean;
@@ -697,7 +726,11 @@ export async function connectBrokerTransport(
       body: JSON.stringify(template),
       signal,
     });
-    if (!result.ok) throw new Error(`Signing failed (${result.status})`);
+    if (!result.ok) {
+      if (template.kind === ARTIFACT_KIND && result.status === 413)
+        throw new ArtifactFrameTooLarge();
+      throw new Error(`Signing failed (${result.status})`);
+    }
     const event = eventDto(await result.json());
     recordServerTiming(result, profiling, event.id);
     return event;
@@ -1008,8 +1041,28 @@ export async function connectBrokerTransport(
       ? { workspaceMigration: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
+    ...(session.directMessageAgents === true
+      ? { directMessageAgents: true as const }
+      : {}),
     ...(session.searchFrom === true ? { searchFrom: true as const } : {}),
     ...(session.artifactSync === true ? { artifactSync: true as const } : {}),
+    ...(session.artifactSummaries === true
+      ? {
+          artifactSummaries: createArtifactSummaryReader(
+            (filter, signal, priority) =>
+              fetch(`${endpoint}/query`, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Buzz-Read-Priority": priority,
+                },
+                body: JSON.stringify([filter]),
+                signal,
+              }),
+          ),
+        }
+      : {}),
     ...(session.channelKit
       ? {
           channelKit: {
@@ -1450,7 +1503,16 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              const event = await sign(template, signal);
+              // Leave space for the frame wrapper under the browser host cap.
+              const limit = Math.min(
+                session.artifactFrameBytes ?? 65536,
+                65536,
+              );
+              const event = await signArtifactWithinFrame(
+                template,
+                limit,
+                (candidate) => sign(candidate, signal),
+              );
               if (
                 event.kind !== ARTIFACT_KIND ||
                 event.pubkey !== session.viewer
@@ -1583,8 +1645,8 @@ export async function connectSignedTransport(
   relayAuthor: string,
   socketFactory?: (url: string) => LiveSocket,
 ): Promise<ReadTransport> {
+  httpOrigin = communityDestination(httpOrigin).url;
   const viewer = await signer.getPublicKey();
-  httpOrigin = relayOrigin(httpOrigin);
   const principal = () => signedAdmissions(httpOrigin, viewer);
   const profiling = createRelayProfiler();
   const verify = createEventVerifier(signer.verifySignatures);

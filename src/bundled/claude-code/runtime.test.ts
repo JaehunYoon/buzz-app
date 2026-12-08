@@ -1,3 +1,4 @@
+import { claudeConfigRead, claudeSnapshot } from "./inherited";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { createHash } from "node:crypto";
 import { matchFilters } from "nostr-tools/filter";
@@ -16,7 +17,7 @@ import {
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { withLatest } from "../../features/agents/TranscriptPanel";
 import { ownerReads } from "../../features/agents/reads";
-import { localStore } from "../../features/agents/state";
+import { fileStore, localStore } from "../../features/agents/state";
 import {
   PROMPTS_BUDGET,
   sessionPrompts,
@@ -26,7 +27,7 @@ import type {
   AgentHandle,
   Delivery,
 } from "../../features/agents/service";
-import type { Host } from "../../features/host/service";
+import type { Host, HostFileWrites } from "../../features/host/service";
 import { VECTOR_PROFILE } from "../../features/agents/gateway/vectors";
 import { ELSEWHERE, PROTECTED, UNAPPLIED } from "./attribution";
 import type { AgentProtection } from "../../features/agent-protection/service";
@@ -165,6 +166,10 @@ function setup(
     /** The agent's route for a session control. */
     gatewayRoute?: ConstructorParameters<typeof ClaudeRuntime>[14];
     resolveDirectory?: Host["resolveDirectory"];
+    readFile?: Host["readFile"];
+    /** The private-folder calls the launch's MCP file takes. */
+    files?: Pick<Host, "privateFolder" | "listEntries"> &
+      Pick<HostFileWrites, "writeFile" | "removeFile">;
     /** Claude processes the host runs at once before it refuses one, as it
      * refuses past its limit on all plugins' processes. */
     claudeLimit?: number;
@@ -269,6 +274,8 @@ function setup(
     request: vi.fn(),
     resolveDirectory: options.resolveDirectory,
     native,
+    ...(options.readFile && { readFile: options.readFile }),
+    ...options.files,
   } as unknown as Host;
   const read = vi.fn(async (_filters: readonly ReadFilter[]) => thread);
   const memoryRead = vi.fn(
@@ -2717,6 +2724,154 @@ it("restores direct and nested task corrections for a rooted wake", async () => 
   expect(prompt).not.toContain("UNRELATED_DISCUSSION");
 });
 
+it("publishes through the accepted handle for each overlapping task", async () => {
+  const f = setup([], { hold: true });
+  const root = "1".repeat(64);
+  const first = "2".repeat(64);
+  const sibling = "3".repeat(64);
+  const publisher = () =>
+    vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+      f.agent.publish(event),
+    );
+  const firstPublish = publisher();
+  const siblingPublish = publisher();
+  const deliver = (parent: string, publish: typeof firstPublish) =>
+    f.deliver(pluginWake(parent), {
+      agent: { ...f.agent, publish } as unknown as AgentHandle,
+      routeConversation: async () => ({ root, parent }),
+    });
+  try {
+    await deliver(first, firstPublish);
+    await vi.waitFor(() =>
+      expect(f.claudes().some((worker) => worker.prompts.length)).toBe(true),
+    );
+    const firstWorker = f.claudes().find((worker) => worker.prompts.length);
+    await deliver(sibling, siblingPublish);
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().filter((worker) => worker.prompts.length),
+      ).toHaveLength(2),
+    );
+    const siblingWorker = f
+      .claudes()
+      .find((worker) => worker !== firstWorker && worker.prompts.length);
+    await mcp(firstWorker, 1, "tools/call", {
+      name: "send",
+      arguments: { text: "First task is done", audience: "everyone" },
+    });
+    await mcp(siblingWorker, 2, "tools/call", {
+      name: "send",
+      arguments: { text: "Sibling task is done", audience: "everyone" },
+    });
+    expect(firstPublish.mock.calls.map(([event]) => event)).toEqual([
+      {
+        kind: 9,
+        content: "First task is done",
+        tags: [
+          ["h", channel],
+          ["e", root, "", "root"],
+          ["e", first, "", "reply"],
+        ],
+      },
+    ]);
+    expect(siblingPublish.mock.calls.map(([event]) => event)).toEqual([
+      {
+        kind: 9,
+        content: "Sibling task is done",
+        tags: [
+          ["h", channel],
+          ["e", root, "", "root"],
+          ["e", sibling, "", "reply"],
+        ],
+      },
+    ]);
+    if (!firstWorker) throw new Error("Expected the first task's process");
+    firstWorker.emit({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [{ id: "background" }],
+    });
+    firstWorker.finish();
+    await f.workingUntil.mock.calls[0]?.[0];
+    firstWorker.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "background",
+    });
+    firstWorker.emit({
+      type: "system",
+      subtype: "session_state_changed",
+      state: "working",
+    });
+    await mcp(firstWorker, 3, "tools/call", {
+      name: "send",
+      arguments: { text: "First task background result", audience: "everyone" },
+    });
+    expect(firstPublish.mock.calls.at(-1)?.[0]).toMatchObject({
+      content: "First task background result",
+      tags: [
+        ["h", channel],
+        ["e", root, "", "root"],
+        ["e", first, "", "reply"],
+      ],
+    });
+    expect(siblingPublish).toHaveBeenCalledOnce();
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("keeps an ordinary Claude reply with its publisher during a routed task", async () => {
+  const f = setup([], { hold: true });
+  const root = "1".repeat(64);
+  const parent = "2".repeat(64);
+  const publisher = () =>
+    vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+      f.agent.publish(event),
+    );
+  const ordinaryPublish = publisher();
+  const routedPublish = publisher();
+  try {
+    await f.deliver(pluginWake(root), {
+      agent: { ...f.agent, publish: ordinaryPublish } as unknown as AgentHandle,
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().filter((worker) => worker.prompts.length),
+      ).toHaveLength(1),
+    );
+    const ordinary = f.claudes().find((worker) => worker.prompts.length);
+    await f.deliver(pluginWake(parent), {
+      agent: { ...f.agent, publish: routedPublish } as unknown as AgentHandle,
+      routeConversation: async () => ({ root, parent }),
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().filter((worker) => worker.prompts.length),
+      ).toHaveLength(2),
+    );
+    const routed = f
+      .claudes()
+      .find((worker) => worker !== ordinary && worker.prompts.length);
+    await send(ordinary, "ordinary", { text: "Ordinary reply" });
+    await send(routed, "routed", { text: "Routed reply" });
+    expect(ordinaryPublish.mock.calls.map(([event]) => event.content)).toEqual([
+      "Ordinary reply",
+    ]);
+    expect(routedPublish.mock.calls.map(([event]) => event.content)).toEqual([
+      "Routed reply",
+    ]);
+    expect(
+      f.published.find((event) => event.content === "Ordinary reply")?.tags,
+    ).toContainEqual(["e", root, "", "reply"]);
+    expect(
+      f.published.find((event) => event.content === "Routed reply")?.tags,
+    ).toContainEqual(["e", parent, "", "reply"]);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("stops a routed community wake before Claude receives its prompt", async () => {
   const f = setup();
   const root = "1".repeat(64);
@@ -4419,6 +4574,38 @@ it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz sess
     .list()
     .map(([, saved]) => saved);
   expect(saved?.gateway).toMatchObject({ client_session_id: session });
+  // Exposes the saved gateway binding's launcherSessionId on SessionUsage,
+  // and omits it for sessions without a valid binding.
+  localSessions(f.storage, self).set("malformed/key", {
+    id: "bad-session",
+    seen: 1,
+    at: 1,
+    gateway: { v: 1, client_session_id: "not-a-uuid" },
+  });
+  const usage = (id: string) => ({
+    id,
+    revision: id,
+    gaps: [],
+    startedAt: 1,
+    lastAt: 2,
+    observations: [],
+  });
+  const decorated = await f.runtime.withLauncherSessionIds(self, [
+    usage(saved?.id ?? ""),
+    usage("unbound-session"),
+    usage("bad-session"),
+  ]);
+  expect(decorated).toEqual([
+    {
+      ...usage(saved?.id ?? ""),
+      launcherSessionId: session,
+      revision: expect.any(String),
+    },
+    usage("unbound-session"),
+    usage("bad-session"),
+  ]);
+  expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+  expect(decorated[2]).not.toHaveProperty("launcherSessionId");
   f.runtime.dispose();
 });
 
@@ -6404,6 +6591,162 @@ it.each([
   expect(started?.options.envAgent).toBe(self);
 });
 
+it.each([
+  ["its enabled servers' values", {}, ["00000000000000A1"], undefined],
+  [
+    "no values while its list is paused",
+    { mcpPaused: "paused" },
+    undefined,
+    undefined,
+  ],
+  [
+    "no values for a server its own config shadows",
+    {},
+    undefined,
+    { mcpServers: { docs: { command: "docs" } } },
+  ],
+])("gives the agent's claude %s", async (_, extra, slots, own) => {
+  const mention = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const server = (name: string, slot: string, enabled: boolean) => ({
+    name,
+    enabled,
+    slot,
+    transport: "http",
+    url: `https://${name}.test/mcp`,
+    headers: ["TOKEN"],
+  });
+  const config = {
+    ...DEFAULT_CONFIG,
+    mcpServers: {
+      servers: [
+        server("docs", "00000000000000a1", true),
+        server("idle", "00000000000000b2", false),
+      ],
+      enabledInherited: [],
+    },
+    ...extra,
+  };
+  const { runtime, deliver, claudes } = setup([], {
+    ...(own && {
+      readFile: async (path: string) => {
+        if (!path.endsWith(".claude.json")) throw new Error("missing");
+        return new TextEncoder().encode(JSON.stringify(own));
+      },
+    }),
+  });
+  runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
+  await flush(10);
+  await deliver({ type: "mention", event: mention }, {
+    config,
+  } as unknown as Partial<Delivery>);
+  await flush(10);
+  const started = claudes().find((process) => process.prompts.length);
+  expect(started?.options.envAgent).toBe(self);
+  expect(started?.options.mcpSlots).toEqual(slots);
+});
+
+it("removes the MCP files an earlier run left as it starts, past a failed one", async () => {
+  const mention = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const calls: string[] = [];
+  const config = {
+    ...DEFAULT_CONFIG,
+    mcpServers: { servers: [], enabledInherited: ["gh"] },
+  };
+  const { runtime, deliver } = setup([], {
+    readFile: async (path: string) => {
+      if (!path.endsWith(".claude.json")) throw new Error("No such file");
+      return new TextEncoder().encode(
+        JSON.stringify({ mcpServers: { gh: { command: "gh" } } }),
+      );
+    },
+    files: {
+      privateFolder: async () => "/private",
+      listEntries: async () => ["stuck.json", "left.json", "other.txt"],
+      removeFile: async (path: string) => {
+        calls.push(`remove ${path}`);
+        if (path.endsWith("stuck.json")) throw new Error("Busy");
+      },
+      writeFile: async (path: string) => void calls.push(`write ${path}`),
+    } as unknown as Pick<Host, "privateFolder" | "listEntries"> &
+      Pick<HostFileWrites, "writeFile" | "removeFile">,
+  });
+  await flush(10);
+  // Swept with no launch at all.
+  expect(calls).toEqual([
+    "remove /private/stuck.json",
+    "remove /private/left.json",
+  ]);
+  runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
+  await flush(10);
+  await deliver({ type: "mention", event: mention }, {
+    config,
+  } as unknown as Partial<Delivery>);
+  await flush(10);
+  expect(calls[2]).toMatch(/^write \/private\/.+\.json$/);
+  expect(calls).not.toContain("remove /private/other.txt");
+});
+
+it.each([
+  [[], false],
+  [["gh"], true],
+])(
+  "lists the servers in CLAUDE_CONFIG_DIR, and starts one only when on (%j)",
+  async (enabledInherited, starts) => {
+    const mention = message("2", "@Claude hi", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+    const readFile = claudeConfigRead(
+      async (path: string) => {
+        if (path !== "/cfg/.claude.json") throw new Error("No such file");
+        return new TextEncoder().encode(
+          JSON.stringify({ mcpServers: { gh: { command: "gh" } } }),
+        );
+      },
+      async () => "/cfg",
+    );
+    expect((await claudeSnapshot(readFile, "~/.buzz")).servers).toEqual([
+      { name: "gh", source: "From your Claude Code config" },
+    ]);
+    const written: string[] = [];
+    const config = {
+      ...DEFAULT_CONFIG,
+      mcpServers: { servers: [], enabledInherited },
+    };
+    const { runtime, deliver, claudes } = setup([], {
+      readFile,
+      files: {
+        privateFolder: async () => "/private",
+        listEntries: async () => [],
+        removeFile: async () => {},
+        writeFile: async (_path: string, bytes: Uint8Array) =>
+          void written.push(new TextDecoder().decode(bytes)),
+      } as unknown as Pick<Host, "privateFolder" | "listEntries"> &
+        Pick<HostFileWrites, "writeFile" | "removeFile">,
+    });
+    runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
+    await flush(10);
+    await deliver({ type: "mention", event: mention }, {
+      config,
+    } as unknown as Partial<Delivery>);
+    await flush(10);
+    expect(claudes().some((process) => process.prompts.length)).toBe(true);
+    expect(written.some((file) => file.includes('"gh"'))).toBe(starts);
+  },
+);
+
 it("starts no process for a presence answer that comes after the agent stops", async () => {
   const mention = message("2", "@Claude hi", {
     tags: [
@@ -6434,4 +6777,78 @@ it("starts no process for a presence answer that comes after the agent stops", a
     env.gate = undefined;
     answer();
   }
+});
+
+it("reads an agent's saved sessions once until agent storage changes", async () => {
+  const store = fileStore(new Map(), async () => {});
+  let reads = 0;
+  const counted = Object.freeze({
+    ...store,
+    get: (key: string) => {
+      reads++;
+      return store.get(key);
+    },
+  });
+  const runtime = new ClaudeRuntime(
+    {} as Host,
+    () => undefined,
+    async () => null,
+    counted,
+  );
+  const sessions = () =>
+    runtime.conversations(self).map(({ sessionId }) => sessionId);
+  const saved = localSessions(counted, self);
+  saved.set(channel, { id: "s1", seen: 100, at: 5 });
+  expect(sessions()).toEqual(["s1"]);
+  const listed = reads;
+  expect(sessions()).toEqual(["s1"]);
+  expect(sessions()).toEqual(["s1"]);
+  expect(reads).toBe(listed);
+  saved.set("chan-2", { id: "s2", seen: 100, at: 9 });
+  expect(sessions()).toEqual(["s2", "s1"]);
+  await saved.delete(channel);
+  expect(sessions()).toEqual(["s2"]);
+});
+
+it("starts the next turn in a new process when the agent's MCP list changes", async () => {
+  const mention = (id: string) =>
+    message(id, "@Claude hi", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+  const list = (enabled: boolean) => ({
+    ...DEFAULT_CONFIG,
+    mcpServers: {
+      servers: [
+        {
+          name: "docs",
+          enabled,
+          slot: "00000000000000a1",
+          transport: "http",
+          url: "https://docs.test/mcp",
+          headers: ["TOKEN"],
+        },
+      ],
+      enabledInherited: [],
+    },
+  });
+  // One conversation, so only the list's change can start another process.
+  const { runtime, deliver, claudes } = setup([], { solo: new Set([channel]) });
+  const turn = async (id: string, config: unknown) => {
+    runtime.sync([{ key: self, pubkey: self, config } as unknown as Agent]);
+    await flush(10);
+    await deliver({ type: "mention", event: mention(id) }, {
+      config,
+    } as unknown as Partial<Delivery>);
+    await flush(10);
+  };
+  await turn("2", list(true));
+  await turn("3", list(false));
+  const ran = claudes().filter((process) => process.prompts.length);
+  expect(ran.map((process) => process.options.mcpSlots)).toEqual([
+    ["00000000000000A1"],
+    undefined,
+  ]);
 });

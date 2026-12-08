@@ -1,8 +1,13 @@
+import type { ArtifactSummaryReader } from "../features/relay/artifact-summaries";
 import type { ProtectionAction } from "../features/agent-protection/service";
 // What the Buzz tools need from whoever holds the agent's key: the app's native
 // custody in Buzz Desktop, or a key in the environment of a standalone server.
 // The tools never see the key itself.
 import type { GitAuth } from "../features/agents/native";
+import type {
+  WorkspaceInventory,
+  WorkspaceSummary,
+} from "../features/agents/workspace-lookup";
 import type {
   AgentAttention,
   WorkspaceAudience,
@@ -174,6 +179,7 @@ export interface BuzzClient {
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;
+  artifactSummaries?: ArtifactSummaryReader;
   /** Reads the community as the agent. Every filter names its kinds. A host
    * may stop the read when `signal` aborts. */
   query(
@@ -191,6 +197,15 @@ export interface BuzzClient {
   ): Promise<readonly BuzzEvent[] | undefined>;
   /** Signs `event` as the agent and posts it. */
   publish(event: Template, options?: PublishOptions): Promise<BuzzEvent>;
+  /** Adds a synchronous, repeatable veto before handing the event to the
+   * signer. Only literal true proceeds; a throw or any other result refuses.
+   * Callers requiring this check must refuse when this method is absent,
+   * never fall back to publish. It cannot withdraw an event after handoff. */
+  publishChecked?(
+    event: Template,
+    isCurrent: () => boolean,
+    options?: PublishOptions,
+  ): Promise<BuzzEvent>;
   /** Uploads a file; `mime` is a hint, and the community decides the type. */
   upload(data: Uint8Array, mime: string): Promise<Upload>;
   /** Uploads an image for an avatar, without its metadata, as the owner's
@@ -211,10 +226,14 @@ export interface BuzzClient {
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;
-  /** The owner's sidebar workspaces, in a local run: their list, defaults,
-   * one-use placement of a newly published conversation, and moves. */
+  /** The owner's sidebar workspaces in a local run. */
   workspaces?: Readonly<{
     list(): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+    ): Promise<WorkspaceInventory>;
+    locate(channel: string): Promise<WorkspaceSummary | null>;
     defaults(
       workspace: string,
       chat: WorkspaceChat,

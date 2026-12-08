@@ -2730,6 +2730,12 @@ const workspaces = (
   overrides: Partial<NonNullable<BuzzClient["workspaces"]>> = {},
 ): NonNullable<BuzzClient["workspaces"]> => ({
   list: async () => [],
+  conversations: async (id) => ({
+    workspace: { id, name: id },
+    complete: true,
+    conversations: [],
+  }),
+  locate: async () => null,
   prepare: async () => async () => ({ status: "filed" }),
   defaults: async () => ({ canvas: "", agents: [], skipped: [] }),
   move: async () => ({ status: "filed" }),
@@ -2766,6 +2772,36 @@ it("discovers local workspaces and files only after creating a Solo with explici
   expect(published[0]?.kind).toBe(9007);
 });
 
+it("bounds the serialized workspace inventory and reports omissions", async () => {
+  const { client } = fake();
+  const conversations = Array.from({ length: 500 }, (_, index) => ({
+    id: `chat-${index}`,
+    name: 'Trail map "北" '.repeat(8),
+    type: "solo",
+    archived: false,
+    url: `buzz://channel/chat-${index}`,
+  }));
+  const workspace = { id: "work", name: "North Trail" };
+  client.workspaces = workspaces({
+    conversations: async () => ({ workspace, complete: true, conversations }),
+  });
+  const reply = await callTool(client, {}, "workspace_conversations", {
+    workspace: "work",
+  });
+  if (typeof reply !== "string") throw new Error("Expected JSON text");
+  const inventory = JSON.parse(reply);
+  expect(new TextEncoder().encode(reply).byteLength).toBeLessThanOrEqual(
+    16_384,
+  );
+  expect(inventory.conversations.length).toBeGreaterThan(0);
+  expect(inventory.conversations.length).toBeLessThan(conversations.length);
+  expect(inventory).toEqual({
+    workspace,
+    complete: false,
+    conversations: conversations.slice(0, inventory.conversations.length),
+  });
+});
+
 it("rejects unsupported or invalid workspace placement before publication", async () => {
   const { client, published } = relay();
   const args = {
@@ -2778,6 +2814,12 @@ it("rejects unsupported or invalid workspace placement before publication", asyn
   await expect(callTool(client, {}, "workspace_list", {})).rejects.toThrow(
     "unavailable on this host",
   );
+  await expect(
+    callTool(client, {}, "workspace_conversations", { workspace: "work" }),
+  ).rejects.toThrow("unavailable on this host");
+  await expect(
+    callTool(client, { channel: room }, "conversation_workspace", {}),
+  ).rejects.toThrow("unavailable on this host");
   await expect(callTool(client, {}, "channel_create", args)).rejects.toThrow(
     "unavailable on this host",
   );
@@ -4319,6 +4361,47 @@ it("changes each member once, however their key is written", async () => {
   expect(published.map((template) => template.kind)).toEqual([9000, 9001]);
 });
 
+it("refuses to change who is in the agent's own config and attention channels", async () => {
+  const own = (id: string, labels: string[]) =>
+    event({
+      kind: 39000,
+      tags: [
+        ["d", id],
+        ["name", id],
+        ["t", "system"],
+        ...labels.map((l) => ["t", l]),
+      ],
+    });
+  const config = "1e4c2f1a-8b3d-4c5e-9f60-718293a4b5c6";
+  const attention = "2e4c2f1a-8b3d-4c5e-9f60-718293a4b5c6";
+  const others = "3e4c2f1a-8b3d-4c5e-9f60-718293a4b5c6";
+  const { client, published } = fake([
+    own(config, ["agent-config", me]),
+    own(attention, ["agent-attention", me]),
+    own(others, ["agent-attention", alice]),
+  ]);
+  const refusal =
+    "This is your own config or Attention channel. Only your owner manages it.";
+  for (const channel of [config, attention]) {
+    await expect(
+      callTool(client, {}, "member_add", { channel, pubkeys: [bob] }),
+    ).rejects.toThrow(refusal);
+    await expect(
+      callTool(client, {}, "member_remove", { channel, pubkeys: [bob] }),
+    ).rejects.toThrow(refusal);
+    await expect(
+      callTool(client, {}, "channel_leave", { channel }),
+    ).rejects.toThrow(refusal);
+  }
+  expect(published).toEqual([]);
+  // Another agent's attention channel is not this agent's to refuse.
+  await callTool(client, {}, "member_add", {
+    channel: others,
+    pubkeys: [bob],
+  }).catch(() => undefined);
+  expect(published.map((template) => template.kind)).toEqual([9000]);
+});
+
 it("refuses member changes that do not fit, before publishing", async () => {
   const { client, published } = relay();
   const call = (name: string, args: Record<string, unknown>) =>
@@ -5070,6 +5153,67 @@ it("refuses a new DM with an archived identity, but opens an existing one", asyn
   });
   const existing = archivedPeople(false, [dm]);
   expect(await callTool(existing, {}, "dm", { to: [bob] })).toBe("dm-bob");
+});
+
+it("always includes the agent's owner in a DM it opens", async () => {
+  const dm = (id: string, ...people: string[]) =>
+    event({
+      kind: 39000,
+      tags: [["d", id], ["t", "dm"], ...[me, ...people].map((p) => ["p", p])],
+    });
+  // The DM with Bob alone is never reused: the owner would not see it.
+  const events = [...community, dm("dm-bob", bob)];
+  const { client: base, published } = fake(events);
+  const client = {
+    ...base,
+    owner: alice,
+    publish: vi.fn(async (template: Template) => {
+      events.push(dm("dm-bob-alice", bob, alice));
+      return base.publish(template);
+    }),
+  };
+  // @Bob names the older DM until the one with the owner exists, then that.
+  const searched = async () => {
+    const query = vi.mocked(client.query);
+    query.mockClear();
+    await search(client, { in: "@Bob" });
+    return query.mock.calls
+      .flatMap(([filters]) => filters)
+      .find((filter) => filter["#h"])?.["#h"];
+  };
+  expect(await searched()).toEqual(["dm-bob"]);
+  expect(await callTool(client, {}, "dm", { to: [bob] })).toMatch(
+    /^dm-bob-alice/,
+  );
+  expect(await searched()).toEqual(["dm-bob-alice"]);
+  expect(published[0]?.kind).toBe(41010);
+  expect(published[0]?.tags.filter((t) => t[0] === "p")).toEqual([
+    ["p", bob],
+    ["p", alice],
+  ]);
+  // Naming the owner too opens the same DM, and creates nothing.
+  expect(await callTool(client, {}, "dm", { to: [bob, alice] })).toMatch(
+    /^dm-bob-alice/,
+  );
+  expect(published).toHaveLength(1);
+});
+
+it("opens no DM with an agent", async () => {
+  const agent = keypair().pubkey;
+  const { client } = fake([
+    ...community,
+    event({
+      kind: 0,
+      pubkey: agent,
+      content: JSON.stringify({ name: "Helper" }),
+      tags: [["auth", bob, "", "0".repeat(128)]],
+    }),
+  ]);
+  const publish = vi.spyOn(client, "publish");
+  await expect(
+    callTool(client, {}, "dm", { to: [alice, agent] }),
+  ).rejects.toThrow(`Helper (${agent}) is an agent.`);
+  expect(publish).not.toHaveBeenCalled();
 });
 
 it("opens an existing DM with an archived identity past the first page", async () => {

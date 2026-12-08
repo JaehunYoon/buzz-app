@@ -898,6 +898,10 @@
     0 12px 32px -4px rgba(0, 0, 0, 0.14);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-sm: 0 0 2px rgba(0, 0, 0, 0.1), 0 4px 8px -2px rgba(0, 0, 0, 0.06);
+  /* A surface that floats over the whole app rather than one panel, like a tour. */
+  --shadow-overlay:
+    0 0 0 1px rgba(0, 0, 0, 0.06), 0 4px 8px -2px rgba(0, 0, 0, 0.08),
+    0 24px 48px -8px rgba(0, 0, 0, 0.18);
 
   /* --- Space. Six steps extracted from the Messages frame. --
      The scale is intentionally short: 4/8/12/16/20/24 covers the repeated
@@ -929,6 +933,7 @@
   --time-settle: 220ms;
   /* A long ease-out tail: it moves in about 200ms, then cushions into place. */
   --time-glide: 400ms;
+  --time-showcase: 960ms;
   --ease-state: ease;
   --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-settle: cubic-bezier(0.645, 0.045, 0.355, 1);
@@ -1354,6 +1359,7 @@
   --shadow-panel: 0 0 0 1px rgba(255, 255, 255, 0.08);
   --shadow-popover:
     0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -4px rgba(0, 0, 0, 0.5);
+  --shadow-overlay: 0 0 0 1px rgba(255, 255, 255, 0.08);
   --surface-base: var(--neutral-1);
   --surface-panel: var(--neutral-3);
   --surface-sheet-card: var(--sheet-card-fill);
@@ -1518,7 +1524,6 @@
   --bg-panel: var(--surface-panel); /* dark: neutral-3 */
   --bg-float: var(--surface-popover); /* dark: neutral-5 */
   --bg-scrim: #00000060;
-  --border-control: var(--border-prominent);
   /* Emoji artwork scales with text without becoming a readable type role. */
   --size-emoji-display: calc(var(--type-rem) * 2.625);
   --size-emoji-line: calc(var(--type-rem) * 3);
@@ -1591,6 +1596,10 @@
   --size-control-sm: 2rem;
   --size-control: 2.5rem;
   --size-control-lg: 3.25rem;
+  /* The avatar column beside messages. Appearance → Profile picture size
+     picks it through html[data-message-avatar-size]; nested replies and
+     media comments narrow it back to the small column. */
+  --size-message-avatar: var(--size-control-sm);
   --size-row: var(--size-control-sm);
   --size-navigator: 13.5rem;
   /* The grab area of a resize seam, deliberately wider than the gutter it sits
@@ -1624,6 +1633,7 @@
   --duration-panel-enter: var(--time-panel-enter);
   --duration-settle: var(--time-settle);
   --duration-glide: var(--time-glide);
+  --duration-showcase: var(--time-showcase);
   --duration-field-focus: var(--time-state);
   --easing-state: var(--ease-state);
   --easing-enter: var(--ease-enter);
@@ -1659,6 +1669,13 @@
   --rim-shade: #ffffff1f;
 }
 
+:root[data-message-avatar-size="medium"] {
+  --size-message-avatar: var(--size-control);
+}
+:root[data-message-avatar-size="large"] {
+  --size-message-avatar: var(--size-control-lg);
+}
+
 :root[data-color-mode="dark"],
 .dark {
   --bg-app: var(--neutral-2);
@@ -1672,7 +1689,6 @@
   --bg-glass-primary-hover: var(--glass-3);
   --bg-glass-secondary: var(--glass-4);
   --bg-glass-secondary-hover: var(--glass-5);
-  --border-control: var(--border-prominent);
   --bg-chrome-selected: var(--neutral-5);
 
   /* Darker secondary/tertiary grays fall below Buzz's APCA targets on raised

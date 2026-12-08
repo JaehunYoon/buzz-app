@@ -2361,6 +2361,34 @@ it("opens a plugin page link in message content through the host opener", () => 
   expect(onOpenLink).toHaveBeenCalledWith(href);
 });
 
+it("marks a mention the message named only as a reference, since it notified nobody", () => {
+  const profiles = new Map([[other, { name: "Sam" } as Profile]]);
+  const reference = render("@Sam can you look", {
+    participantProfiles: profiles,
+    patch: { mentions: [], mentionReferences: [other] },
+  });
+  expect(reference).toContain("data-mention-reference");
+  expect(reference).toContain("Sam wasn&#x27;t notified");
+  const addressed = render("@Sam can you look", {
+    participantProfiles: profiles,
+    patch: { mentions: [other], mentionReferences: [other] },
+  });
+  expect(addressed).toContain("data-mention-kind");
+  expect(addressed).not.toContain("data-mention-reference");
+  // A thread reply's channel copy keeps every name as a reference, including
+  // the people the reply did notify.
+  const copy = render("@Sam can you look", {
+    participantProfiles: profiles,
+    patch: {
+      mentions: [],
+      mentionReferences: [other],
+      sentFromThread: { rootId: "a".repeat(64) },
+    },
+  });
+  expect(copy).toContain("data-mention-kind");
+  expect(copy).not.toContain("data-mention-reference");
+});
+
 it("renders frozen forwarded mention labels without source profiles or notifications", () => {
   const content = `@A*B* (${other}) and @A*B*`;
   const html = render(content, {

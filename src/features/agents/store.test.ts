@@ -65,6 +65,49 @@ it("round-trips records and drops attention objects a reader would ignore", asyn
   expect(fixed.skipped).toEqual({});
 });
 
+it("skips a saved watch whose Interest is skipped, and saves it back as it was", async () => {
+  const storage = memoryStorage();
+  const watch = {
+    slug: "watch/tick",
+    value: {
+      type: "timer",
+      interest_id: "x",
+      prompt: "tick",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 1,
+      max_occurrences: null,
+      expires_at: null,
+    },
+    modifiedAt: 1,
+  };
+  storage.setItem(
+    recordKey(pubkey),
+    JSON.stringify({
+      ...record,
+      attention: {
+        "interest/x": {
+          slug: "interest/x",
+          value: { type: "interest" },
+          modifiedAt: 1,
+        },
+        "watch/tick": watch,
+      },
+    }),
+  );
+  const read = readRecords(storage)[pubkey] as AgentRecord;
+  expect(read.attention).toEqual({});
+  expect(read.skipped?.["watch/tick"]?.problem).toBe(
+    "Its Interest interest/x is skipped",
+  );
+  await writeRecord(storage, read);
+  expect(
+    JSON.parse(storage.getItem(recordKey(pubkey)) as string).attention[
+      "watch/tick"
+    ],
+  ).toEqual(watch);
+});
+
 it("keeps each agent's record under its own key and moves the old shared value", async () => {
   const storage = memoryStorage();
   const other = "b".repeat(64);

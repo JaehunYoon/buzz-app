@@ -233,7 +233,7 @@
   margin-inline-start: calc(-1 * var(--space-1h));
 }
 .unreadEdge[data-edge="above"] {
-  top: var(--space-3);
+  top: calc(var(--space-3) + var(--unread-edge-top-offset, 0px));
 }
 .unreadEdge[data-edge="below"] {
   bottom: var(--space-3);
@@ -954,6 +954,15 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   margin-left: auto;
   gap: var(--space-1h);
 }
+/* Installed plugins draw their own launcher icons; the host's stroke keeps the row a set. */
+.pluginLauncher {
+  display: contents;
+}
+.pluginLauncher svg,
+.pluginLauncher svg * {
+  /* biome-ignore lint/complexity/noImportantStyles: Plugin icons may set an inline stroke-width. */
+  stroke-width: 2 !important;
+}
 .channelDrawer {
   --panel-motion-exit-duration: 0ms;
   --panel-motion-offset: translateY(var(--space-3));
@@ -1102,16 +1111,19 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 
 /* Small status/count badges on a selected sidebar destination use a quieter
    paired surface so working never resembles the overflow glyph. */
-[class~="buzz-sidebar-navigation"]
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoids [class~=] attribute invalidation across every classed element in the sidebar. */
+:global(.buzz-sidebar-navigation)
   [data-selected]
   :is(.dmCount, .typing, .thinkingBadge) {
   background: var(--surface-row-selected-detail);
   color: var(--text-row-selected-detail);
 }
-[class~="buzz-sidebar-navigation"] [data-selected] .typing > span {
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+:global(.buzz-sidebar-navigation) [data-selected] .typing > span {
   background: currentColor;
 }
-[class~="buzz-sidebar-navigation"] [data-selected] .needsYouDot {
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+:global(.buzz-sidebar-navigation) [data-selected] .needsYouDot {
   background: var(--text-row-selected);
 }
 
@@ -1151,7 +1163,7 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 }
 /* The pinned row takes the place of the first row past the edge, which then
    shows through only once a drag puts the pinned row back. */
-.cardRows:has([data-card-pinned]) [data-card-clipped] {
+.cardRows[data-card-has-pinned] [data-card-clipped] {
   visibility: hidden;
 }
 /* A card shown as icons: every row as an identity tile, wrapping. Room above
@@ -1164,18 +1176,15 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .cardBody {
   display: flow-root;
 }
-/* Unread that waits on you past the edge: its own centered line under the last row
-   that shows, so it reads as the card's, not a row's. It only comes and goes
-   as the card settles, never mid-drag. */
-.cardWaiting {
-  display: flex;
-  justify-content: center;
-  padding-block-start: var(--space-half);
-}
 /* Releases and key steps settle onto a whole row; the drag itself follows the
    pointer exactly. */
 .cardRows:not([data-resizing]) {
   transition: max-height var(--duration-fast) var(--easing-enter);
+}
+/* The tour's tidy trims every card slowly, as a show. */
+.cardRows[data-card-showcase]:not([data-resizing]) {
+  transition-duration: var(--card-trim-duration, var(--duration-showcase));
+  transition-timing-function: var(--easing-settle);
 }
 /* The grip sits in the card's bottom edge and appears on hover. */
 .cardResize {
@@ -1236,4 +1245,48 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   .cardResize::after {
     transition: none;
   }
+}
+
+/* See all sits after the last visible conversation. */
+.cardSeeMore {
+  display: flow-root;
+}
+.subnavHost:empty {
+  display: none;
+}
+/* The subnav: the card itself, filling the list's second page
+   (SidebarListPage), with the card's own surface and padding. */
+.cardPage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The subnav's name is its back button, led by a back chevron. */
+.subnavBack {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.cardPageRows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block-end: var(--sidebar-scroll-tail, 0px);
+  scrollbar-width: thin;
+}
+
+/* The card fills the frame. Its last row can scroll clear of the floating
+   action through trailing space on the card's own surface. */
+.cardPageRows::after {
+  content: "";
+  display: block;
+  block-size: var(--sidebar-scroll-tail, 0px);
+}
+
+/* Match Base UI ContextMenuTrigger's touch-callout suppression on portaled rows. */
+.rowContext {
+  -webkit-touch-callout: none;
 }

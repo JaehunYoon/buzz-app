@@ -204,10 +204,12 @@ are there.
   three lessons changed a night, six kept, 160 characters each, and
   `mem/lessons` at most 2,000 bytes, which the agents service refuses beyond.
   `mem/lessons` holds only the lessons. A line you add or change in it, and a
-  heading or introduction you rewrite or take out, stays word for word. A
-  lesson you delete from it stays out of later reviews. Off, Pause, the
+  heading or introduction you rewrite or take out, stays word for word.
+  Self-review remembers the exact text of the 20 most recent lessons you
+  delete from it and keeps them out of later reviews. Off, Pause, the
   Attention plugin going off, Remembers you going off, another Bestie or
-  another account stops a review under way and commits nothing.
+  another account stops a review while the model is answering, and the
+  review commits nothing more; a relay write already sent can still finish.
 
   While `mem/lessons` is Self-review's, every turn of Bestie in that community
   carries a fixed line linking it (`LESSONS_LINK`), added by the app at turn

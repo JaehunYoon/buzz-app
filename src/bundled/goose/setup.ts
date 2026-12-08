@@ -19,10 +19,9 @@ import {
   type Choice,
   type GooseHost,
 } from "./goose";
-import {
-  type ConfigValue,
-  valuesOf,
-} from "../../features/agent-harness/acp/session";
+import { nativeSnapshot } from "./mcp-print";
+import { values } from "../../features/agent-harness/acp/options";
+import type { ConfigValue } from "../../features/agent-harness/acp/session";
 
 export type ConfigKey = Readonly<{
   name: string;
@@ -566,7 +565,7 @@ export class GooseSetup {
               );
               found.set(model, {
                 current: option?.currentValue ?? "",
-                levels: valuesOf(option?.options),
+                levels: values(option?.options).map(({ value }) => value),
               });
             } catch (error) {
               // One model goose cannot move to does not cost the others.
@@ -693,6 +692,11 @@ export class GooseSetup {
     }));
   }
 
+  /** The extensions goose's own config loads, which its agents run too,
+   * and their print. */
+  inheritedMcp() {
+    return this.with((goose) => nativeSnapshot(goose));
+  }
   private with<T>(
     run: (goose: GooseProcess, cwd: string) => Promise<T>,
     env: Readonly<Record<string, string>> = {},

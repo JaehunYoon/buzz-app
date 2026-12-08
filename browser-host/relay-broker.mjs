@@ -66,6 +66,7 @@ import {
 import { directMessageRefusal } from "../src/features/relay/direct-message-policy.ts";
 import { SocketRequestError } from "../src/features/relay/socket-requests.ts";
 import { CANVAS_MAX_EVENT_BYTES } from "../src/features/channel-templates/canvas-limits.ts";
+import { artifactFrameLimit } from "../src/features/relay/artifact-event-limits.ts";
 import {
   ARTIFACT_SYNC_MAX_VIEWS,
   artifactSyncFilter,
@@ -139,6 +140,9 @@ import {
 } from "../src/features/relay/live.ts";
 import {
   communityDestination,
+  parseRelayPolicy,
+  assertRelayAllowed,
+  assertRelayRemovable,
   parseCommunityAliases,
   relayOrigin,
 } from "../src/features/communities/destination.ts";
@@ -392,8 +396,15 @@ async function relayAuthority(fetch, relay) {
     soloMemberRoleUpdates:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-solo-member-role"),
+    // kind:41011 `["history","agents"]`: agents join a DM in place, or
+    // nothing changes. Older relays ignore the tag and may start another DM.
+    directMessageAgents:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-dm-agents"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
+    artifactSummaries: nip11.artifacts?.summary?.version === 1,
+    artifactFrameBytes: artifactFrameLimit(nip11),
     artifactSupport:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-ar"),
@@ -949,6 +960,7 @@ export function relayBrokerPlugin({
   browserOrigin,
   relayUrl,
   communityAliases,
+  relayPolicy,
   identity = () => loadIdentity(authorizedViewer),
   authority = relayAuthority,
   upstreamFetch,
@@ -980,6 +992,7 @@ export function relayBrokerPlugin({
       "browserOrigin must be an HTTPS origin without credentials, path, query, or fragment.",
     );
   const aliases = parseCommunityAliases(communityAliases);
+  const trust = parseRelayPolicy(relayPolicy);
   const defaultRelay = relayUrl?.trim() ? relayOrigin(relayUrl) : undefined;
   return {
     name: "buzz-relay-broker",
@@ -1290,7 +1303,7 @@ export function relayBrokerPlugin({
               const value = JSON.parse(raw).url;
               if (typeof value !== "string")
                 throw new Error("Enter a relay URL");
-              const destination = communityDestination(value, aliases);
+              const destination = communityDestination(value, aliases, trust);
               registered.set(destination.id, destination.url);
               return json(res, 200, destination);
             } catch (error) {
@@ -1361,7 +1374,11 @@ export function relayBrokerPlugin({
           let id;
           try {
             id = scoped
-              ? communityDestination(decodeURIComponent(parts[2]), aliases).id
+              ? communityDestination(
+                  decodeURIComponent(parts[2]),
+                  aliases,
+                  trust,
+                ).id
               : undefined;
           } catch {
             return json(res, 400, { error: "Invalid community" });
@@ -1373,6 +1390,11 @@ export function relayBrokerPlugin({
                 ? "Register this community first"
                 : "Select a community or configure BUZZ_RELAY_URL for unscoped requests",
             });
+          try {
+            assertRelayAllowed(relay, trust);
+          } catch (error) {
+            return json(res, 403, { error: error.message });
+          }
           const route = scoped ? `/api/relay/${parts[3]}` : url.pathname;
           if (route === "/api/relay/identity" && req.method === "GET")
             return json(res, 200, { viewer });
@@ -1843,6 +1865,8 @@ export function relayBrokerPlugin({
               sidebarMuteWrites: true,
               channelKit: true,
               channelIdentity: (await getAuthority(relay)).channelIdentity,
+              directMessageAgents: (await getAuthority(relay))
+                .directMessageAgents,
               readState: true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
@@ -2962,6 +2986,7 @@ export function relayBrokerPlugin({
             if (!scoped)
               return json(res, 400, { error: "Select a community first" });
             try {
+              if (leave) assertRelayRemovable(relay, trust);
               // The viewer's own leave request has one shape; the body carries nothing.
               if (inviteList) invitePath = inviteListPath(filters);
               filters = invite
@@ -3347,7 +3372,17 @@ export function relayBrokerPlugin({
             !readPublishing &&
             !snapshot &&
             !channelActivity &&
-            !validFilters(filters)
+            !validFilters(filters) &&
+            !(
+              route === "/api/relay/query" &&
+              Array.isArray(filters) &&
+              filters.length === 1 &&
+              filters[0]?.artifact === "summary" &&
+              ["current", "head", "history"].includes(
+                filters[0].query?.artifact,
+              ) &&
+              validFilters([filters[0].query])
+            )
           )
             return json(res, 400, { error: "Read filter rejected" });
           if (publishing || readPublishing) {

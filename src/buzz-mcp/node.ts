@@ -310,6 +310,7 @@ export function nodeClient(
   return {
     pubkey,
     key: pubkey,
+    owner,
     searchFromLookup: relaySearchFromLookup(options.relay),
     query: async (filters, { signal } = {}) =>
       eventsDto(await request("/query", JSON.stringify(filters), signal)),

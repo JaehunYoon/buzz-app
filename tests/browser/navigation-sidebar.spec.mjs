@@ -163,16 +163,15 @@ test.describe("workspace heading resize", () => {
       }, scale);
       for (const width of ["Home", "End"]) {
         await handle.press(width);
-        const label = heading.getByText(title, { exact: true });
         // Locator hover may scroll and retry even after scrollIntoViewIfNeeded,
-        // so let it finish before either measurement. It also picks a point
+        // so let it finish before measuring. It also picks a point
         // that reaches the heading: the floating New button can cover the
         // start of a label resting at the bottom of the sidebar.
         await heading.hover();
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(arrow).toBeVisible();
-        const revealed = await label.boundingBox();
-        expect(revealed).not.toBeNull();
+        // The title makes room for the revealed actions, so its caret stays
+        // clear of every one of them.
         await expect
           .poll(async () =>
             heading.evaluate((row) => {
@@ -180,26 +179,38 @@ test.describe("workspace heading resize", () => {
                 .querySelector(".buzz-split-button")
                 .getBoundingClientRect();
               const bounds = row.getBoundingClientRect();
-              return (
-                control.left >= bounds.left - 0.5 &&
-                control.right <= bounds.right + 0.5
-              );
+              const caret = row
+                .querySelector("summary > [data-navigation-reveal]")
+                .getBoundingClientRect();
+              const clear = [
+                ...row.querySelectorAll(
+                  ".navigation-section-heading-actions button",
+                ),
+              ].every((button) => {
+                const rect = button.getBoundingClientRect();
+                return (
+                  caret.right <= rect.left + 0.5 ||
+                  caret.bottom <= rect.top + 0.5
+                );
+              });
+              return {
+                contained:
+                  control.left >= bounds.left - 0.5 &&
+                  control.right <= bounds.right + 0.5,
+                clear,
+              };
             }),
           )
-          .toBe(true);
-        // Leaving with a raw pointer move cannot scroll, so the resting label
-        // is comparable with the revealed one.
+          .toEqual({ contained: true, clear: true });
         await page.mouse.move(800, 600);
         await expect(actions).toHaveCSS("opacity", "0");
-        expect(await label.boundingBox()).toEqual(revealed);
       }
     }
     await handle.press("Home");
     await heading.hover();
     await expect(caret).toHaveCSS("opacity", "1");
     await expect(disclosure).toHaveJSProperty("open", true);
-    // The caret follows the title on every card, so a truncated title's caret
-    // sits under the revealed actions; the title start still toggles it.
+    // The title start toggles the card.
     // A locator click waits for the heading to settle and hit-tests the title,
     // unlike a click at coordinates measured before it settles.
     await heading
@@ -334,11 +345,6 @@ test("channel sidebar resizes from the full gutter and persists", async ({
     geometry.panelGap,
     0,
   );
-  // The resize target begins at the conversation card's edge, a panel gap
-  // past the sidebar, outside sidebar action targets.
-  expect(grip.x).toBeCloseTo(before.x + before.width + geometry.panelGap, 0);
-  expect(grip.width).toBe(8);
-  expect(grip.height).toBeGreaterThan(500);
   // The scrollport reaches the joined panel seam without an inner border.
   expect(before.x + before.width - (listBox.x + listBox.width)).toBeCloseTo(
     0,
@@ -360,18 +366,18 @@ test("channel sidebar resizes from the full gutter and persists", async ({
       };
     });
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-  // Hover must resolve to the resize target across the grip and both gutter edges.
+  // The resize target can be grabbed just inside or outside the sidebar edge.
   expect(
-    await handle.evaluate((element) => {
+    await handle.evaluate((element, edge) => {
       const bounds = element.getBoundingClientRect();
-      return [1, bounds.width / 2, bounds.width - 1].map((offset) => {
+      return [-4, 0, 4].map((offset) => {
         const hit = document.elementFromPoint(
-          bounds.left + offset,
+          edge + offset,
           bounds.top + bounds.height / 2,
         );
         return hit === element && getComputedStyle(hit).cursor === "ew-resize";
       });
-    }),
+    }, before.x + before.width),
   ).toEqual([true, true, true]);
   await expect.poll(async () => (await tooltip()).delay).toBe("0.6s");
   await expect.poll(tooltip).toMatchObject({
@@ -383,17 +389,13 @@ test("channel sidebar resizes from the full gutter and persists", async ({
   await expect
     .poll(async () => (await sidebar.boundingBox())?.width)
     .toBeGreaterThan(before.width);
-  const keyboardWidth = (await sidebar.boundingBox()).width;
+  const afterKeyboard = await sidebar.boundingBox();
+  const keyboardWidth = afterKeyboard.width;
   const movedGrip = await handle.boundingBox();
-  await page.mouse.move(
-    movedGrip.x + movedGrip.width / 2,
-    movedGrip.y + movedGrip.height / 2,
-  );
+  const dragStart = afterKeyboard.x + keyboardWidth - 4;
+  await page.mouse.move(dragStart, movedGrip.y + movedGrip.height / 2);
   await page.mouse.down();
-  await page.mouse.move(
-    movedGrip.x + movedGrip.width / 2 + 120,
-    movedGrip.y + movedGrip.height / 2,
-  );
+  await page.mouse.move(dragStart + 120, movedGrip.y + movedGrip.height / 2);
   await expect
     .poll(() =>
       page.evaluate(() => {

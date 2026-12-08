@@ -93,7 +93,14 @@ export function UpdateSettings({
       "Automatic updates aren't available on this build. Download the latest release manually.",
     available: "Preparing update…",
     downloading: "Downloading update…",
-    installing: "Installing update…",
+    installing:
+      status.state === "installing"
+        ? {
+            checking: "Checking for updates…",
+            downloading: `Downloading ${status.version}…`,
+            installing: "Installing update…",
+          }[status.step]
+        : "",
     ready:
       status.state === "ready"
         ? status.isOlder

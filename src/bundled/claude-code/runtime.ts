@@ -1,4 +1,11 @@
 import { readSubthread } from "../../features/relay/subthread";
+import {
+  mcpFingerprint,
+  mcpGeneration,
+  startList,
+} from "../../features/agents/mcp-servers";
+import { type ClaudeReads, claudeChanged, claudeSnapshot } from "./inherited";
+
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -57,7 +64,11 @@ import {
   ownerRows,
   ownerTurns,
 } from "../../features/agents/owner-view";
-import { localStore, type AgentStore } from "../../features/agents/store";
+import {
+  localStore,
+  storeMemo,
+  type AgentStore,
+} from "../../features/agents/store";
 import {
   agentFolders,
   conversationFolder,
@@ -77,7 +88,7 @@ import type {
 } from "../../features/agents/service";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
 import { hasOwnEnv } from "../agents/agent-env";
-import type { Host } from "../../features/host/service";
+import type { Host, HostFileWrites } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
@@ -122,6 +133,7 @@ import {
   AgentSessions,
   type Attribute,
   localSessions,
+  type SavedSession,
   Spare,
 } from "./sessions";
 import { PROTECTED, refused } from "./attribution";
@@ -130,6 +142,7 @@ import {
   inferenceBundle,
   isBuzzUuid,
   isHex64,
+  parseBinding,
   type SessionEvent,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
@@ -147,7 +160,14 @@ import {
 } from "./transcript";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
-import { withWakes } from "../../features/agents/session-usage";
+import {
+  withLauncherSessionIds,
+  withWakes,
+} from "../../features/agents/session-usage";
+
+/** The MCP list the agent's sessions start on now, for fingerprints. */
+const mcpOf = (config: unknown, handle: unknown) =>
+  handle ? mcpFingerprint(config) : null;
 
 /** The effort levels Claude lists, which a session can switch to between
  * turns. Claude runs `max` as `xhigh` in a stream-json session, so it is not
@@ -206,19 +226,22 @@ export type SavedConversation = Conversation &
 const STOP_WAIT_MS = 5_000;
 /** An agent's own `claude` asks for the device's environment variables and
  * that agent's; its pinned protected copy never does. A spare, started for no
- * agent yet, asks with none named and gets the device's alone. */
+ * agent yet, asks with none named and gets the device's alone. It keeps the
+ * `mcpSlots` it asks for, whose values it reads from its environment. */
 const agentEnv = (
   id: string,
   options: Parameters<Spawn>[1],
   agent?: AgentKey,
-) =>
-  id === "claude"
-    ? {
-        ...options,
-        secrets: [...(options?.secrets ?? []), "agent-env" as const],
-        ...(agent && { envAgent: pubkeyOf(agent) }),
-      }
-    : options;
+) => {
+  if (id !== "claude") return options;
+  const { mcpSlots, ...rest } = options ?? {};
+  return {
+    ...rest,
+    secrets: [...(options?.secrets ?? []), "agent-env" as const],
+    ...(agent && { envAgent: pubkeyOf(agent) }),
+    ...(agent && mcpSlots?.length && { mcpSlots }),
+  };
+};
 const CONVERSATION_READ_TIMEOUT_MS = 4_000;
 const CHAT = [9, 40002];
 
@@ -234,10 +257,10 @@ type Entry = {
   /** Its `core` memory as its latest turn read it; a change restarts idle
    * sessions, which resume with their history. */
   memory?: string | null | undefined;
-  /** The latest admitted delivery's handle, used by its running tools. */
+  /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
-  /** Where each conversation's tools default to: its latest turn's thread. */
-  contexts: Map<string, Context>;
+  /** Where tools default to, with the active invocation's work handle. */
+  contexts: Map<string, { context: Context; handle: AgentHandle }>;
   /** Records confirmed final publication by the admitted community wake. */
   wakePublished?: () => void;
   /** The folders each conversation's process may use: its Solo chat's
@@ -309,6 +332,10 @@ const baseOf = (systemPrompt: string) =>
 /** A turn's run returns once Claude has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
 
+/** The sweep of MCP files an earlier run of the app left, started by the
+ * first local runtime: once per app, as every runtime shares the folder. */
+let swept: Promise<void> | undefined;
+
 export class ClaudeRuntime {
   private disposed = false;
   private readonly confirmedRemote = new Set<AgentKey>();
@@ -345,6 +372,51 @@ export class ClaudeRuntime {
   private readonly notices = new Map<AgentKey, Map<string, string>>();
   /** Counts changes of credentials, which start processes again. */
   private credentials = 0;
+  /** How a local process reads Claude Code's own MCP servers when it
+   * starts; a remote target's are its own. */
+  private nativeMcp() {
+    const readFile = this.host.readFile?.bind(this.host);
+    if (this.target || !readFile) return {};
+    const resolve = this.host.resolveDirectory?.bind(this.host);
+    return {
+      nativeMcp: (cwd: string) => claudeSnapshot(readFile, cwd, resolve),
+    };
+  }
+  /** Where a local process's copies of Claude Code's own servers go: a file
+   * in Buzz's private folder, which only the user can open. */
+  private mcpFile() {
+    const { privateFolder, writeFile, removeFile } = this.host;
+    if (this.target || !privateFolder || !writeFile || !removeFile) return {};
+    const host = this.host;
+    return {
+      mcpFile: async (config: Readonly<Record<string, unknown>>) => {
+        const folder = await privateFolder.call(host, "claude-code-mcp");
+        // No write races the sweep of files a crash left behind.
+        await swept;
+        const path = `${folder}/${crypto.randomUUID()}.json`;
+        await writeFile.call(
+          host,
+          path,
+          new TextEncoder().encode(JSON.stringify(config)),
+        );
+        return { path, remove: () => removeFile.call(host, path) };
+      },
+    };
+  }
+  /** Whether any of this agent's running processes started with other MCP
+   * servers of Claude Code's own than its config has now: each folder they
+   * started in is read once, sharing one read of `~/.claude.json`. A folder
+   * that can't be read counts as unchanged. */
+  nativeMcpChanged(agent: AgentKey, reads?: ClaudeReads): Promise<boolean> {
+    return claudeChanged(
+      this.host.readFile?.bind(this.host),
+      (this.agents.get(agent)?.sessions.processes() ?? []).flatMap((process) =>
+        process.nativeMcp ? [process.nativeMcp] : [],
+      ),
+      this.host.resolveDirectory?.bind(this.host),
+      reads,
+    );
+  }
   /** One process started ahead of need, for any agent's next new conversation. */
   private readonly spare = new Spare(
     // Started ahead of need, it never stops a conversation to make room.
@@ -362,12 +434,20 @@ export class ClaudeRuntime {
   );
 
   constructor(
-    private readonly host: Pick<Host, "spawn" | "resolveDirectory"> & {
-      /** The host's typed calls, built once: history read with them is kept
-       * for them and shared with the agents' usage. Absent on an execution
-       * target. */
-      native?: ClaudeNative;
-    },
+    private readonly host: Pick<
+      Host,
+      | "spawn"
+      | "resolveDirectory"
+      | "readFile"
+      | "privateFolder"
+      | "listEntries"
+    > &
+      Partial<Pick<HostFileWrites, "writeFile" | "removeFile">> & {
+        /** The host's typed calls, built once: history read with them is kept
+         * for them and shared with the agents' usage. Absent on an execution
+         * target. */
+        native?: ClaudeNative;
+      },
     /** What each agent's turns read of its community, while it can be read. */
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
     /** The agent's `core` memory as the host keeps it (`Agents.core`). */
@@ -405,7 +485,17 @@ export class ClaudeRuntime {
     private readonly gatewayRoute?: (
       agent: AgentKey,
     ) => EligibleRoute | undefined,
-  ) {}
+  ) {
+    const { privateFolder, removeFile, listEntries } = host;
+    if (target || !privateFolder || !removeFile || !listEntries) return;
+    // Files a crash left behind, secrets and all, gone before any write.
+    swept ??= (async () => {
+      const folder = await privateFolder.call(host, "claude-code-mcp");
+      for (const name of await listEntries.call(host, folder))
+        if (name.endsWith(".json"))
+          await removeFile.call(host, `${folder}/${name}`).catch(() => {});
+    })().catch(() => {});
+  }
 
   /** A failed turn's error as its report says it, such as where to fix
    * Claude's credentials. */
@@ -741,7 +831,10 @@ export class ClaudeRuntime {
             !this.target &&
             !(this.bound(agent.key) || this.confirmedRemote.has(agent.key)),
         )
-        .map((agent) => where(this.resolveConfig(agent.config))),
+        .map((agent) => ({
+          ...where(this.resolveConfig(agent.config)),
+          ...this.nativeMcp(),
+        })),
     );
     this.notify();
   }
@@ -853,30 +946,41 @@ export class ClaudeRuntime {
   ownerConversations(agent: AgentKey): SavedConversation[] {
     return ownerRows(this.conversations(agent), this.reads(agent));
   }
+  /** Saved session lists, read again only once agent storage changes:
+   * `sessions` lists every agent's on each change. */
+  private savedLists?: ReturnType<typeof storeMemo<[string, SavedSession][]>>;
   /** The agent's saved sessions, most recently used first, including those in
    * channels only the agent can read; show them through `ownerConversations`. */
   conversations(agent: AgentKey): SavedConversation[] {
     const reads = this.reads(agent);
+    this.savedLists ??= storeMemo(this.storage);
+    const lists = this.savedLists;
     const saved =
       this.bound(agent) || this.confirmedRemote.has(agent)
-        ? this.storage
-            .keys()
-            .filter((key) =>
-              key.startsWith("buzz.claude-code.sessions.execution.v1:"),
-            )
-            .flatMap((key) => {
-              const [scope, owner] = JSON.parse(
-                key.slice("buzz.claude-code.sessions.execution.v1:".length),
-              ) as string[];
-              if (owner !== agent || scope !== reads?.scope) return [];
-              const session = this.record(this.storage.get(key) ?? "null");
-              return localSessions(
-                this.storage,
-                agent,
-                `buzz.claude-code.sessions.remote.v1:${session.key}`,
-              ).list();
-            })
-        : this.savedSessions(agent).list();
+        ? lists(
+            JSON.stringify(["execution", agent, reads?.scope ?? null]),
+            () =>
+              this.storage
+                .keys()
+                .filter((key) =>
+                  key.startsWith("buzz.claude-code.sessions.execution.v1:"),
+                )
+                .flatMap((key) => {
+                  const [scope, owner] = JSON.parse(
+                    key.slice("buzz.claude-code.sessions.execution.v1:".length),
+                  ) as string[];
+                  if (owner !== agent || scope !== reads?.scope) return [];
+                  const session = this.record(this.storage.get(key) ?? "null");
+                  return localSessions(
+                    this.storage,
+                    agent,
+                    `buzz.claude-code.sessions.remote.v1:${session.key}`,
+                  ).list();
+                }),
+          )
+        : lists(JSON.stringify(["local", agent]), () =>
+            this.savedSessions(agent).list(),
+          );
     return saved.map(([key, saved]) => {
       const { channelId, root, ...location } = sessionSource(
         this.storage,
@@ -1066,6 +1170,17 @@ export class ClaudeRuntime {
       sessions,
       standaloneSessions(this.storage, "claude-code", agent).list(),
     );
+  }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const [, saved] of this.savedSessions(agent).list()) {
+      const binding = parseBinding(saved.gateway);
+      if (binding && !ids.has(saved.id))
+        ids.set(saved.id, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
   }
   /** What each of the agent's sessions started with. */
   private prompts(agent: AgentKey) {
@@ -1656,7 +1771,9 @@ export class ClaudeRuntime {
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
-            entry.contexts.set(key, context);
+            // A background continuation can use the tools after the prompt
+            // settles. Keep its publishing handle with the live conversation.
+            entry.contexts.set(key, { context, handle: agent });
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1678,7 +1795,7 @@ export class ClaudeRuntime {
             if (result.undelivered)
               agent.restoreNotes?.(channel, notes, noteRoot);
           },
-          () => undefined,
+          () => {},
         );
       },
     );
@@ -1878,7 +1995,6 @@ export class ClaudeRuntime {
               entry.handle = agent;
               entry.team = team ?? "";
               entry.directories.delete(COMMUNITY_SESSION);
-              entry.contexts.set(COMMUNITY_SESSION, {});
               let stopping: Promise<void> | undefined;
               const stop = () => {
                 stopping = entry.sessions
@@ -1901,6 +2017,11 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    accepted: () =>
+                      entry.contexts.set(COMMUNITY_SESSION, {
+                        context: {},
+                        handle: agent,
+                      }),
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
                     ...this.turnAttribution(
@@ -2313,7 +2434,10 @@ export class ClaudeRuntime {
     const tools =
       (cwd: string): ToolServer =>
       async (conversation, message, signal, check, contextTokens) => {
-        const handle = entry.handle;
+        const toolContext = conversation
+          ? entry.contexts.get(conversation)
+          : undefined;
+        const handle = toolContext?.handle ?? entry.handle;
         const client = () =>
           handle &&
           appClient(handle, {
@@ -2355,8 +2479,7 @@ export class ClaudeRuntime {
             signal,
             callSignal: signal,
           });
-        const context =
-          (conversation && entry.contexts.get(conversation)) || {};
+        const context = toolContext?.context ?? {};
         const published =
           conversation === COMMUNITY_SESSION ? entry.wakePublished : undefined;
         const reply = await respond(
@@ -2390,7 +2513,8 @@ export class ClaudeRuntime {
         ? {
             spare: {
               take: async (where: Parameters<Spare["take"]>[0]) =>
-                (await hasOwnEnv(agent)) === false
+                (await hasOwnEnv(agent)) === false &&
+                !mcpOf(entry.config, entry.handle)
                   ? this.spare.take(where)
                   : undefined,
             },
@@ -2448,6 +2572,9 @@ export class ClaudeRuntime {
           });
       },
       onChange: () => this.notify(),
+      onClose: (key) => {
+        entry.contexts.delete(key);
+      },
       fingerprint: (key) =>
         JSON.stringify([
           key ? (entry.directories.get(key) ?? []) : [],
@@ -2458,6 +2585,8 @@ export class ClaudeRuntime {
           entry.config.workspace,
           entry.config.instructions,
           entry.config.scope,
+          mcpOf(entry.config, entry.handle),
+          mcpGeneration(pubkeyOf(agent)),
           entry.team,
           entry.name,
           entry.memory,
@@ -2492,8 +2621,14 @@ export class ClaudeRuntime {
         const cwd = folder || workspace;
         const handle = entry.handle;
         const sections = sectionsOf(handle, key);
+        // Read once: for the names the agent's servers can't take, and for
+        // the definitions the process copies.
+        // A protected launch reads none.
+        const snapshot = gate ? undefined : this.nativeMcp().nativeMcp?.(cwd);
         return {
           ...where(entry.config),
+          ...(snapshot ? { nativeMcp: () => snapshot } : {}),
+          ...this.mcpFile(),
           cwd,
           ...(gate
             ? {
@@ -2515,6 +2650,14 @@ export class ClaudeRuntime {
             ? { agent: { pubkey: handle.pubkey, relay: handle.relay } }
             : {}),
           ...this.checks(agent),
+          ...(handle && !gate
+            ? {
+                mcp: startList(
+                  entry.config,
+                  ((await snapshot)?.servers ?? []).map((i) => i.name),
+                ),
+              }
+            : {}),
           hook: (session, event, input) =>
             this.hook(agent, session, event, input),
           tools: tools(cwd),

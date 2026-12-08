@@ -95,6 +95,7 @@ function mount(
     onPasteTooLong?: () => void;
     links?: boolean;
     acceptRecipient?: EditableInputProps["acceptRecipient"];
+    onPastedMentions?: EditableInputProps["onPastedMentions"];
     onEditLink?: EditableInputProps["onEditLink"];
   } = {},
 ) {
@@ -126,6 +127,7 @@ function mount(
             ...(options.links ? linkDecorations(current.text) : []),
           ].sort((a, b) => a.start - b.start)
         }
+        onPastedMentions={options.onPastedMentions}
         {...(options.acceptRecipient
           ? { acceptRecipient: options.acceptRecipient }
           : {})}
@@ -264,7 +266,7 @@ describe("blurred native selection", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each(["MacIntel", "Linux x86_64"])(
-    "releases a WebKit caret while retaining its last native position on %s",
+    "releases a WebKit caret on blur, but not on window blur, retaining its native position on %s",
     (platform) => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
       vi.spyOn(navigator, "vendor", "get").mockReturnValue(
@@ -273,9 +275,14 @@ describe("blurred native selection", () => {
       const h = mount("message");
       const node = h.input.querySelector("p")?.firstChild;
       if (!node) throw new Error("Editor text unavailable");
+      act(() => h.input.focus());
       // Blur can precede the selectionchange which would adopt this caret.
       document.getSelection()?.collapse(node, 2);
+      // Another app coming forward blurs the editor but leaves it active,
+      // and the caret must survive the return.
       act(() => fireEvent.blur(h.input));
+      expect(document.getSelection()?.rangeCount).toBe(1);
+      act(() => h.input.blur());
       expect(document.getSelection()?.rangeCount).toBe(0);
       expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([2, 2]);
       act(() => h.input.focus());
@@ -289,7 +296,7 @@ describe("blurred native selection", () => {
     );
     const h = mount("message");
     act(() => h.input.setSelectionRange(1, 4));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.toString()).toBe("ess");
     expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([1, 4]);
   });
@@ -302,7 +309,7 @@ describe("blurred native selection", () => {
     const other = document.createTextNode("other surface");
     document.body.append(other);
     document.getSelection()?.collapse(other, 2);
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.anchorNode).toBe(other);
     expect(document.getSelection()?.anchorOffset).toBe(2);
     other.remove();
@@ -312,7 +319,7 @@ describe("blurred native selection", () => {
     vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
     const h = mount("message");
     act(() => h.input.setSelectionRange(2, 2));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.rangeCount).toBe(1);
   });
 });
@@ -3883,6 +3890,45 @@ it.each([
   const target = mount();
   paste(target.input, copied.text ?? "", copied.html);
   expect(target.markdown()).toBe(h.markdown());
+});
+
+it("restores the formatted pasted fragment when a pending handle stays literal", () => {
+  let id = "";
+  const h = mount("", {
+    onPastedMentions: (chips) => {
+      id = chips[0]?.id ?? "";
+    },
+  });
+  paste(
+    h.input,
+    "Hi @unknown",
+    copyHtml("Hi <strong>@unk<em>nown</em></strong>"),
+  );
+  expect(h.draft().pending).toHaveLength(1);
+  act(() => h.input.settlePendingMention(id, null));
+  expect(h.draft().pending).toBeUndefined();
+  expect(h.input).toHaveValue("Hi @unknown");
+  expect(h.input.querySelector("strong")).toHaveTextContent("@unknown");
+  expect(h.input.querySelector("em")).toHaveTextContent("nown");
+  act(() => h.input.undo(false));
+  expect(h.input).toHaveValue("");
+  act(() => h.input.undo(true));
+  expect(h.input.querySelector("strong")).toHaveTextContent("@unknown");
+  expect(h.input.querySelector("em")).toHaveTextContent("nown");
+});
+
+it("keeps formatting added to a pasted handle when an adjacent edit returns it to text", async () => {
+  const h = mount("", { onPastedMentions: vi.fn() });
+  paste(h.input, "Ask @unknown");
+  expect(h.draft().pending).toHaveLength(1);
+  act(() => {
+    h.input.setSelectionRange(4, h.input.value.length);
+    h.input.toggleFormat("spoiler");
+    h.input.setSelectionRange(h.input.value.length, h.input.value.length);
+  });
+  await h.user.keyboard("s");
+  expect(h.draft().pending).toBeUndefined();
+  expect(h.input.querySelector("[data-spoiler]")).toHaveTextContent("@unknown");
 });
 
 it("uses plain text when pasting rich content into an existing code block", async () => {

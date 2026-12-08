@@ -1297,7 +1297,7 @@ async fn claude_child_key(
     if !own_setup {
         secrets.push(crate::claude_key::SECRET.to_owned());
     }
-    let agent_env = lists.for_process(Some(ADA)).await;
+    let agent_env = lists.for_process(Some(ADA), &[]).await;
     let removed = HashMap::from([("ANTHROPIC_API_KEY".to_owned(), None)]);
     let inherited = [("ANTHROPIC_API_KEY".into(), "sk-ant-inherited".into())];
     let mut command = Command::new("/usr/bin/printenv");
@@ -1458,4 +1458,18 @@ fn proxy_environment_gives_the_lists_and_never_the_proxy() {
     assert_eq!(reported["proxied"], true);
     assert_eq!(reported["lists"][0], "localhost,.internal");
     assert!(!reported.to_string().contains("password"));
+}
+
+#[test]
+fn env_folder_reads_only_declared_variables() {
+    let process: HostProcess = serde_json::from_value(serde_json::json!({
+        "id": "codex", "program": "codex",
+        "managed": {"dir": "codex", "envFolders": ["CODEX_HOME"]}
+    }))
+    .unwrap();
+    assert!(folder_declared(&process, "CODEX_HOME"));
+    assert!(!folder_declared(&process, "HOME"));
+    let bare: HostProcess =
+        serde_json::from_value(serde_json::json!({"id": "codex", "program": "codex"})).unwrap();
+    assert!(!folder_declared(&bare, "CODEX_HOME"));
 }

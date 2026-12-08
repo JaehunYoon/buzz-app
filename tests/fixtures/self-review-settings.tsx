@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { bestieTab } from "../../src/bundled/bestie/BestieTab";
 import { memory, withFeature } from "../../src/bundled/bestie/features";
 import { startSelfReview } from "../../src/bundled/bestie/self-review-host";
-import { createAttentionComponents } from "../../src/bundled/watching/Tab";
+import { createTab } from "../../src/bundled/watching/Tab";
 import "../../src/shared/styles/globals.css";
 import { relay, start } from "./self-review-io";
 
@@ -39,7 +39,7 @@ const Tab = bestieTab(
   { has: () => false, subscribe: () => () => {} },
   review,
 ).component;
-const { WatchingTab } = createAttentionComponents({
+const WatchingTab = createTab({
   relay,
   agents: attention,
   navigation,

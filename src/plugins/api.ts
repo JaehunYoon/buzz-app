@@ -7,6 +7,9 @@ export type PluginManifest = Readonly<{
   id: string;
   name: string;
   apiVersion: 1;
+  /** Oldest Buzz release the plugin runs on, as `MAJOR.MINOR.PATCH`. An older
+   * Buzz refuses to install the plugin or update to it. */
+  minBuzzVersion?: string;
   description?: string;
   /** Support Git update notices. The user's saved choice overrides this default. */
   updates?: Readonly<{ defaultEnabled: boolean }>;
@@ -74,14 +77,22 @@ export type PluginManifest = Readonly<{
         dir: string;
         entry?: string;
         envPresence?: readonly string[];
+        envFolders?: readonly string[];
       }>;
     }>[];
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
      * commands bound to an Attention source run. */
     mcp?: boolean;
-    /** The plugin may read files with `host.readFile` and resolve directories
-     * with `host.resolveDirectory`, with the user's own access. */
+    /** The plugin may read files with `host.readFile` and resolve
+     * directories with `host.resolveDirectory`, with the user's own access. */
     files?: boolean;
+    /** A bundled plugin may write, copy, link and remove files with the
+     * host's bundled-only file writes (`HostFileWrites`). No write follows a link. Needs `files`; bundled
+     * plugins only. */
+    fileWrites?: boolean;
+    /** Buzz's private folders, by name, that a bundled plugin's
+     * `deletePrivate` may delete in. Needs `fileWrites`; bundled plugins only. */
+    privateFolders?: readonly string[];
     /** Pathless temporary saves in host-selected private storage; no read access. */
     managedFiles?: boolean;
     /** `host.requestBytes` may also read raster images from any public HTTPS
@@ -92,6 +103,9 @@ export type PluginManifest = Readonly<{
      * and icon a public HTTPS page names in its head, one hop at a time with
      * no cookies. The page itself never comes back. */
     publicPages?: boolean;
+    /** `deviceSettings.set` may change Buzz's own preferences on this
+     * device. Every plugin can read and subscribe to them without it. */
+    deviceSettingWrites?: boolean;
   }>;
 }>;
 // Module evaluation must be pure. apply owns resources through ctx.effect.
@@ -112,6 +126,7 @@ declare module "@deepseek-ai/cordis" {
       agentHooks?: readonly string[];
       agentExecution?: readonly string[];
       agentPromptSections?: readonly string[];
+      deviceSettingWrites?: boolean;
     }>;
   }
 }

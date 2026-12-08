@@ -93,6 +93,11 @@ import {
   syntaxOf,
 } from "./SearchFilterGuide";
 import { MatchRank, matchName, matchRank } from "../../features/search/match";
+import {
+  type SupplementAnswer,
+  type SupplementSource,
+  useSearchSupplements,
+} from "./useSearchSupplements";
 import { useUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import {
@@ -171,6 +176,7 @@ import {
   verifiedLabel,
 } from "../../features/profiles/name-preference";
 import {
+  dmIdentity,
   dmNamedParticipants,
   sortParticipantNames,
 } from "../../features/identity-names/participant-order";
@@ -207,6 +213,8 @@ const confirmedMutes = (
 
 /** The most rows the People and Agents groups each show. */
 const PERSON_ROWS = 6;
+const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
+const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
 const noMembers: readonly string[] = [];
 
 /** "Show more messages" extends the search and "Ask" hands it to an agent;
@@ -285,8 +293,11 @@ export function SearchResults({
   decisions,
   community,
   deviceIndex,
+  supplements,
 }: {
   session: RelaySession;
+  /** Plugin search supplements, each shown as its own ranked group. */
+  supplements?: SupplementSource | undefined;
   /** Messages this device already received, matched on every key above
    * the relay's hits. */
   deviceIndex?: DeviceIndex | undefined;
@@ -907,7 +918,7 @@ export function SearchResults({
     [deviceIndex, searchKey],
   );
   const mergeRef = useRef<DeviceMerge>(undefined);
-  // With the setting off there is no merge, and the relay's hits show as on main.
+  // Without the device index, or when sorted newest first, there is no merge.
   const nextMerge =
     deviceFirst &&
     nextDeviceMerge(mergeRef.current, {
@@ -962,6 +973,32 @@ export function SearchResults({
     !showChannelPicker &&
     !!peopleNeedle &&
     !peopleText.startsWith("#");
+  // Plugin groups answer plain typed text, as people do.
+  const supplementQuery =
+    open !== false &&
+    !offline &&
+    !scopedChannelId &&
+    !hasOperator &&
+    !asking &&
+    !showAuthorPicker &&
+    !showDateChoices &&
+    !showChannelPicker &&
+    !peopleText.startsWith("#")
+      ? peopleText
+      : "";
+  // A plugin row chosen while its data refreshes, opened once the plugin
+  // answers that text again with the same row.
+  const [heldPick, setHeldPick] = useState<{
+    entry: SupplementAnswer["entry"];
+    key: string;
+    query: string;
+  }>();
+  const supplementAnswers = useSearchSupplements({
+    entries: supplements?.entries ?? NO_SUPPLEMENTS,
+    query: supplementQuery,
+    scope: supplements?.scope ?? NO_SCOPE,
+    hasPage: (target) => !!supplements?.pagePresentation(target),
+  });
   const personDirectory = usePersonDirectory(
     session,
     peopleNeedle,
@@ -1432,15 +1469,17 @@ export function SearchResults({
   const typedWords = needle.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
   const conversationRanks = new Map<string, MatchRank | undefined>();
   /** How a conversation's name matches, or for a group DM, its members'
-   * names: a looser match (`MatchRank.words`) than any match on its name.
+   * names: a looser match (`MatchRank.words`) than any word match on its
+   * name.
    * Ranked once per conversation per render. */
   const conversationRank = (channel: ChannelSummary) => {
     if (conversationRanks.has(channel.id))
       return conversationRanks.get(channel.id);
     let rank = rankName(names.get(channel.id) ?? channel.name);
     const aliases = memberNames.get(channel.id);
+    // Letters merely in order on the name are looser than words on members'.
     if (
-      rank === undefined &&
+      (rank === undefined || rank > MatchRank.words) &&
       aliases &&
       typedWords.length &&
       typedWords.every((word) =>
@@ -1466,6 +1505,11 @@ export function SearchResults({
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
       ...pages.map(({ key }) => key),
+      ...supplementAnswers.flatMap(({ rows }) =>
+        rows
+          .filter((row) => supplements?.pagePresentation(row.target))
+          .map(({ key }) => key),
+      ),
       ...people.map(({ pubkey }) => personKey(pubkey)),
     ]),
   );
@@ -1477,9 +1521,21 @@ export function SearchResults({
     rank: MatchRank | undefined,
     key: string,
     archived?: boolean,
-  ) =>
-    searchOrder(usage, picked, { key, rank: rank ?? MatchRank.words + 1 }) +
-    (archived ? 0.5 : 0);
+  ) => {
+    const order = searchOrder(usage, picked, {
+      key,
+      rank: rank ?? MatchRank.inOrder + 1,
+    });
+    // Usage lifts letters merely in order at most halfway to a word match,
+    // such as a group DM found by its members' names, keeping their usage
+    // order; an exact name or the viewer's own choice for this text (below 0)
+    // still leads.
+    const capped =
+      rank === MatchRank.inOrder && order >= 0
+        ? MatchRank.inOrder - (MatchRank.inOrder - order) / 2
+        : order;
+    return capped + (archived ? 0.5 : 0);
+  };
   const rankOf = (label: string, key: string, archived?: boolean) =>
     orderOf(rankName(label), key, archived);
   /** Whether a search order is an exact name, live (-2) or archived (-1.5). */
@@ -1712,16 +1768,17 @@ export function SearchResults({
       ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
       : "Direct message";
   };
-  // A DM shows who it is with, as person rows do: their avatar for one
-  // person (squircle for an agent), the people icon for a group.
+  // A DM shows who it is with, as person rows do and as its name does: their
+  // avatar for one (squircle for an agent), the people icon for more.
   const dmFace = (
     channel: ChannelSummary,
   ): Pick<SearchDestination, "icon" | "avatar"> => {
-    const others = channel.participants ?? [];
-    if (channel.channelType !== "dm" || !others.length)
-      return { icon: channelIcon(channel) };
-    if (others.length > 1) return { icon: UsersIcon };
-    const pubkey = others[0] ?? "";
+    const identity =
+      channel.channelType === "dm" &&
+      dmIdentity(channel.participants ?? [], profiles);
+    if (!identity) return { icon: channelIcon(channel) };
+    if (!("face" in identity)) return { icon: UsersIcon };
+    const pubkey = identity.face;
     const profile = profiles.get(pubkey);
     const agent =
       !!profile?.isAgent ||
@@ -2526,7 +2583,138 @@ export function SearchResults({
   // follow. Messages then take their place among the rest by how strongly
   // they answer the text: a topic of three or more words, or many hits
   // against only weak name matches, puts them ahead.
-  const namedGroups = [
+  function supplementGroups() {
+    return supplementAnswers.flatMap((answer) => {
+      // The contribution key tells groups apart, so a plugin's title never
+      // hides another group, whatever it is called.
+      const title = answer.entry.title;
+      const group = {
+        label: answer.entry.key,
+        title,
+        tone: "plugin" as const,
+        icon: GearIcon,
+        exactName: undefined,
+        // Rows kept while the plugin answers again: choosing one waits for
+        // that answer.
+        headingStatus: answer.state === "pending" ? "Searching…" : undefined,
+        ...(answer.status
+          ? {
+              notice: (
+                <p className="text-body-sm text-subtle">{answer.status}</p>
+              ),
+            }
+          : {}),
+      };
+      if (answer.state === "failed")
+        return [
+          {
+            ...group,
+            destinations: [],
+            best: Infinity,
+            nameTier: undefined,
+            empty: `Could not load ${title}.`,
+          },
+        ];
+      // A row whose page has since unregistered could take Enter and then
+      // open nothing.
+      const ranked = answer.rows
+        .filter((row) => supplements?.pagePresentation(row.target))
+        .map((row) => ({
+          row,
+          rank: rankOf(row.label, row.key),
+          tier: rankName(row.label),
+        }));
+      if (!ranked.length) return [];
+      const tiers = ranked.flatMap(({ tier }) =>
+        tier === undefined ? [] : [tier],
+      );
+      // The row that ranks the group leads it, so Enter opens that row. The
+      // sort is stable: rows that tie keep the plugin's order.
+      const ordered = [...ranked].sort((a, b) => a.rank - b.rank);
+      return [
+        {
+          ...group,
+          destinations: ordered.map(({ row }): SearchDestination => {
+            const presentation = supplements?.pagePresentation(row.target);
+            const matches = needle
+              ? matchName(row.label, needle)?.positions
+              : undefined;
+            return {
+              key: row.key,
+              label: row.label,
+              ...(row.detail ? { detail: row.detail } : {}),
+              ...(matches ? { matches } : {}),
+              icon: presentation?.icon ?? GearIcon,
+              ...(presentation?.image ? { image: presentation.image } : {}),
+              action: `Open ${row.label}`,
+              run: () => {
+                if (answer.current())
+                  return choose(row.key, () =>
+                    supplements?.open(answer.entry, row.target),
+                  )();
+                // A row whose data is refreshing opens once the plugin's
+                // next answer still has it. A row from an earlier query,
+                // scope or registration opens nothing.
+                if (answer.state === "pending")
+                  setHeldPick({
+                    entry: answer.entry,
+                    key: row.key,
+                    query: supplementQuery,
+                  });
+              },
+            };
+          }),
+          best: Math.min(...ranked.map(({ rank }) => rank)),
+          // Messages weigh against the best name, not the first row's.
+          nameTier: tiers.length ? Math.min(...tiers) : undefined,
+        },
+      ];
+    });
+  }
+  // Ranking and the empty state count the same rows: only those shown.
+  const pluginGroups = supplementGroups();
+  // A plugin still answering this text may yet bring its group back, so a
+  // chosen group of it is held, by its key, until it does.
+  const pluginsPending = Object.fromEntries(
+    (supplements?.entries ?? NO_SUPPLEMENTS).flatMap((entry) => {
+      if (!supplementQuery.trim()) return [];
+      const answer = supplementAnswers.find((shown) => shown.entry === entry);
+      return answer && answer.state !== "pending"
+        ? []
+        : [[entry.key, `Searching ${entry.title}…`]];
+    }),
+  );
+  // Enter and Ask wait for a plugin's answer only for a bounded time, though
+  // its group keeps waiting for the answer itself.
+  const pluginPending = (supplements?.entries ?? NO_SUPPLEMENTS).some(
+    (entry) => {
+      if (!(entry.key in pluginsPending)) return false;
+      const answer = supplementAnswers.find((shown) => shown.entry === entry);
+      return !answer || answer.waiting;
+    },
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `choose` and `supplements` are read when the answer lands.
+  useEffect(() => {
+    if (!heldPick) return;
+    const answer = supplementAnswers.find(
+      ({ entry }) => entry === heldPick.entry,
+    );
+    // Opening the Filters guide leaves the rows, so a pick held for one of
+    // them is dropped, not deferred.
+    if (guideOpen || supplementQuery !== heldPick.query || !answer)
+      return setHeldPick(undefined);
+    if (answer.state === "pending") return;
+    setHeldPick(undefined);
+    const row = answer.rows.find(({ key }) => key === heldPick.key);
+    if (
+      answer.state === "ready" &&
+      row &&
+      answer.current() &&
+      supplements?.pagePresentation(row.target)
+    )
+      choose(row.key, () => supplements?.open(answer.entry, row.target))();
+  }, [heldPick, supplementAnswers, supplementQuery, guideOpen]);
+  const markedGroups = [
     {
       label: "Agents",
       tone: "agent" as const,
@@ -2576,51 +2764,78 @@ export function SearchResults({
       ),
       best: Math.min(...pages.map((page) => rankOf(page.label, page.key))),
     },
-  ]
-    .map(({ exactName, ...group }) => {
-      const named = exactName ?? exact(group.best);
-      return {
-        ...group,
-        named,
-        lead:
-          named ||
-          (newChats.size > 0 &&
-            (group.label === "Agents" || group.label === "Chats")),
-      };
-    })
+    ...pluginGroups,
+  ].map(({ exactName, ...group }, index) => {
+    const named = exactName ?? exact(group.best);
+    return {
+      ...group,
+      named,
+      index,
+      lead:
+        named ||
+        (newChats.size > 0 &&
+          (group.label === "Agents" || group.label === "Chats")),
+    };
+  });
+  // A plugin's exact row names one destination it vouches for, so it takes
+  // Enter ahead of a chat with the same exact name. This holds only when
+  // Chats is the sole exact built-in group: any other exact built-in group
+  // keeps the normal exact-group order. Both rows stay, and the host groups
+  // keep their order among themselves.
+  const [onlyExact, ...otherExact] = markedGroups.filter(
+    ({ tone, named }) => named && tone !== "plugin",
+  );
+  const exactChats =
+    onlyExact?.tone === "chat" && !otherExact.length ? onlyExact : undefined;
+  const namedGroups = markedGroups
+    .map((group) => ({
+      ...group,
+      tieOrder:
+        exactChats && group.named && group.tone === "plugin"
+          ? exactChats.index - 0.5 + group.index / (2 * markedGroups.length)
+          : group.index,
+    }))
     .sort(
       (a, b) =>
         Number(b.named) - Number(a.named) ||
         Number(b.lead) - Number(a.lead) ||
-        (a.lead ? 0 : a.best - b.best),
+        (a.lead ? a.tieOrder - b.tieOrder : a.best - b.best),
     )
-    .map(({ best, lead, named, nameTier, ...group }) => {
-      const top = group.destinations[0];
-      const tier = nameTier ?? (top ? rankName(top.label) : undefined);
-      const remembered =
-        !!top && (top.key === picked || top.key === pickedPerson);
-      const why = named
-        ? "Exact name"
-        : lead
-          ? "Your agent"
-          : remembered
-            ? "You picked this before"
+    .map(
+      ({ best, lead, named, nameTier, index: _, tieOrder: __, ...group }) => {
+        const top = group.destinations[0];
+        const tier = nameTier ?? (top ? rankName(top.label) : undefined);
+        const remembered =
+          !!top && (top.key === picked || top.key === pickedPerson);
+        const why = named
+          ? "Exact name"
+          : lead
+            ? "Your agent"
+            : remembered
+              ? "You picked this before"
+              : tier === MatchRank.prefix
+                ? "Name starts with it"
+                : tier === MatchRank.wordStart
+                  ? "Words in the name"
+                  : "Part of a name";
+        const strength =
+          named || lead || remembered
+            ? 100
             : tier === MatchRank.prefix
-              ? "Name starts with it"
+              ? 85
               : tier === MatchRank.wordStart
-                ? "Words in the name"
-                : "Part of a name";
-      const strength =
-        named || lead || remembered
-          ? 100
-          : tier === MatchRank.prefix
-            ? 85
-            : tier === MatchRank.wordStart
-              ? 60
-              : 40;
-      // Inline settings slot in by rank, so they follow too.
-      return { ...group, why, strength, rank: lead ? -Infinity : best };
-    });
+                ? 60
+                : 40;
+        // Inline settings slot in by rank, so they follow too. A group with
+        // no rows, as a failed plugin's, has nothing to explain.
+        return {
+          ...group,
+          why: top ? why : undefined,
+          strength,
+          rank: lead ? -Infinity : best,
+        };
+      },
+    );
   const words = parsed.text.split(/\s+/).filter(Boolean).length;
   const hits = messages.length;
   // Messages stay below a name that starts with the text (85): a page of 20
@@ -2673,7 +2888,8 @@ export function SearchResults({
             chatResults.length ||
             channelResults.length ||
             rankedPeople.length ||
-            pages.length
+            pages.length ||
+            pluginGroups.some(({ destinations }) => destinations.length)
           ? undefined
           : messageEmpty,
   };
@@ -2690,8 +2906,12 @@ export function SearchResults({
   const settledEmpty =
     !directoryPending &&
     !messagesPending &&
+    !pluginPending &&
     !rankedGroups.some((group) => group.destinations.length);
-  const offerAsk = !!parsed.text && (words >= 4 || settledEmpty);
+  // A plugin still answering may yet name the destination, so search offers
+  // no Ask until it does.
+  const offerAsk =
+    !!parsed.text && !pluginPending && (words >= 4 || settledEmpty);
   const resultGroups: readonly SearchGroup[] =
     pickerPrompt || showAmbiguousPicker
       ? [
@@ -2980,6 +3200,7 @@ export function SearchResults({
           (directoryPending ||
             operatorLookupPending ||
             search.loading ||
+            pluginPending ||
             (!scopedChannelId &&
               !!query.trim() &&
               list.status === "loading" &&
@@ -2990,6 +3211,10 @@ export function SearchResults({
               group.destinations.some(({ key }) => !isSearchAction(key)),
           )
         }
+        // While a plugin still answers, an exact chat that leads alone may
+        // yet give way to an exact plugin row, so an untouched Enter waits
+        // for the plugin. A row the user highlighted opens at once.
+        holdFirst={!asking && !guideOpen && pluginPending && !!exactChats}
         isAction={isSearchAction}
         // The guide's rows add filters; Tab doesn't complete into them.
         completing={
@@ -3022,11 +3247,14 @@ export function SearchResults({
             !!query.trim() &&
             (messagesPending || directoryPending),
           onMove: () => setMovedFor(searchKey),
-          unsearched:
-            !guideOpen &&
-            (search.tooShort || search.onlyExclusions || search.needsText)
-              ? { Messages: messageEmpty }
-              : undefined,
+          unsearched: guideOpen
+            ? undefined
+            : {
+                ...pluginsPending,
+                ...(search.tooShort || search.onlyExclusions || search.needsText
+                  ? { Messages: messageEmpty }
+                  : {}),
+              },
           preview: guideOpen
             ? guidePreview
             : previewed

@@ -1,4 +1,5 @@
 // Installed fixture code only; app composition, manager, contributions and UI remain production.
+import { newChatFixture } from "./new-chat-fixture";
 import { soloRegionFixture } from "./solo-region-fixture";
 import { companionPlugins } from "./companion-fixture";
 import { trailingBrief, trailingCard } from "./trailing-fixture";
@@ -242,6 +243,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
   },
   soloRegionFixture,
+  newChatFixture,
   {
     manifest: {
       id: "fixture.notices",
@@ -919,6 +921,22 @@ export const fixturePlugins: readonly BundledPlugin[] = [
                 </button>
               ) : null}
             </p>
+          ),
+        });
+        // A web-card stand-in the composer draws for a draft, as tall as one.
+        ctx.conversation.registerLinkPreview({
+          id: "pages",
+          title: "Pages",
+          matches: (url) => new URL(url).host === "pages.example",
+          drafts: true,
+          component: ({ url }) => (
+            <a
+              data-page-card
+              href={url}
+              style={{ display: "block", width: "24rem", height: "98px" }}
+            >
+              Page {new URL(url).pathname}
+            </a>
           ),
         });
         function TrackerSetup() {

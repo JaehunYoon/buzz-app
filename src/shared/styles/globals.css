@@ -13,6 +13,8 @@
 @import "../design-system/styles/settings-controls.css";
 @import "../design-system/styles/overlays.css";
 @import "../design-system/styles/chips.css";
+@import "../design-system/styles/tour.css";
+@import "../design-system/styles/schematic.css";
 @import "./tokens.css";
 
 @source "../design-system/ui";
@@ -106,7 +108,11 @@
   * {
     box-sizing: border-box;
   }
-  html[data-sidebar-resizing] * {
+  html[data-sidebar-resizing="dragging"]::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
     cursor: ew-resize;
   }
   :where(strong, b) {
@@ -352,10 +358,12 @@
   .shell-background:has(> .shell-backdrop) .shell-workspace {
     @apply glass-primary;
   }
-  /* Sidebar cards scroll up through the sheet's top gap to its real edge. */
+  /* Give the sidebar its own scroll area from edge to edge of the sheet.
+     The workspace's bottom padding still lifts the conversation and composer. */
   .shell-workspace [data-sidebar-cards] {
     --sidebar-scroll-overhang: var(--space-panel-gap);
-    margin-block-start: calc(-1 * var(--space-panel-gap));
+    --sidebar-bottom-overhang: var(--space-panel-gap);
+    margin-block-start: calc(-1 * var(--sidebar-scroll-overhang));
   }
   /* Sidebar cards on the sheet repaint `--surface-panel`, so their own fills,
      title actions and nested controls take the card's fill too. */
@@ -523,6 +531,16 @@
       background-color: var(--bg-app);
       box-shadow: var(--shadow-panel);
     }
+    /* The drawer's backdrop covers the bottom gap along with its cards. */
+    .shell-workspace
+      .shell-navigation[data-expanded="true"]:has([data-sidebar-cards]) {
+      inset-block-end: calc(-1 * var(--space-panel-gap));
+    }
+    .shell-workspace
+      .shell-navigation[data-expanded="true"]
+      [data-sidebar-cards] {
+      --sidebar-bottom-overhang: 0px;
+    }
     .shell-navigation .shell-sidebar,
     .shell-navigation .shell-sidebar-default {
       max-width: 220px;
@@ -632,8 +650,20 @@
   }
 
   /* Text inputs may match :focus-visible after a pointer click too. Apply the
-     host modality rule to legacy controls as well as design-system controls. */
-  html:not([data-keyboard-navigation]) :focus-visible {
+     host modality rule to legacy controls as well as design-system controls.
+     Scope to focusable subjects so toggling data-keyboard-navigation does not
+     trigger whole-document style invalidation. */
+  html:not([data-keyboard-navigation])
+  :where(
+    a,
+    button,
+    input,
+    textarea,
+    select,
+    summary,
+    [tabindex],
+    [contenteditable]
+  ):focus-visible {
     outline: none;
   }
 }
