@@ -1,5 +1,9 @@
 import { test, expect } from "./fixture.mjs";
-import { selectSettingsSection, settingsDialog } from "./navigation.mjs";
+import {
+  closeSettings,
+  selectSettingsSection,
+  settingsDialog,
+} from "./navigation.mjs";
 
 test.use({ historyCounts: { alpha: 0, beta: 0 } });
 

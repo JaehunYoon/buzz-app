@@ -3147,11 +3147,6 @@ export const test = base.extend({
           channelGuests.set(id, guests);
           lifecycleTime++;
         },
-        renameChannel(id, name) {
-          expect(rosterIds).toContain(id);
-          renamedChannels.set(id, name);
-          lifecycleTime++;
-        },
         hideChannel(id) {
           expect(rosterIds).toContain(id);
           hiddenChannels.add(id);

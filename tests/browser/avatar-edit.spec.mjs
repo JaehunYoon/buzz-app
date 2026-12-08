@@ -1,6 +1,15 @@
 import { test, expect } from "./source-fixture.mjs";
 import { readFile } from "node:fs/promises";
 import { watchPageErrors } from "./page-errors.mjs";
+
+const maskedAncestors = (element) => {
+  const masked = [];
+  for (let node = element; node; node = node.parentElement)
+    if (getComputedStyle(node).maskImage !== "none")
+      masked.push(node.className || node.tagName);
+  return masked;
+};
+
 // Browser boundary: nested overlay hit-testing/focus, canvas image preparation,
 // lazy shadow-DOM emoji picker, and narrow viewport geometry in both engines.
 test("human avatar upload and scoped save", async ({ page }) => {
@@ -228,6 +237,170 @@ test("emoji picker load failure fits above the footer and retries on reopen", as
     page.getByRole("searchbox", { name: "Search emoji" }),
   ).toBeVisible();
   await expect(alert).toHaveCount(0);
+});
+
+// Refocus on each poll so the scroll applies once the panel settles.
+const focusedSliderClearsFooter = (done) =>
+  done.evaluate((button) => {
+    const slider = button
+      .closest("fieldset")
+      .querySelector('input[type="range"]');
+    slider.blur();
+    slider.focus();
+    const footer = button.parentElement.parentElement;
+    return (
+      slider.getBoundingClientRect().bottom <=
+      footer.getBoundingClientRect().top
+    );
+  });
+
+test("a short avatar popup keeps Done in view on the Emoji tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.route("**/api/relay/**", (route) => route.abort());
+  await page.goto("/tests/fixtures/profile-settings.html");
+  await page
+    .getByRole("button", { name: "Edit human profile", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Edit avatar", exact: true }).click();
+  await page.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await expect(
+    page.getByRole("searchbox", { name: "Search emoji" }),
+  ).toBeVisible();
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  // The popup scrolls beneath its sticky footer instead of hiding Done
+  // below the emoji grid, and the picker's own layers stay under it.
+  await expect
+    .poll(() =>
+      done.evaluate((button) => {
+        const popup = button.closest(".popover-surface");
+        const bounds = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          bounds.left + bounds.width / 2,
+          bounds.top + bounds.height / 2,
+        );
+        return (
+          popup.scrollHeight > popup.clientHeight &&
+          bounds.bottom <= popup.getBoundingClientRect().bottom &&
+          button.contains(hit)
+        );
+      }),
+    )
+    .toBe(true);
+  // The action row, not the grid beneath it, owns the gap between actions.
+  const remove = page.getByRole("button", {
+    name: "Remove avatar",
+    exact: true,
+  });
+  expect(
+    await done.evaluate(
+      (button, removeBox) => {
+        const doneBox = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          (removeBox.x + removeBox.width + doneBox.left) / 2,
+          doneBox.top + doneBox.height / 2,
+        );
+        return button.parentElement.contains(hit);
+      },
+      await remove.boundingBox(),
+    ),
+  ).toBe(true);
+  // Focus scrolling keeps a control clear of the footer that covers the end.
+  await expect.poll(() => focusedSliderClearsFooter(done)).toBe(true);
+});
+
+test("a wrapped avatar footer at enlarged text still clears focused controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 480, height: 600 });
+  await page.route("**/api/relay/**", (route) => route.abort());
+  await page.goto("/tests/fixtures/profile-settings.html");
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  await page
+    .getByRole("button", { name: "Edit human profile", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Edit avatar", exact: true }).click();
+  await page.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await expect(
+    page.getByRole("searchbox", { name: "Search emoji" }),
+  ).toBeVisible();
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  const remove = page.getByRole("button", {
+    name: "Remove avatar",
+    exact: true,
+  });
+  // The actions wrap onto two rows, so the footer is taller than one control.
+  await expect
+    .poll(
+      async () => (await done.boundingBox()).y > (await remove.boundingBox()).y,
+    )
+    .toBe(true);
+  await expect.poll(() => focusedSliderClearsFooter(done)).toBe(true);
+});
+
+test("avatar picker previews pointer selections and respects reduced motion", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/profile-settings.html");
+  await page
+    .getByRole("button", { name: "Edit human profile", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Profile", exact: true })
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await page.getByRole("button", { name: "Edit avatar", exact: true }).click();
+  await page.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "Search emoji" });
+  await search.fill("grinning");
+  const emoji = page.getByRole("button", { name: "😀", exact: true });
+  await emoji.click();
+  const artwork = page
+    .getByRole("slider", { name: "Emoji position" })
+    .locator("canvas");
+  await expect(artwork).toHaveAttribute("data-animate", "true");
+  await emoji.press("Enter");
+  await expect(artwork).not.toHaveAttribute("data-animate");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await emoji.click();
+  await expect(artwork).not.toHaveAttribute("data-animate");
+  await page.getByRole("tab", { name: "Background", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Use #63C6F2 background", exact: true })
+    .click();
+  await expect(
+    page
+      .getByRole("slider", { name: "Emoji position" })
+      .locator("[data-avatar-shape]"),
+  ).toHaveCSS("background-color", "rgb(99, 198, 242)");
+  const position = page.getByRole("slider", { name: "Emoji position" });
+  const box = await position.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height, {
+    steps: 4,
+  });
+  await page.mouse.up();
+  // Dragging the preview moves the emoji down without closing the editor.
+  await expect(position).toHaveAttribute("aria-valuetext", "20% down");
+  // The focus ring sits outside the avatar masks, which clip only the artwork.
+  await position.press("ArrowUp");
+  await expect(position).toHaveCSS("outline-style", "solid");
+  expect(await position.evaluate(maskedAncestors)).toEqual([]);
+  await expect(
+    page.getByRole("tab", { name: "Emoji", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await search.fill("");
+  await page.screenshot({
+    path: test.info().outputPath("profile-avatar-picker.png"),
+  });
+  await position.press("Escape");
+  await expect(
+    page.getByRole("tab", { name: "Emoji", exact: true }),
+  ).toHaveCount(0);
 });
 
 const onboardingAvatar = async (page) => {

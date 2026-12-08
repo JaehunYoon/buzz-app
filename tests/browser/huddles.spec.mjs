@@ -2064,3 +2064,121 @@ test("huddle panel finishes its exit before resizing and can reverse a pending c
   await chat.press("Enter");
   await expect(dock).toHaveCount(0);
 });
+
+test("portraits can be tossed within the stage and return home, with reduced motion immediate", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(`${origin}/tests/fixtures/huddles.html`);
+  await page
+    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
+    .click();
+  await page.evaluate(() =>
+    window.huddleFixture.participants(["ab".repeat(32)]),
+  );
+  const stage = page.getByRole("region", { name: "Huddle participants" });
+  // Measure the circular layout, not the rotated artwork's rectangular bounding box.
+  const portrait = stage.locator("[data-huddle-avatar]");
+  await expect(portrait).toBeVisible();
+  await pauseClock(page, 1000);
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(16);
+      return portrait.evaluate(
+        (element) => getComputedStyle(element).transform,
+      );
+    })
+    .toBe("none");
+  await animationsSettled(
+    portrait.locator("xpath=ancestor-or-self::*[@data-self][1]"),
+    { subtree: true },
+  );
+  const home = await portrait.boundingBox();
+  const area = await stage.boundingBox();
+  const start = { x: home.x + home.width / 2, y: home.y + home.height / 2 };
+  // Release close to the wall so the gesture exercises a collision at this fixture size.
+  const throwDistance = Math.round(
+    (area.x + area.width - home.x - home.width) * 0.9,
+  );
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 3; i++) {
+    await page.mouse.move(start.x + (i * throwDistance) / 3, start.y - i * 6);
+    await page.clock.runFor(16);
+  }
+  const dragged = await portrait.boundingBox();
+  expect(dragged.x - home.x).toBeCloseTo(throwDistance, 0);
+  await page.mouse.up();
+  const frames = [];
+  for (let i = 0; i < 120; i++) {
+    await page.clock.runFor(16);
+    const box = await portrait.boundingBox();
+    frames.push(box);
+    if (i === 12) {
+      // Tapping a returning portrait must resume its spring, not snap home.
+      expect(Math.abs(box.x - home.x)).toBeGreaterThan(1);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.clock.runFor(16);
+      const resumed = await portrait.boundingBox();
+      expect(Math.abs(resumed.x - home.x)).toBeGreaterThan(
+        Math.abs(box.x - home.x) / 2,
+      );
+    }
+    if (!(await stage.locator("[data-avatar-moving]").count())) break;
+  }
+  expect(frames.some((box) => box.x > dragged.x + 5)).toBe(true);
+  // The throw reaches the wall before reversing and returning to its layout slot.
+  expect(
+    frames.some((box) => Math.abs(box.x + box.width - area.x - area.width) < 1),
+  ).toBe(true);
+  for (const box of frames) {
+    expect(box.x).toBeGreaterThanOrEqual(area.x - 1);
+    expect(box.y).toBeGreaterThanOrEqual(area.y - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width + 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height + 1);
+  }
+  await expect(stage.locator("[data-avatar-moving]")).toHaveCount(0);
+  const resting = await portrait.boundingBox();
+  expect(Math.abs(resting.x - home.x)).toBeLessThan(1);
+  expect(Math.abs(resting.y - home.y)).toBeLessThan(1);
+  // Motion delivers drag-end in postRender, after React handles pointercancel.
+  // A cancelled gesture must stay reset through that callback and later frames.
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 3; i++) {
+    await page.mouse.move(start.x + (i * throwDistance) / 3, start.y);
+    await page.clock.runFor(16);
+  }
+  expect((await portrait.boundingBox()).x - home.x).toBeCloseTo(
+    throwDistance,
+    0,
+  );
+  await stage.locator("[data-avatar-moving]").dispatchEvent("pointercancel", {
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+    bubbles: true,
+  });
+  for (let i = 0; i < 4; i++) {
+    await page.clock.runFor(16);
+    expect(Math.abs((await portrait.boundingBox()).x - home.x)).toBeLessThan(1);
+  }
+  await expect(stage.locator("[data-avatar-moving]")).toHaveCount(0);
+  await page.mouse.up();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + throwDistance, start.y + 30);
+  await page.clock.runFor(32);
+  expect((await portrait.boundingBox()).x - home.x).toBeCloseTo(
+    throwDistance,
+    0,
+  );
+  await page.mouse.up();
+  await page.clock.runFor(16);
+  await expect(stage.locator("[data-avatar-moving]")).toHaveCount(0);
+  expect(Math.abs((await portrait.boundingBox()).x - home.x)).toBeLessThan(1);
+});

@@ -78,3 +78,36 @@ test("avatar strips drag without selecting, then still accept clicks and keyboar
     });
   }
 });
+
+test("avatar editing focuses the emoji picker input and returns focus on Escape", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/agent-library.html?saveFooter");
+  await page.getByRole("gridcell", { name: "Ada", exact: true }).click();
+  const menu = page.getByRole("button", { name: "Agent profile actions" });
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Change avatar" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Change avatar",
+    exact: true,
+  });
+  await expect(
+    dialog.getByRole("button", { name: "Save changes" }),
+  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Save changes" }),
+  ).toBeEnabled();
+  const emoji = dialog.getByRole("button", { name: "Choose emoji" });
+  await emoji.click();
+  await expect(
+    page.getByRole("dialog", { name: "Choose emoji", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("em-emoji-picker input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(emoji).toBeFocused();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(menu).toBeFocused();
+});

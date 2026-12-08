@@ -520,7 +520,7 @@ test.describe("touch branch controls", () => {
 });
 
 // Real pointer hit testing and focus cannot be verified in jsdom.
-for (const width of [1280, 390])
+for (const width of [1280, 700, 390])
   test(`crowded capped branches expand once with readable actions at ${width}`, async ({
     page,
     app,

@@ -595,3 +595,66 @@ test("message activity opens a grouped preview and the agent's profile without l
 });
 
 // Real layout: adding agents widens one fixed-height row, with bounded artwork.
+
+test("activity avatar stack caps at 3 avatars and opens the 5-agent dialog", async ({
+  page,
+  app,
+}) => {
+  const keys = Array.from({ length: 5 }, () => generateSecretKey());
+  await page.route("**/agent-library", (route) =>
+    route.fulfill({
+      json: {
+        definitions: [],
+        identities: keys.map((key, i) => ({
+          pubkey: getPublicKey(key),
+          name: `Stack agent ${i + 1}`,
+        })),
+      },
+    }),
+  );
+  await open(page, app);
+  await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
+  const root = app.histories
+    .get("primary/alpha")
+    .find((row) => row.content.startsWith("Thread root"));
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${root.id}"]`,
+  );
+  await row.hover();
+  await row.getByRole("button", { name: /^View thread:/ }).click();
+  const thread = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const bubble = thread.getByRole("button", { name: /^View agent activity:/ });
+  for (const [i, key] of keys.entries()) {
+    app.serveProfile(key, { name: `Stack agent ${i + 1}`, is_agent: true });
+    app.observer(
+      {
+        kind: "turn_started",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        channelId: "alpha",
+        sessionId: "stack",
+        turnId: `stack-${i}`,
+        payload: { triggeringEventIds: [root.id] },
+      },
+      key,
+    );
+    await expect(bubble).toHaveAccessibleName(
+      new RegExp(`Stack agent ${i + 1}, working`),
+    );
+    await expect(
+      bubble
+        .locator("xpath=ancestor::*[@data-agent-response-preview]")
+        .locator(".buzz-avatar"),
+    ).toHaveCount(Math.min(3, i + 1));
+  }
+  await bubble.click();
+  await expect(
+    page
+      .getByRole("dialog", { name: "Agent activity" })
+      .getByRole("button", { name: /^View activity for/ }),
+  ).toHaveCount(5);
+  await page.keyboard.press("Escape");
+});

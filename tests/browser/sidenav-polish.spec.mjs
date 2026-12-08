@@ -1,3 +1,4 @@
+import { pauseClock } from "./clock.mjs";
 import {
   activityRow,
   closeSettings,
@@ -24,7 +25,6 @@ test.beforeEach(async ({ page }) => {
 
 test.use({ savedSidebar: true });
 
-// Header pages swap for the overflow menu at narrow widths.
 // Real responsive layout owns the Settings modal and the desktop sidebar.
 // Settings has its own navigation; the shell sidebar toggle and its collapsed
 // state stay mounted behind it, inert, and work again on close.
@@ -290,3 +290,53 @@ test("non-ready sidebar keeps Retry reachable while dock pages remain available"
 });
 
 // Pixel positions across two sidebar states need a real layout engine.
+
+// jsdom cannot establish the browser's pointerdown/pointerup click targeting.
+test("Bestie stays clickable while its invitation artwork rotates", async ({
+  page,
+  app,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install();
+  await open(page, app);
+  const pages = page.getByRole("navigation", { name: "Pages", exact: true });
+  const bestie = pages.getByRole("button", {
+    name: "Create an agent",
+    exact: true,
+  });
+  const image = bestie.locator("img");
+  await expect
+    .poll(() => image.evaluate((element) => element.naturalWidth))
+    .toBeGreaterThan(0);
+  const source = await image.getAttribute("src");
+  const bounds = await image.boundingBox();
+  if (!bounds) throw new Error("Missing Bestie artwork bounds");
+  await pauseClock(page);
+  await page.mouse.move(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  await page.mouse.down();
+  try {
+    await page.clock.runFor(5_000);
+    await expect(image).not.toHaveAttribute("src", source);
+  } finally {
+    await page.mouse.up();
+    await page.clock.resume();
+  }
+  await expect(bestie).toHaveAttribute("aria-current", "page");
+  await expect(
+    page.getByRole("region", { name: "Bestie", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .getByRole("button", { name: "Alpha", exact: true })
+    .click();
+  await expect(bestie).not.toHaveAttribute("aria-current");
+  await bestie.focus();
+  await page.keyboard.press("Enter");
+  await expect(bestie).toHaveAttribute("aria-current", "page");
+});
+
+// A real grid/overlay measurement is needed: DOM presence misses implicit columns.
+// Inbox and Bestie leave companion placement to the shell frame, unlike Messages.
