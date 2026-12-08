@@ -90,6 +90,7 @@ export function GutterMarkRun({
   const root = useRef<HTMLDivElement>(null);
   const [gap, setGap] = useState(emptyGap);
   const appliedGap = useRef(emptyGap);
+  const refreshGap = useRef(() => true);
   const [preview, setPreview] = useState<string>();
   const trayId = useId();
   const previewAction = useRef<HTMLButtonElement>(null);
@@ -137,7 +138,7 @@ export function GutterMarkRun({
       return next;
     };
     const update = () => {
-      if (expanded) return;
+      if (expanded) return true;
       before = watch(before, find(previousId));
       after = watch(after, find(nextId));
       const y = node.getBoundingClientRect().top;
@@ -179,6 +180,10 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
+      const unchanged = Object.keys(result).every(
+        (key) =>
+          appliedGap.current[key as keyof Gap] === result[key as keyof Gap],
+      );
       appliedGap.current = result;
       setGap((current) =>
         Object.keys(result).every(
@@ -187,7 +192,9 @@ export function GutterMarkRun({
           ? current
           : result,
       );
+      return unchanged;
     };
+    refreshGap.current = update;
     update();
     if (typeof ResizeObserver === "undefined") return;
     let frame: number | undefined;
@@ -253,15 +260,18 @@ export function GutterMarkRun({
       target?.focus({ preventScroll: true });
       if (!target) return;
       const measured = onReveal?.(target) ?? true;
+      // The observer's scheduled callback may still be pending even after
+      // the virtual rows measure. Read the seam now before ending the handoff.
+      const gapSettled = refreshGap.current();
       const bounds = target.getBoundingClientRect();
       const geometry = `${bounds.top}:${bounds.bottom}:${root.current?.getAttribute("style")}`;
       // Verify one rendering update after the measured placement. The gap
       // observer may commit its final slide after Virtua places its neighbor.
-      if (measured && geometry === previous) {
+      if (measured && gapSettled && geometry === previous) {
         focusAfterCollapse.current = false;
         return;
       }
-      previous = measured ? geometry : undefined;
+      previous = measured && gapSettled ? geometry : undefined;
       frame = requestAnimationFrame(restore);
     };
     frame = requestAnimationFrame(restore);
