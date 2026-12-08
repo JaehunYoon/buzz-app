@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { createChannelWrites } from "../relay/channel-writes";
-import { createOutbox, PublishRejected } from "../relay/outbox";
+import {
+  createOutbox,
+  type OutgoingEvent,
+  PublishRejected,
+} from "../relay/outbox";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import { keypair, signed } from "../relay/testing";
 import type { ListenOptions } from "../speech/listen";
@@ -168,7 +172,7 @@ it.each([
       const session = {
         outbox: { send, replace, dismiss, snapshot: () => pending },
         channelWrites: { delivered },
-        snapshotRead: async (filters: { consistency?: string }[]) =>
+        readRemote: async (filters: { consistency?: string }[]) =>
           present && filters[0]?.consistency === "strong" ? [{ id }] : [],
       } as unknown as RelaySession;
       startHostedHuddleTranscript(
@@ -367,33 +371,55 @@ it.each(["rejected", "expired", "expired without readback"] as const)(
     const viewer = keypair();
     const relay = createRelaySession(null);
     const lifetime = new AbortController();
-    const { outbox, local, dispose } = createOutbox(
-      viewer.pubkey,
-      {
-        sign: async (event) => signed(viewer, event),
-        async publish(_event, signal) {
-          if (mode === "rejected") throw new PublishRejected("Write rejected");
-          await new Promise<never>((_, reject) => {
-            if (signal?.aborted) reject(signal.reason);
-            else
-              signal?.addEventListener("abort", () => reject(signal.reason), {
-                once: true,
-              });
-          });
+    const publishAttempts = vi.fn();
+    let saved: readonly OutgoingEvent[] = [];
+    const openOutbox = () =>
+      createOutbox(
+        viewer.pubkey,
+        {
+          sign: async (event) => signed(viewer, event),
+          async publish(event, signal) {
+            publishAttempts(event.content);
+            if (mode === "rejected")
+              throw new PublishRejected("Write rejected");
+            await new Promise<never>((_, reject) => {
+              if (signal?.aborted) reject(signal.reason);
+              else
+                signal?.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
+            });
+          },
         },
-      },
-      { load: () => [], save: () => {} },
-      { timeoutMs: 40 },
-    );
+        {
+          load: () => saved,
+          save: (rows) => {
+            saved = rows;
+          },
+        },
+        { timeoutMs: 40 },
+      );
+    let journal = openOutbox();
     const canVerify = mode !== "expired without readback";
-    const snapshotRead = vi.fn(async () => {
-      if (!canVerify) throw new Error("Relay unavailable");
-      return [];
-    });
-    const session = {
+    let relayRecovered = canVerify;
+    const readRemote = vi.fn(
+      async (filters: readonly { ids?: readonly string[] }[]) => {
+        if (!relayRecovered) throw new Error("Relay unavailable");
+        const id = filters[0]?.ids?.[0];
+        const receipt = journal.outbox
+          .snapshot()
+          .find(
+            ({ event }) =>
+              event.id === id && /utterance (?:0|1)$/.test(event.content),
+          )?.signed;
+        if (receipt) journal.observe([receipt]);
+        return receipt ? [receipt] : [];
+      },
+    );
+    const createSession = ({ outbox, local }: typeof journal) => ({
       ...relay.session,
       outbox,
-      snapshotRead,
+      readRemote,
       channelWrites: createChannelWrites(
         outbox,
         relay.session.channels,
@@ -401,7 +427,7 @@ it.each(["rejected", "expired", "expired without readback"] as const)(
         lifetime.signal,
         local,
       ),
-    };
+    });
     let options: ListenOptions | undefined;
     const speech = {
       backend: () => "hosted",
@@ -412,13 +438,36 @@ it.each(["rejected", "expired", "expired without readback"] as const)(
       },
     } as unknown as Speech;
     let call: AbortController | undefined;
+    const dismissed = vi.fn();
+    journal.outbox.observeDismiss(dismissed);
     try {
-      for (let round = 0; round < 4; round++) {
+      for (let round = 0; round < 5; round++) {
+        if (round === 4 && !canVerify) {
+          journal.dispose();
+          const unrelated = signed(viewer, {
+            kind: 9,
+            created_at: Math.floor(Date.now() / 1000),
+            content: "An ordinary transcript with an uncertain receipt",
+            tags: [
+              ["h", "design"],
+              ["buzz:message-source", "huddle-transcript"],
+            ],
+          });
+          saved = [
+            ...saved,
+            { event: unrelated, signed: unrelated, delivery: "unknown" },
+          ];
+          journal = openOutbox();
+          journal.outbox.observeDismiss(dismissed);
+          await journal.outbox.ready();
+          relayRecovered = true;
+        }
+        const { outbox, local } = journal;
         call = new AbortController();
         const hosted = startHostedHuddleTranscript(
           speech,
           () => ({}) as MediaStreamTrack,
-          session,
+          createSession(journal),
           "https://community.example",
           { channelId: "design" },
           call.signal,
@@ -426,38 +475,76 @@ it.each(["rejected", "expired", "expired without readback"] as const)(
           () => false,
           () => {},
         );
-        for (let index = 0; index < 20; index++) {
+        for (let index = 0; index < 34; index++) {
           options?.continuous?.onItem(String(index), {
             final: `Call ${round}, utterance ${index}`,
           });
           await vi.advanceTimersByTimeAsync(100);
         }
         const pending = outbox.snapshot();
-        expect(pending).toHaveLength(
-          canVerify ? 8 : Math.min(round + 1, 3) * 8,
-        );
+        if (relayRecovered) {
+          expect(pending.length).toBeLessThanOrEqual(canVerify ? 8 : 9);
+          if (mode !== "rejected") {
+            expect(readRemote).toHaveBeenCalledWith(
+              [
+                {
+                  ids: [expect.any(String)],
+                  kinds: [9],
+                  "#h": ["design"],
+                  limit: 1,
+                  consistency: "strong",
+                },
+              ],
+              expect.anything(),
+            );
+            expect(
+              local
+                .snapshot()
+                .some(
+                  ({ event, delivery }) =>
+                    delivery === "seen" &&
+                    event.content.endsWith("utterance 0"),
+                ),
+            ).toBe(true);
+          }
+          expect(
+            publishAttempts.mock.calls.some(
+              ([content]) =>
+                content.startsWith(`Call ${round}, utterance `) &&
+                Number(content.split(" ").at(-1)) >= 20,
+            ),
+          ).toBe(true);
+        } else {
+          expect(pending).toHaveLength(Math.min(round + 1, 3) * 8);
+        }
         expect(
-          pending.every(({ delivery }) =>
-            mode === "rejected"
-              ? delivery === "failed"
-              : delivery === "unknown",
+          pending.every(
+            ({ delivery }) =>
+              delivery === (mode === "rejected" ? "failed" : "unknown"),
           ),
         ).toBe(true);
         if (round % 2 === 0) call.abort();
         else await hosted?.finish();
-        if (canVerify)
-          await vi.waitFor(() => expect(outbox.snapshot()).toHaveLength(0));
-        if (mode !== "rejected" && canVerify) {
-          for (const { event } of pending)
-            expect(snapshotRead).toHaveBeenCalledWith(
-              [{ ids: [event.id], limit: 1, consistency: "strong" }],
-              expect.anything(),
-            );
+        if (relayRecovered) {
+          await vi.waitFor(() =>
+            expect(outbox.snapshot().map(({ event }) => event.content)).toEqual(
+              canVerify
+                ? []
+                : ["An ordinary transcript with an uncertain receipt"],
+            ),
+          );
+          if (mode !== "rejected") {
+            expect(
+              dismissed.mock.calls.some(([{ event }]) =>
+                /utterance (?:0|1)$/.test(event.content),
+              ),
+            ).toBe(false);
+          }
         }
         call.abort();
       }
       expect(() =>
-        outbox.send({
+        journal.outbox.send({
           kind: 9,
           content: "An ordinary chat message can still enter the outbox.",
           tags: [["h", "design"]],
@@ -466,7 +553,7 @@ it.each(["rejected", "expired", "expired without readback"] as const)(
     } finally {
       call?.abort();
       lifetime.abort();
-      dispose();
+      journal.dispose();
       relay.dispose();
       vi.useRealTimers();
     }

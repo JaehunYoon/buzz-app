@@ -1,5 +1,6 @@
 import { streamVoiceTranscript } from "../agents/voice-transcript";
 import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
+import { isHostedTranscriptWrite } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { Listening, Speech } from "../speech/service";
 
@@ -7,9 +8,10 @@ const sampleRate = 48_000;
 const idleClearMs = 1000;
 const pendingTranscriptLimit = 8;
 const sessionTranscriptLimit = 24;
+const backlogRetryMs = 2_000;
 const transcriptSource = "huddle-transcript";
 const transcriptBacklog = new Error(
-  "Microphone transcripts are waiting to send. Transcription will resume when those writes clear.",
+  "Some microphone audio could not be saved. Transcription will resume when the send queue has room. You can also clear failed sends in their conversation.",
 );
 // Give the next connection time to negotiate while the current one still hears.
 const renewalLeadMs = 22_000;
@@ -51,31 +53,57 @@ export function startHostedHuddleTranscript(
     return;
   }
   const ownedWrites = new Set<string>();
+  const completedWrites = new Set<string>();
   const retiringWrites = new Set<string>();
+  const forgetWrite = (id: string) => {
+    ownedWrites.delete(id);
+    completedWrites.delete(id);
+  };
   const retireWrite = async (id: string) => {
     if (retiringWrites.has(id)) return;
     const outgoing = () =>
       outbox.snapshot().find((item) => item.event.id === id);
     const item = outgoing();
     if (!item || item.delivery === "seen" || item.delivery === "accepted") {
-      ownedWrites.delete(id);
+      forgetWrite(id);
       return;
     }
     if (item.delivery !== "failed" && item.delivery !== "unknown") return;
     retiringWrites.add(id);
     try {
-      if (item.delivery === "unknown") {
-        // A lost receipt might already be in history. Resolve that uncertainty
-        // against the writer before removing the optimistic entry.
-        if (!session.snapshotRead) return;
-        await session.snapshotRead(
-          [{ ids: [id], limit: 1, consistency: "strong" }],
-          { signal: AbortSignal.timeout(2_000), priority: "background" },
+      const owned = ownedWrites.has(id);
+      const mayDiscard = owned || isHostedTranscriptWrite(item);
+      if (item.delivery === "unknown" || (!owned && mayDiscard)) {
+        const channel = item.event.tags.find(([name]) => name === "h")?.[1];
+        if (!channel) return;
+        const readback = async () => {
+          const events = await session.readRemote(
+            [
+              {
+                ids: [id],
+                kinds: [item.event.kind],
+                "#h": [channel],
+                limit: 1,
+                consistency: "strong",
+              },
+            ],
+            { signal: AbortSignal.timeout(2_000), priority: "background" },
+          );
+          return (
+            !events.some((event) => event.id === id) &&
+            outgoing()?.delivery === item.delivery
+          );
+        };
+        if (mayDiscard) await outbox.dismiss(id, undefined, readback);
+        else await readback();
+      } else if (mayDiscard) {
+        await outbox.dismiss(
+          id,
+          undefined,
+          async () => outgoing()?.delivery === "failed",
         );
-        if (outgoing()?.delivery !== "unknown") return;
       }
-      await outbox.dismiss(id);
-      if (!outgoing()) ownedWrites.delete(id);
+      if (!outgoing()) forgetWrite(id);
     } catch {
       // Keep the journal entry when verification or durable removal fails.
     } finally {
@@ -84,6 +112,7 @@ export function startHostedHuddleTranscript(
   };
   const retireWrites = () => Promise.all([...ownedWrites].map(retireWrite));
   let reportedBacklog = false;
+  let nextBacklogRecovery = 0;
   const hasWriteCapacity = (replacing?: string) => {
     const pending = outbox
       .snapshot()
@@ -104,10 +133,22 @@ export function startHostedHuddleTranscript(
     );
     // Missing receipts can survive a disconnect. Bound them across calls as
     // well so transcription cannot consume the shared outbox.
-    const available =
-      current.length < pendingTranscriptLimit &&
-      pending.length < sessionTranscriptLimit;
-    if (!available && !reportedBacklog) report(transcriptBacklog);
+    const sessionFull = pending.length >= sessionTranscriptLimit;
+    const available = current.length < pendingTranscriptLimit && !sessionFull;
+    if (!available) {
+      if (!reportedBacklog) report(transcriptBacklog);
+      if (Date.now() >= nextBacklogRecovery) {
+        nextBacklogRecovery = Date.now() + backlogRetryMs;
+        for (const { event, delivery } of pending) {
+          if (delivery !== "failed" && delivery !== "unknown") continue;
+          if (
+            completedWrites.has(event.id) ||
+            (sessionFull && !ownedWrites.has(event.id))
+          )
+            void retireWrite(event.id);
+        }
+      }
+    }
     reportedBacklog = !available;
     return available;
   };
@@ -182,7 +223,10 @@ export function startHostedHuddleTranscript(
     else current = feed;
     const utterances = new Map<
       string,
-      ReturnType<typeof streamVoiceTranscript>
+      {
+        transcript: ReturnType<typeof streamVoiceTranscript>;
+        writes: Set<string>;
+      }
     >();
     feed.connection = speech.listen({
       community,
@@ -210,7 +254,8 @@ export function startHostedHuddleTranscript(
             if (!hasWriteCapacity()) return;
             if ("delta" in update && utterances.size >= 16) return;
             let absentOriginal: string | undefined;
-            line = streamVoiceTranscript(
+            const lineWrites = new Set<string>();
+            const transcript = streamVoiceTranscript(
               destination,
               signal,
               live,
@@ -231,9 +276,11 @@ export function startHostedHuddleTranscript(
                       "Couldn’t replace the earlier Huddle transcript.",
                     );
                   eventId = await outbox.replace(input, [replaced], active);
-                  ownedWrites.delete(replaced);
+                  forgetWrite(replaced);
+                  lineWrites.delete(replaced);
                 } else eventId = outbox.send(input, undefined, active);
                 ownedWrites.add(eventId);
+                lineWrites.add(eventId);
                 const createdAt = outbox
                   .snapshot()
                   .find((item) => item.event.id === eventId)?.event.created_at;
@@ -244,7 +291,8 @@ export function startHostedHuddleTranscript(
                     false,
                     false,
                   );
-                  ownedWrites.delete(eventId);
+                  forgetWrite(eventId);
+                  lineWrites.delete(eventId);
                 } catch (error) {
                   if (event.kind !== 9 || !active()) throw error;
                   // A lost receipt can still leave a message visible. Preserve its ID.
@@ -274,11 +322,7 @@ export function startHostedHuddleTranscript(
                   },
                 ];
                 // The ordinary read projects optimistic outbox messages.
-                if (!session.snapshotRead)
-                  throw new Error(
-                    "Couldn’t verify the original Huddle transcript.",
-                  );
-                const events = await session.snapshotRead(filters, {
+                const events = await session.readRemote(filters, {
                   signal,
                   priority: "foreground",
                 });
@@ -304,20 +348,29 @@ export function startHostedHuddleTranscript(
                   throw new Error(
                     "Couldn’t discard the earlier Huddle transcript.",
                   );
-                ownedWrites.delete(id);
+                forgetWrite(id);
+                lineWrites.delete(id);
               },
             );
+            line = { transcript, writes: lineWrites };
             if ("delta" in update) utterances.set(id, line);
           }
-          if ("delta" in update) line.append(update.delta);
+          if ("delta" in update) line.transcript.append(update.delta);
           else {
             utterances.delete(id);
-            const write = line.finish(update.final).then(
-              () => {},
-              (error: unknown) => {
-                if (error !== transcriptBacklog) report(error);
-              },
-            );
+            const { transcript, writes: lineWrites } = line;
+            const write = transcript
+              .finish(update.final)
+              .then(
+                () => {},
+                (error: unknown) => {
+                  if (error !== transcriptBacklog) report(error);
+                },
+              )
+              .finally(() => {
+                for (const id of lineWrites)
+                  if (ownedWrites.has(id)) completedWrites.add(id);
+              });
             writes.add(write);
             void write.finally(() => writes.delete(write));
           }

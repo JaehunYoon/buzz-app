@@ -8,6 +8,7 @@ import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
 import { MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
+import { MESSAGE_SOURCE_TAG } from "./contracts";
 import {
   bytes,
   isCatalogKind,
@@ -140,7 +141,12 @@ export interface Outbox {
     hold?: (id: string) => Promise<void>,
   ): void;
   /** owner: the recovery its caller owns and releases with an unconfirmed send. */
-  dismiss(id: string, owner?: OutboxRecovery): Promise<void>;
+  dismiss(
+    id: string,
+    owner?: OutboxRecovery,
+    /** Recheck delivery under the same lock used for publication. */
+    verify?: () => Promise<boolean>,
+  ): Promise<void>;
   /** Durable explicit dismissal, with delivery evidence at removal. */
   observeDismiss(listener: (item: OutgoingEvent) => void): () => void;
 }
@@ -249,6 +255,13 @@ const SAVED_BYTES =
 
 // Canvas and recipe saves, which a later save of the same document can retire.
 const RETIRABLE_KINDS = new Set([40100, 30078]);
+/** The guard distinguishes hosted capture from ordinary transcript sends. */
+export const isHostedTranscriptWrite = (item: OutgoingEvent) =>
+  item.guarded === true &&
+  item.event.tags.some(
+    ([tag, value]) =>
+      tag === MESSAGE_SOURCE_TAG && value === "huddle-transcript",
+  );
 
 const EARLIER_SAVE_SENDING =
   "An earlier save is still sending. Try again in a moment.";
@@ -802,7 +815,8 @@ export function createOutbox(
           publishing = true;
           return Promise.race([writer.publish(signed, signal), aborted]);
         });
-      const receipt = await (storage.lock && RETIRABLE_KINDS.has(signed.kind)
+      const receipt = await (storage.lock &&
+      (RETIRABLE_KINDS.has(signed.kind) || isHostedTranscriptWrite(current))
         ? storage.lock(id, async () => {
             // Another window may have replaced this save before it took the lock.
             await forgetRemoved(new Set([id]));
@@ -1434,7 +1448,11 @@ export function createOutbox(
         dismissListeners.delete(listener);
       };
     },
-    dismiss(id: string, owner?: OutboxRecovery) {
+    dismiss(
+      id: string,
+      owner?: OutboxRecovery,
+      verify?: () => Promise<boolean>,
+    ) {
       const pending = dismissing.get(id);
       if (pending) return pending;
       if (closed || attempts.has(id)) return Promise.resolve();
@@ -1452,13 +1470,17 @@ export function createOutbox(
               : "Confirm this message in New message before removing it",
           ),
         );
-      const remove = () => persist(id, "dismiss");
+      const remove = async () => {
+        if (!verify || (await verify())) await persist(id, "dismiss");
+      };
       const work = (
         owner ? withRecovery(id, owner, remove, true) : locked(id, remove)
       )
         .then(() => {
-          admissionGates.delete(id);
-          sendHolds.delete(id);
+          if (!find(id)) {
+            admissionGates.delete(id);
+            sendHolds.delete(id);
+          }
         })
         .finally(() => dismissing.delete(id));
       dismissing.set(id, work);
