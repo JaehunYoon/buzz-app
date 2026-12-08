@@ -165,7 +165,7 @@ const SEEN_LIMIT = 2_048;
 /** Watched events each agent keeps while their channel's roster is only the one
  * saved on disk, until the relay confirms it. */
 const HELD_LIMIT = 256;
-/** Delivered mentions, and watched messages, remembered per agent. */
+/** Delivered mentions remembered per agent. */
 const DELIVERED_LIMIT = 2000;
 const remember = (ids: Set<string>, id: string) => {
   ids.add(id);
@@ -292,13 +292,7 @@ export type MentionDelivery =
   | Readonly<{ status: "delivered" }>
   | Readonly<{
       status: "dropped";
-      reason:
-        | "unavailable"
-        | "not-owner"
-        | "tagged"
-        | "delivered"
-        | "watched"
-        | "busy";
+      reason: "unavailable" | "not-owner" | "tagged" | "delivered" | "busy";
     }>;
 type WakeDropReason = Extract<WakeOutcome, { status: "dropped" }>["reason"];
 type Job = {
@@ -449,9 +443,6 @@ type Runner = {
   /** Owner messages plugins delivered as mentions (`deliverMention`), so
    * each reaches the agent once, and never also as a watch. */
   readonly delivered: Set<string>;
-  /** Messages a watch turn was queued for, which a plugin then can't also
-   * deliver as a mention. */
-  readonly watched: Set<string>;
   /** Replayed events waiting, oldest first, until the agent has room for the
    * jobs each makes. */
   readonly backlog: PendingEvent[];
@@ -1148,9 +1139,8 @@ export class AgentRunners {
       return { status: "dropped", reason: "tagged" };
     if (runner.mentioned.has(event.id) || runner.delivered.has(event.id))
       return { status: "dropped", reason: "delivered" };
-    // A watch already woke it for this message.
-    if (runner.watched.has(event.id))
-      return { status: "dropped", reason: "watched" };
+    // Even when a watch already woke it for this message: like a tag, the
+    // mention is owed a reply, which a watch turn never is.
     const queued = this.enqueue(runner, {
       trigger: { type: "mention", event },
       channelId,
@@ -1590,7 +1580,6 @@ export class AgentRunners {
       seenIn: new Map(),
       mentioned: new Map(),
       delivered: new Set(),
-      watched: new Set(),
       backlog: [],
       working: 0,
       typing: new Map(),
@@ -3347,11 +3336,13 @@ export class AgentRunners {
 
   /** Queues `job`, or drops it when the lane is full; returns whether queued. */
   private enqueue(runner: Runner, job: Job) {
-    // One message is one turn: a watch's, or the mention a plugin delivered
-    // (`deliverMention`), whichever is queued first.
-    const watched =
-      job.trigger.type === "watch" ? job.trigger.event.id : undefined;
-    if (watched && runner.delivered.has(watched)) return true;
+    // Like a tag, a mention a plugin delivered (`deliverMention`) means no
+    // watch turn for the same message.
+    if (
+      job.trigger.type === "watch" &&
+      runner.delivered.has(job.trigger.event.id)
+    )
+      return true;
     if (job.trigger.type === "mention")
       runner.mentioned.set(job.trigger.event.id, job.trigger.event.created_at);
     const now = Date.now();
@@ -3387,7 +3378,6 @@ export class AgentRunners {
     rate.admitted++;
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
-    if (watched) remember(runner.watched, watched);
     void this.drain(runner);
     return true;
   }

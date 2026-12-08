@@ -12465,7 +12465,9 @@ describe("a turn closing or reloading the app stopped", () => {
     await expect(
       app.ctx.agents.deliverMention?.(bot, owned("No plugin")),
     ).rejects.toThrow("Only an enabled plugin");
-    // One message is one turn: a watch's, or the delivered mention's.
+    // Like a tag: a background watch that heard the message first still
+    // leaves the mention its turn, and a mention delivered first means no
+    // watch turn.
     app.run.mockClear();
     await app.service.save(bot, {
       attentionEnabled: true,
@@ -12476,18 +12478,23 @@ describe("a turn closing or reloading the app stopped", () => {
     await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
     expect(app.run.mock.calls[0]?.[0].trigger.type).toBe("watch");
     await expect(deliver(bot, watched)).resolves.toEqual({
-      status: "dropped",
-      reason: "watched",
+      status: "delivered",
+    });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    expect(app.run.mock.calls[1]?.[0].trigger).toEqual({
+      type: "mention",
+      event: watched,
     });
     const first = owned("Delivered first");
     await expect(deliver(bot, first)).resolves.toEqual({
       status: "delivered",
     });
     app.emit({ events: [first], channelId: channel });
-    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(3));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(app.run.mock.calls.map(([input]) => input.trigger.type)).toEqual([
       "watch",
+      "mention",
       "mention",
     ]);
     // Delivery eligibility tracks whether this copy actually runs the agent.

@@ -58,6 +58,7 @@ import {
   type ProtectionBinding,
 } from "../agent-protection/service";
 import { createLocalAgentActivity, type StepOrigin } from "./local-activity";
+import { remoteStop } from "./remote-stop";
 import { bindKeepAwake } from "./keep-awake";
 import {
   AgentConfigStore,
@@ -2175,10 +2176,10 @@ export type Agents = {
    * other. The agent sees the owner's request, not a plugin's data; `note`
    * is private text a plugin adds to that turn, such as why it delivered it.
    * Only for an agent this copy runs, from a plugin while it is enabled. It
-   * does nothing for an agent the message tags, one it was already
-   * delivered to, or one a watch turn was already queued for (`watched`),
-   * which then answers it; one
-   * refused as `busy` can be tried again. The event needs the owner's valid
+   * does nothing for an agent the message tags or one it was already
+   * delivered to; one refused as `busy` can be tried again. Like a tag, it
+   * keeps any later watch turn for the message from starting, but not one
+   * already queued. The event needs the owner's valid
    * signature, not a relay record: a plugin can publish as the owner
    * anyway. Feature-detect. */
   deliverMention?(
@@ -2722,6 +2723,8 @@ type Binding = {
   connection: Connection;
   /** The channels its agents' watches name that it keeps live, and its stop. */
   attending?: Readonly<{ key: string; stop: () => void }>;
+  /** The agents it hears the owner's control frames for, and its stop. */
+  controlling?: Readonly<{ key: string; stop: () => void }>;
   /** Its config support while no config channels are up: being checked, the
    * check failed (and when), or the relay has none. */
   support?: "checking" | "unsupported" | Readonly<{ failed: number }>;
@@ -3327,6 +3330,7 @@ export class AgentsService extends Service implements Agents {
       // Only the copy that runs an agent keeps its watched channels live.
       ownershipChanged: () => {
         this.attend(this.state.running);
+        this.control(this.state.running);
         this.notify();
         // An agent this copy has just claimed may follow its recommendation.
         for (const identity of this.identities)
@@ -10447,6 +10451,7 @@ export class AgentsService extends Service implements Agents {
     entry?.stop();
     entry?.binding?.stopLive();
     entry?.binding?.attending?.stop();
+    entry?.binding?.controlling?.stop();
     entry?.binding?.controller.abort();
     this.communityConfigs.get(origin)?.dispose();
     this.communityConfigs.delete(origin);
@@ -10478,6 +10483,7 @@ export class AgentsService extends Service implements Agents {
       if (entry.binding) this.stranded.delete(entry.binding.scope);
       entry.binding?.stopLive();
       entry.binding?.attending?.stop();
+      entry.binding?.controlling?.stop();
       entry.binding?.controller.abort();
       this.listings.delete(origin);
       this.edits.delete(origin);
@@ -10738,6 +10744,7 @@ export class AgentsService extends Service implements Agents {
     this.announce();
     runnersOf(this).catchUp(false);
     this.attend(running);
+    this.control(running);
     for (const [origin, config] of this.communityConfigs)
       void config.attach(
         running
@@ -10784,6 +10791,49 @@ export class AgentsService extends Service implements Agents {
       if (ids.size)
         binding.attending = { key, stop: binding.session.attend([...ids]) };
       else delete binding.attending;
+      previous?.stop();
+    }
+  }
+
+  /** Hears, in each community, the owner's control frames to the agents this
+   * copy runs there, so Stop on the owner's other devices reaches their turns.
+   * A copy that does not hold an agent leaves it out, and stays silent. */
+  private control(running: readonly Agent[]) {
+    const native = this.native;
+    const wanted = new Map<Binding, Map<string, Agent>>();
+    for (const { binding } of this.bound.values())
+      if (binding) wanted.set(binding, new Map());
+    for (const agent of running) {
+      const binding = this.bindingOf(agent);
+      const agents = binding && wanted.get(binding);
+      if (agents && runnersOf(this).runs(agent.key))
+        agents.set(agent.pubkey, agent);
+    }
+    for (const [binding, agents] of wanted) {
+      const key = JSON.stringify([...agents.keys()].sort());
+      if (binding.controlling?.key === key) continue;
+      const previous = binding.controlling;
+      const listen = binding.session.controlAgents;
+      const { decodeControl: decode, answerControl: answer } = native ?? {};
+      const { work, interrupt } = this.localActivity.reader;
+      if (agents.size && listen && decode && answer && interrupt)
+        binding.controlling = {
+          key,
+          stop: listen([...agents.keys()], (event) => {
+            const to = event.tags.find(([name]) => name === "p")?.[1];
+            const member = to === undefined ? undefined : agents.get(to);
+            if (!member) return;
+            remoteStop(event, binding.scope, {
+              decode: (frame) => decode(member, frame),
+              work,
+              interrupt,
+              answer: (result) => answer(member, result),
+            }).catch((error: unknown) =>
+              console.warn("Stop from another device was not answered", error),
+            );
+          }),
+        };
+      else delete binding.controlling;
       previous?.stop();
     }
   }
