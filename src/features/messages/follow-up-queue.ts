@@ -66,6 +66,7 @@ function createQueue(session: RelaySession) {
   const handoffs = new Map<string, FollowUpHandoff>();
   const settlingHandoffs = new Set<string>();
   const refreshingSending = new Set<string>();
+  const retiring = new Set<string>();
   function restore() {
     if (!storage) return;
     try {
@@ -368,6 +369,7 @@ function createQueue(session: RelaySession) {
     });
     const offOutbox = session.outbox?.subscribe(() => {
       reconcileDelivery();
+      retireDelivered();
     });
     stop = () => {
       offOutbox?.();
@@ -441,6 +443,72 @@ function createQueue(session: RelaySession) {
       emit();
     }
   }
+  /** Under the row lock: when this window's Outbox has the row's receipt, it
+   * owns the delivery and its Retry, so the queued row leaves for it. */
+  async function adopt(entry: Entry, receipt: OutgoingEvent) {
+    if (
+      !storage ||
+      !session.outbox
+        ?.snapshot()
+        .some((item) => item.event.id === receipt.event.id)
+    )
+      return false;
+    if (storage.handoff(entry.channelId)?.id === entry.id) {
+      const handoff = {
+        id: entry.id,
+        message: receipt.event.id,
+        recipients: entry.recipients,
+        owner: await storage.owner(),
+      };
+      storage.claim(entry.channelId, handoff);
+      handoffs.set(entry.channelId, handoff);
+    }
+    await session.outbox.recover(
+      receipt.event.id,
+      followUpRecovery(entry.id),
+      () => {
+        storage.remove(entry.id);
+        waitForMessage(entry, receipt.event.id);
+      },
+    );
+    entries = entries.filter((item) => item !== entry);
+    emit();
+    return true;
+  }
+  // A row left sending on this window's receipt, as after a reload, leaves
+  // the queue once that delivery is accepted, as its own Send would.
+  function retireDelivered() {
+    const outbox = session.outbox;
+    if (!storage || !outbox) return;
+    for (const entry of entries) {
+      const id = entry.deliveryId;
+      if (
+        !id ||
+        !entry.message ||
+        entry.dismissedDelivery ||
+        publishing.has(entry.id) ||
+        retiring.has(entry.id)
+      )
+        continue;
+      const item = outbox.snapshot().find((item) => item.event.id === id);
+      if (item?.delivery !== "accepted" && item?.delivery !== "seen") continue;
+      retiring.add(entry.id);
+      void storage
+        .lock(entry.id, async () => {
+          if (
+            !entries.includes(entry) ||
+            publishing.has(entry.id) ||
+            entry.deliveryId !== id
+          )
+            return;
+          const receipt = await outbox.recovery(followUpRecovery(entry.id).key);
+          if (receipt?.event.id === id && (await adopt(entry, receipt)))
+            reconcileDelivery();
+        })
+        .catch(() => {})
+        .finally(() => retiring.delete(entry.id));
+    }
+  }
   async function release(entry: Entry, locked = false): Promise<void> {
     if (storage && entry.message && !locked) {
       try {
@@ -465,6 +533,15 @@ function createQueue(session: RelaySession) {
       if (saved) {
         entry.text = saved.text;
         entry.message.text = saved.text;
+      }
+      // A window that missed the hold still sends it only on its own Send.
+      if (saved?.held && !requested.has(entry.id)) {
+        entry.restored = true;
+        entry.recoveredSend = true;
+        entry.resumeCancelled = true;
+        entries = [...entries];
+        emit();
+        return;
       }
     }
     if (
@@ -496,33 +573,10 @@ function createQueue(session: RelaySession) {
         }
         if (previous) {
           entry.deliveryId = previous.event.id;
-          if (
-            !session.outbox
-              .snapshot()
-              .some((item) => item.event.id === previous.event.id)
-          )
+          if (!(await adopt(entry, previous)))
             throw new Error(
               "This message is owned by another window. Reload to recover its delivery.",
             );
-          if (storage.handoff(entry.channelId)?.id === entry.id) {
-            const handoff = {
-              id: entry.id,
-              message: previous.event.id,
-              recipients: entry.recipients,
-              owner: await storage.owner(),
-            };
-            storage.claim(entry.channelId, handoff);
-            handoffs.set(entry.channelId, handoff);
-          }
-          await session.outbox.recover(
-            previous.event.id,
-            followUpRecovery(entry.id),
-            () => {
-              storage.remove(entry.id);
-              waitForMessage(entry, previous.event.id);
-            },
-          );
-          entries = entries.filter((item) => item !== entry);
           return;
         }
         if (storage.isSending(entry.id)) {
@@ -1169,7 +1223,7 @@ function createQueue(session: RelaySession) {
         )
           throw unavailable();
         // Waits for a window that holds the row, then checks it again.
-        await storage.lock(id, async () => {
+        const adopted = await storage.lock(id, async () => {
           if (!entries.includes(entry) || publishing.has(id) || edits.has(id))
             throw unavailable();
           const saved = storage.load().find((row) => row.id === id);
@@ -1182,14 +1236,12 @@ function createQueue(session: RelaySession) {
           const receipt = await outbox.recovery(followUpRecovery(id).key);
           if (!entries.includes(entry)) throw unavailable();
           if (receipt) {
-            // Another window's Outbox may hold it; this timeline shows it,
-            // with its Retry, only once this window's Outbox has it too.
-            const shown = outbox
-              .snapshot()
-              .some((item) => item.event.id === receipt.event.id);
-            const notice = shown
-              ? "This message was already handed off for delivery. Find it in the conversation. If it says “Delivery not yet confirmed,” use Retry there."
-              : "This message was already handed off for delivery in another window. Reload to see it in the conversation. If it says “Delivery not yet confirmed,” use Retry there.";
+            // This timeline already shows it, with its delivery and Retry.
+            if (await adopt(entry, receipt)) return true;
+            // Another window's Outbox has it; this timeline shows it only
+            // after a reload, which also moves the row there.
+            const notice =
+              "This message was already handed off for delivery in another window. Reload to see it in the conversation. If it says “Delivery not yet confirmed,” use Retry there.";
             entry.deliveryId = receipt.event.id;
             entry.sending = true;
             entry.interrupted = false;
@@ -1199,11 +1251,25 @@ function createQueue(session: RelaySession) {
             emit();
             throw new Error(notice);
           }
+          // An open window whose Outbox could not save the send may still
+          // deliver it from memory; older builds leave no owner to check.
+          const handoff = storage.handoff(entry.channelId);
+          if (
+            handoff?.id === id &&
+            handoff.owner &&
+            handoff.owner !== (await storage.owner()) &&
+            (await storage.isLive(handoff))
+          )
+            throw new Error(
+              "Another open window is still sending this message. Check that window, or close it, then recover it here.",
+            );
           // No window holds the row and the Outbox never took it. One write
           // clears its sending mark and saves the hold, so every window that
           // loads it waits for its own Send, not a Resume.
           if (saved.held !== true) storage.hold(id);
+          return false;
         });
+        if (adopted) return;
         entry.interrupted = false;
         entry.restored = true;
         entry.recoveredSend = true;

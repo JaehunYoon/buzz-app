@@ -1174,6 +1174,11 @@ test("Recover that finds another window's Outbox receipt points to Retry after a
   expect(sent()).toHaveLength(0);
 
   await openChat(reopened, app);
+  // The row waits for that delivery instead of offering Recover again.
+  await expect(row).toContainText("Sending…");
+  await expect(
+    row.getByRole("button", { name: "Recover queued message" }),
+  ).toHaveCount(0);
   const retry = reopened.getByRole("button", { name: "Retry", exact: true });
   // Delivery feedback waits 10 seconds before offering Retry.
   await expect(retry).toBeVisible({ timeout: 15_000 });
@@ -1184,4 +1189,8 @@ test("Recover that finds another window's Outbox receipt points to Retry after a
   const imeta = event.tags.find(([name]) => name === "imeta") ?? [];
   expect(imeta).toContain(`x ${hash}`);
   expect(uploads()).toBe(1);
+  // Once delivered, the queued row leaves for the conversation.
+  await expect(row).toHaveCount(0);
+  await expect.poll(() => savedRows(reopened)).toEqual([]);
+  expect(sent()).toHaveLength(1);
 });

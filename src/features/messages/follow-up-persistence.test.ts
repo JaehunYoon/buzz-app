@@ -9,6 +9,7 @@ import type { RelaySession } from "../relay/session";
 import {
   createOutbox,
   PublishRejected,
+  type OutboxRecovery,
   type OutgoingEvent,
 } from "../relay/outbox";
 import { createMessages } from "../relay/messages";
@@ -841,37 +842,117 @@ it("leaves a send with an Outbox receipt to the Outbox instead of recovering it"
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
-for (const shown of [true, false])
-  it(`tells the person where to find Retry when a receipt arrives during Recover${shown ? "" : ", including a reload"}`, async () => {
-    const { restarted, id } = await interruptedRow();
-    // Another window's Outbox took the row while it was interrupted here.
-    const receipt = {
-      event: { id: "e".repeat(64) },
-    } as unknown as OutgoingEvent;
-    const outbox = {
+it("tells the person to reload and use Retry when another window's Outbox has it", async () => {
+  const { restarted, id } = await interruptedRow();
+  // Another window's Outbox took the row while it was interrupted here.
+  const receipt = {
+    event: { id: "e".repeat(64) },
+  } as unknown as OutgoingEvent;
+  const outbox = {
+    ...restarted.owner.outbox,
+    recovery: async () => receipt,
+    snapshot: () => [],
+  };
+  Object.assign(restarted.session, { outbox });
+  const saved = followUpStorage(scope).load();
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Reload to see it in the conversation",
+  );
+  const row = restarted.queue.snapshot()[0];
+  expect(row).toMatchObject({
+    id,
+    sending: true,
+    deliveryId: receipt.event.id,
+  });
+  expect(row?.interrupted).toBeFalsy();
+  expect(row?.deliveryNotice).toContain("Reload to see it");
+  expect(row?.deliveryNotice).toContain("use Retry there");
+  // The row is left to the Outbox, unchanged and unsent.
+  expect(followUpStorage(scope).load()).toEqual(saved);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("hands a row to this window's Outbox when Recover finds its receipt here", async () => {
+  const { restarted, id } = await interruptedRow();
+  const receipt = {
+    event: { id: "e".repeat(64) },
+  } as unknown as OutgoingEvent;
+  const recover = vi.fn(
+    async (_id: string, _recovery: OutboxRecovery, consume?: () => void) =>
+      consume?.(),
+  );
+  Object.assign(restarted.session, {
+    outbox: {
       ...restarted.owner.outbox,
       recovery: async () => receipt,
-      snapshot: () => (shown ? [receipt] : []),
-    };
-    Object.assign(restarted.session, { outbox });
-    const saved = followUpStorage(scope).load();
-    await expect(restarted.queue.recover(id)).rejects.toThrow(
-      "use Retry there",
-    );
-    const row = restarted.queue.snapshot()[0];
-    expect(row).toMatchObject({
-      id,
-      sending: true,
-      deliveryId: receipt.event.id,
-    });
-    expect(row?.interrupted).toBeFalsy();
-    expect(row?.deliveryNotice).toContain("use Retry there");
-    if (shown) expect(row?.deliveryNotice).not.toContain("Reload");
-    else expect(row?.deliveryNotice).toContain("Reload to see it");
-    // The row is left to the Outbox, unchanged and unsent.
-    expect(followUpStorage(scope).load()).toEqual(saved);
-    expect(restarted.send).not.toHaveBeenCalled();
+      snapshot: () => [receipt],
+      recover,
+    },
   });
+  await restarted.queue.recover(id);
+  // The timeline shows it with its delivery and Retry; the queue lets go.
+  expect(recover).toHaveBeenCalledWith(
+    receipt.event.id,
+    expect.objectContaining({ key: `follow-up:${id}` }),
+    expect.any(Function),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(restarted.queue.snapshot()).toEqual([]);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("refuses Recover while the window that was sending it is still open", async () => {
+  const { restarted, id } = await interruptedRow();
+  const owner = `buzz-follow-up-window:${crypto.randomUUID()}`;
+  let close = () => {};
+  const open = new Promise<void>((resolve) => {
+    void navigator.locks.request(owner, () => {
+      resolve();
+      return new Promise<void>((done) => {
+        close = done;
+      });
+    });
+  });
+  await open;
+  const saved = followUpStorage(scope).load();
+  followUpStorage(scope).claim(saved[0]?.channelId ?? "", {
+    id,
+    recipients: saved[0]?.recipients ?? [],
+    owner,
+  });
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Another open window is still sending this message",
+  );
+  expect(followUpStorage(scope).load()).toEqual(saved);
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
+  close();
+  await vi.waitFor(async () => {
+    await restarted.queue.recover(id);
+  });
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("keeps a row held by another window from sending automatically here", async () => {
+  const first = fixture();
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  // Another window recovered it; this one never saw the storage event.
+  followUpStorage(scope).hold(id);
+  const entry = first.queue.snapshot()[0];
+  expect(entry?.recoveredSend).toBeFalsy();
+  first.finish();
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]).toMatchObject({
+      recoveredSend: true,
+      resumeCancelled: true,
+    }),
+  );
+  expect(first.send).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(first.send).toHaveBeenCalledOnce();
+});
 
 it("recovers only a send that was interrupted", async () => {
   const first = fixture();
