@@ -48,7 +48,11 @@ import {
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
-import { workStop, type WorkStopAgents } from "../../features/agents/work-stop";
+import {
+  requestStopRoot,
+  workStop,
+  type WorkStopAgents,
+} from "../../features/agents/work-stop";
 import { useWorkStops } from "../../features/agents/use-work-stops";
 import {
   requestWork,
@@ -471,7 +475,12 @@ function ActivityBubble({
           {
             channelId: props.channelId,
             messageId: message.id,
-            threadRootId: message.threadRootId ?? message.id,
+            threadRootId: requestStopRoot(
+              entry,
+              entry.records,
+              props.channelId,
+              message.threadRootId ?? message.id,
+            ),
           },
           props.session.agentActivity,
           agents,

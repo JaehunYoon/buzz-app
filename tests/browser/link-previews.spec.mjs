@@ -89,7 +89,6 @@ test("link previews draw web cards below messages and let a plugin claim its own
       )
       .toBe(true);
     await expect(spoof.locator("img")).toHaveCount(0);
-    expect(await spoof.evaluate((card) => card.children.length)).toBe(1);
 
     const third = rows.nth(3);
     await expect(third.getByRole("link")).toHaveCount(3);

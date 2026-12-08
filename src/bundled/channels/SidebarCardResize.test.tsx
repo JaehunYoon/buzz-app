@@ -820,3 +820,58 @@ it("leaves space another card holds when a card that held it goes away", () => {
     restore();
   }
 });
+
+it("sizes an icon-tile card to one extra line when pinning a tile that is not last on its line", () => {
+  writeView("scope", "sidebar:card-sizes", { "group:work": 6 });
+  render(<Card rows={12} open={7} />);
+  const list = layOut(ROW, 3);
+  resized();
+  // 3 tiles/line, size 6 (2 lines) + pinned tile #7 (line 3) = 3 lines (not 4).
+  expect(list.style.maxHeight).toBe(`${3 * ROW}px`);
+  expect(list).toHaveAttribute("data-card-has-pinned");
+});
+
+it("preserves exact stop ends when row tops are non-monotonic during a reorder", () => {
+  writeView("scope", "sidebar:card-sizes", { "group:work": 1 });
+  render(<Card rows={5} />);
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const list = rows[0]?.parentElement as HTMLElement;
+  const tops = [13, 14, 10, 15, 50];
+  for (const [index, row] of rows.entries()) {
+    const top = tops[index] ?? 0;
+    row.getBoundingClientRect = () => ({ top, bottom: top + 10 }) as DOMRect;
+  }
+  list.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  Object.defineProperty(list, "scrollHeight", {
+    value: 80,
+    configurable: true,
+  });
+  resized();
+  // stops([13, 14, 10, 15, 50]) = [15, 50, 15, 50, 80]: two stops <= 15 (not
+  // four, which a stale groupEnd of 50 for index 0 would produce).
+  expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "2");
+});
+
+it("falls back to stops() when leaving rows overlap reflowed survivors", () => {
+  writeView("scope", "sidebar:card-sizes", { "group:work": 3 });
+  render(<Card rows={5} />);
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const list = rows[0]?.parentElement as HTMLElement;
+  // Two rows leaving at 0/32px while three survivors reflowed underneath to 0/32/64px.
+  const tops = [0, 32, 0, 32, 64];
+  rows[0]?.setAttribute("data-card-leaving", "");
+  rows[1]?.setAttribute("data-card-leaving", "");
+  for (const [index, row] of rows.entries()) {
+    const top = tops[index] ?? 0;
+    row.getBoundingClientRect = () => ({ top, bottom: top + 32 }) as DOMRect;
+  }
+  list.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  Object.defineProperty(list, "scrollHeight", {
+    value: 96,
+    configurable: true,
+  });
+  resized();
+  // Base stops([0, 32, 0, 32, 64]) = [32, 64, 32, 64, 96]: cap 64px, 2 shown.
+  expect(list.style.maxHeight).toBe("64px");
+  expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "2");
+});

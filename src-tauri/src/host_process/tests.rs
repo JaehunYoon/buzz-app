@@ -1297,7 +1297,7 @@ async fn claude_child_key(
     if !own_setup {
         secrets.push(crate::claude_key::SECRET.to_owned());
     }
-    let agent_env = lists.for_process(Some(ADA)).await;
+    let agent_env = lists.for_process(Some(ADA), &[]).await;
     let removed = HashMap::from([("ANTHROPIC_API_KEY".to_owned(), None)]);
     let inherited = [("ANTHROPIC_API_KEY".into(), "sk-ant-inherited".into())];
     let mut command = Command::new("/usr/bin/printenv");

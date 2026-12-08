@@ -163,16 +163,15 @@ test.describe("workspace heading resize", () => {
       }, scale);
       for (const width of ["Home", "End"]) {
         await handle.press(width);
-        const label = heading.getByText(title, { exact: true });
         // Locator hover may scroll and retry even after scrollIntoViewIfNeeded,
-        // so let it finish before either measurement. It also picks a point
+        // so let it finish before measuring. It also picks a point
         // that reaches the heading: the floating New button can cover the
         // start of a label resting at the bottom of the sidebar.
         await heading.hover();
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(arrow).toBeVisible();
-        const revealed = await label.boundingBox();
-        expect(revealed).not.toBeNull();
+        // The title makes room for the revealed actions, so its caret stays
+        // clear of every one of them.
         await expect
           .poll(async () =>
             heading.evaluate((row) => {
@@ -180,26 +179,38 @@ test.describe("workspace heading resize", () => {
                 .querySelector(".buzz-split-button")
                 .getBoundingClientRect();
               const bounds = row.getBoundingClientRect();
-              return (
-                control.left >= bounds.left - 0.5 &&
-                control.right <= bounds.right + 0.5
-              );
+              const caret = row
+                .querySelector("summary > [data-navigation-reveal]")
+                .getBoundingClientRect();
+              const clear = [
+                ...row.querySelectorAll(
+                  ".navigation-section-heading-actions button",
+                ),
+              ].every((button) => {
+                const rect = button.getBoundingClientRect();
+                return (
+                  caret.right <= rect.left + 0.5 ||
+                  caret.bottom <= rect.top + 0.5
+                );
+              });
+              return {
+                contained:
+                  control.left >= bounds.left - 0.5 &&
+                  control.right <= bounds.right + 0.5,
+                clear,
+              };
             }),
           )
-          .toBe(true);
-        // Leaving with a raw pointer move cannot scroll, so the resting label
-        // is comparable with the revealed one.
+          .toEqual({ contained: true, clear: true });
         await page.mouse.move(800, 600);
         await expect(actions).toHaveCSS("opacity", "0");
-        expect(await label.boundingBox()).toEqual(revealed);
       }
     }
     await handle.press("Home");
     await heading.hover();
     await expect(caret).toHaveCSS("opacity", "1");
     await expect(disclosure).toHaveJSProperty("open", true);
-    // The caret follows the title on every card, so a truncated title's caret
-    // sits under the revealed actions; the title start still toggles it.
+    // The title start toggles the card.
     // A locator click waits for the heading to settle and hit-tests the title,
     // unlike a click at coordinates measured before it settles.
     await heading

@@ -450,12 +450,16 @@ function LiveSignIn({
   memberships: readonly Membership[] | undefined;
   tryAgain: () => void;
 }) {
+  const readError = () => {
+    const snap = session.live.snapshot();
+    return snap.status === "error" ? snap : null;
+  };
   const live = useSyncExternalStore(
     session.live.subscribe,
-    session.live.snapshot,
-    session.live.snapshot,
+    readError,
+    readError,
   );
-  if (live.status !== "error") return null;
+  if (!live) return null;
   const asksAgain = !!identity && issuerMayAnswerAgain(live.error);
   return (
     <>
