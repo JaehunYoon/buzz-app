@@ -2923,7 +2923,7 @@ it("shows channel actions with artwork and help below details for the row that s
   await waitFor(() =>
     expect(keyboardMenu.contains(document.activeElement)).toBe(true),
   );
-  await user.keyboard("{End}");
+  await user.keyboard("i");
   expect(keyboardAction).toHaveFocus();
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
     "Inspect the catalog for this channel",
@@ -2938,7 +2938,7 @@ it("shows channel actions with artwork and help below details for the row that s
   await waitFor(() =>
     expect(reopenedMenu.contains(document.activeElement)).toBe(true),
   );
-  await user.keyboard("{End}");
+  await user.keyboard("i");
   await user.keyboard("{Enter}");
   expect(inspect).toHaveBeenCalledTimes(2);
   expect(inspect).toHaveBeenLastCalledWith(channel.id);
