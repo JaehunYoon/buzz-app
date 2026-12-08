@@ -75,7 +75,7 @@ function createQueue(session: RelaySession) {
   // Mark a row this window has handed to its Outbox until the Outbox has
   // durably taken it, so no other window recovers it meanwhile.
   async function markLive(id: string) {
-    if (!session.scope || !navigator.locks || live.has(id)) return;
+    if (!session.scope || !navigator.locks || live.has(id) || closed()) return;
     const name = `${livePrefix(session.scope, id)}${crypto.randomUUID()}`;
     try {
       await new Promise<void>((granted, failed) => {
@@ -84,7 +84,8 @@ function createQueue(session: RelaySession) {
             name,
             () =>
               new Promise<void>((done) => {
-                live.set(id, { name, done });
+                if (closed()) done();
+                else live.set(id, { name, done });
                 granted();
               }),
           )
@@ -98,6 +99,18 @@ function createQueue(session: RelaySession) {
     live.get(id)?.done();
     live.delete(id);
   }
+  // Tests may build a session without a lifetime.
+  const lifetime: AbortSignal | undefined = session.lifetimeSignal;
+  const closed = () => !!lifetime?.aborted;
+  // An in-app reload closes this session and its Outbox but keeps the
+  // document, and its locks, open. Nothing here can deliver once they close.
+  lifetime?.addEventListener(
+    "abort",
+    () => {
+      for (const id of [...live.keys()]) unmarkLive(id);
+    },
+    { once: true },
+  );
   // Its mark lasts while this window's row still holds the delivery.
   function settleLive() {
     for (const id of [...live.keys()]) {

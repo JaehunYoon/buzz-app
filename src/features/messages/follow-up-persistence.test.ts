@@ -80,6 +80,7 @@ function fixture(
   incremental = false,
 ) {
   let signGate: Promise<void> | undefined;
+  const lifetime = new AbortController();
   let persisted = structuredClone(records);
   if (records.length || !journals.has(partition))
     journals.set(partition, persisted);
@@ -208,6 +209,7 @@ function fixture(
     },
     messages: { ...messages, send },
     outbox: owner.outbox,
+    lifetimeSignal: lifetime.signal,
   } as unknown as RelaySession;
   const queue = followUpQueue(session);
   cleanup.push(() => {
@@ -225,6 +227,11 @@ function fixture(
     saved: () => persisted,
     holdSigning(gate: Promise<void>) {
       signGate = gate;
+    },
+    /** Closes the session and its Outbox, as an in-app reload does. */
+    close() {
+      lifetime.abort();
+      owner.dispose();
     },
     roster(status: string, visible: boolean) {
       rosterStatus = status;
@@ -954,6 +961,28 @@ it("refuses Recover while an older build's open window owns the row's handoff", 
   await vi.waitFor(async () => {
     await restarted.queue.recover(id);
   });
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("lets Recover go ahead once the sending session closes on an in-app reload", async () => {
+  const first = fixture();
+  await first.owner.ready;
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  first.save.mockRejectedValue(new Error("Disk full"));
+  first.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  await followUpStorage(scope).lock(id, async () => {});
+  // The reload keeps this document open, with only the new session in it.
+  first.close();
+  const restarted = fixture();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  await restarted.queue.recover(id);
   expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
   expect(restarted.send).not.toHaveBeenCalled();
 });
