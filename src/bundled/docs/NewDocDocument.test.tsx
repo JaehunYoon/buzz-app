@@ -99,6 +99,24 @@ it("auto-saves body-only docs with an untitled fallback", async () => {
   });
 });
 
+it("waits for an oversized new draft to fit before creating it", async () => {
+  const f = await fixture({ markdown: "x".repeat(MAX_DOC_BYTES + 1) });
+  expect(screen.getByRole("status")).toHaveTextContent("Save paused");
+  await advance(1500);
+  expect(f.create).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  await advance(0);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Markdown source" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Markdown" }), {
+    target: { value: "Shortened draft" },
+  });
+  await advance(1500);
+  await f.finishCreate();
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(f.onCreated).toHaveBeenCalledOnce();
+});
+
 it("disables retry while a failed new draft is oversized", async () => {
   const f = await fixture({ markdown: "First thought" });
   f.create.mockRejectedValueOnce(new Error("Relay unavailable"));

@@ -289,6 +289,7 @@ test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
     saveLimit - 12 - overview.length - fieldNotes.length,
   );
   const markdown = overview + padding + fieldNotes;
+  await page.clock.install();
   await page.goto("/tests/fixtures/bundled-docs.html");
   const docLink = page.getByRole("link", {
     name: "Connected docs plan",
@@ -309,6 +310,10 @@ test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
     editor.getByRole("heading", { name: "Field notes" }),
   ).toBeVisible();
 
+  await page.getByRole("button", { name: "Near size limit" }).click();
+  await expect(page.getByRole("meter", { name: "Doc size" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
   await pageAction(page, article, "Markdown source");
   const source = article.getByRole("textbox", { name: "Markdown" });
   const oversizedText = "x".repeat(saveLimit - markdown.length + 1);
@@ -319,6 +324,17 @@ test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
   await page.keyboard.insertText(oversizedText);
   await expect(source).toHaveValue(markdown + oversizedText);
   await expect(article.getByRole("status")).toHaveText("Save paused");
+  await page.getByRole("button", { name: "Save paused" }).click();
+  await expect(page.getByText(/exceeds the 256 KiB save limit/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  // Leave the draft oversized for at least one autosave interval.
+  await page.clock.runFor(1500);
+  expect(
+    await page.evaluate(
+      () => window.docsFixture.head(window.docsFixture.plan.id).revision,
+    ),
+  ).toBe(saved.revision);
+  await source.focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect(source).toHaveValue(markdown);
   await pageAction(page, article, "Formatted text");
