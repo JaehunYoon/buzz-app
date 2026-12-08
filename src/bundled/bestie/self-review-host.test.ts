@@ -441,6 +441,39 @@ it("keeps a dismissed edit closed when the agent deletes its lessons note", asyn
   expect(readRecord(store, BOT).closed).toEqual([{ id, base }]);
 });
 
+it("takes back with its receipt a save the review never sent and couldn't take back itself", async () => {
+  const base = memoryStorage();
+  await saveRecord(base, BOT, JSON.parse(due()) as SelfReviewRecord);
+  let recorded = false;
+  let refused = 0;
+  const mine = "My own note.\n";
+  const h: ReturnType<typeof host> = host({
+    ...base,
+    set: async (key, value) => {
+      if (key === recordKey(BOT) && value !== null) {
+        if (!recorded && /"writing"/.test(value)) {
+          recorded = true;
+          // The owner saves a note of their own as it records.
+          await h.agents.selfReviewAccess?.(BOT)?.writeLessons(mine, 0);
+        } else if (recorded && refused < 3) {
+          // The device refuses each write until the receipt.
+          refused++;
+          throw new Error("Refused");
+        }
+      }
+      return base.set(key, value);
+    },
+  });
+  start(community(), h);
+  await vi.waitFor(() =>
+    expect(readRecord(base, BOT).receipts.at(-1)?.outcome).toMatch(/failed/),
+  );
+  expect(refused).toBe(3);
+  expect(h.lessons()).toBe(mine);
+  expect(readRecord(base, BOT)).toMatchObject({ written: false });
+  expect(readRecord(base, BOT).writing).toBeUndefined();
+});
+
 it("keeps out the lessons of a save it never saw confirmed when the agent deletes its lessons note", async () => {
   const later = "When a check fails, read its output before running it again.";
   for (const first of [true, false]) {

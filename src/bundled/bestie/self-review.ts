@@ -597,9 +597,33 @@ export type ReviewDeps = Readonly<{
 
 export class Fenced extends Error {}
 
+/** A review that sent nothing and couldn't take back what it recorded it
+ * was about to send: the next record saved takes it back instead. */
+export class Unsent extends Error {
+  constructor(
+    readonly digest: string | null,
+    readonly writing: SelfReviewRecord["writing"],
+    cause: unknown,
+  ) {
+    super("Self-review sent nothing but couldn't record that", { cause });
+  }
+
+  /** `record` without that intent, with the one before it, when it still
+   * holds it. */
+  take(record: SelfReviewRecord): SelfReviewRecord {
+    return record.writing && record.writing.digest === this.digest
+      ? { ...record, writing: this.writing }
+      : record;
+  }
+}
+
 /** What a review that found `mem/lessons` written by someone else did:
  * nothing, and it claims nothing. */
 const THEIRS = "skipped: mem/lessons is someone else's note";
+
+/** How many times a review that sent nothing tries to take back what it
+ * recorded it was about to send. */
+const UNSENT_TRIES = 3;
 
 /** What a review did when `mem/lessons` changed just before it saved:
  * nothing. */
@@ -681,10 +705,22 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       await saveRecord(store, key, { ...record, writing: intent });
       // Leaving before it sends, it takes that back: only a save it sent
       // can make a note that reads as one Self-review's.
+      // A record write the device refuses is tried again: left, the intent
+      // could later claim an owner's note with those bytes.
       const unsent = async () => {
-        const stored = await loadRecord(store, key);
-        if (stored.writing?.digest === intent.digest)
-          await saveRecord(store, key, { ...stored, writing: record.writing });
+        for (let attempt = 1; ; attempt++)
+          try {
+            const stored = await loadRecord(store, key);
+            if (stored.writing?.digest === intent.digest)
+              await saveRecord(store, key, {
+                ...stored,
+                writing: record.writing,
+              });
+            return;
+          } catch (error) {
+            if (attempt >= UNSENT_TRIES)
+              throw new Unsent(intent.digest, record.writing, error);
+          }
       };
       // Off, Remove or a stop while that saved sends nothing, nor does a
       // note the owner saved meanwhile, even with the same bytes: theirs
@@ -694,7 +730,7 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
         latest = await access.lessons(signal);
         fence((await loadRecord(store, key)).generation);
       } catch (error) {
-        await unsent().catch(() => undefined);
+        await unsent();
         throw error;
       }
       if (

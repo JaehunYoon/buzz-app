@@ -219,8 +219,9 @@ are there.
   is about to save, so a note that reads as exactly that after a save whose
   answer was lost, or whose record then failed to save, is still Self-review's,
   with those lessons. A stop, or a note the owner saves, while that record
-  saves sends nothing, and the agent deleting the note then keeps those
-  lessons out too.
+  saves sends nothing and takes that record back, trying again if the device
+  refuses and then with the run's receipt; the agent deleting the note while
+  a save is unconfirmed keeps those lessons out too.
   Self-review remembers the exact text of the 20 most recent lessons you
   delete from it and keeps them out of later reviews. Off, Pause, the
   Attention plugin going off, Remembers you going off, another Bestie or

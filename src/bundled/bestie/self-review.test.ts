@@ -12,6 +12,7 @@ import {
   gather,
   removeLessons,
   runSelfReview,
+  Unsent,
 } from "./self-review";
 import {
   EMPTY,
@@ -974,6 +975,71 @@ it("sends no lessons save, and claims none, when it is stopped or its last read 
     expect(r.write).not.toHaveBeenCalled();
     expect(r.lessons()).toBe(would);
   }
+});
+
+it("tries again to take back what it was about to send when the device refuses that write", async () => {
+  const reply = () =>
+    answer({
+      lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+      watch: [],
+      suggestion: null,
+    });
+  for (const refused of [1, 2, 3]) {
+    const r = relay(twoMistakes());
+    const t = deps(r, reply);
+    const set = t.store.set.bind(t.store);
+    let recorded = false;
+    let refusals = 0;
+    vi.spyOn(t.store, "set").mockImplementation(
+      async (...args: Parameters<typeof set>) => {
+        if (/"writing"/.test(String(args[1]))) {
+          recorded = true;
+          // The owner saves a note of their own as it records.
+          r.edit("My own note.\n");
+        } else if (recorded && refusals < refused) {
+          refusals++;
+          throw new Error("Refused");
+        }
+        return set(...args);
+      },
+    );
+    const outcome = runSelfReview(t.deps);
+    const { writing } = await outcome.then(
+      async () => loadRecord(t.store, agent.key),
+      async () => loadRecord(t.store, agent.key),
+    );
+    expect(r.write).not.toHaveBeenCalled();
+    expect(r.lessons()).toBe("My own note.\n");
+    if (refused < 3) {
+      await expect(outcome).resolves.toMatch(/changed/);
+      expect(writing).toBeUndefined();
+    } else {
+      // Refused every time, the review fails rather than reading as done,
+      // with what the next record saved takes back.
+      const error = await outcome.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Unsent);
+      expect(writing).toBeDefined();
+      const stored = await loadRecord(t.store, agent.key);
+      expect((error as Unsent).take(stored).writing).toBeUndefined();
+    }
+  }
+});
+
+it("takes back only the save a review couldn't take back itself, leaving the one before it", async () => {
+  const r = relay(twoMistakes());
+  const t = deps(r, () => answer({ lessons: [], watch: [], suggestion: null }));
+  const { cursor: _, ...record } = await loadRecord(t.store, agent.key);
+  const earlier = { digest: "a".repeat(32), lessons: [] };
+  const unsent = new Unsent("b".repeat(32), earlier, new Error("Refused"));
+  const holding = {
+    ...record,
+    writing: { digest: "b".repeat(32), lessons: [] },
+  };
+  expect(unsent.take(holding).writing).toEqual(earlier);
+  // Another save recorded since, or none, stays as it is.
+  const other = { ...record, writing: { digest: "c".repeat(32), lessons: [] } };
+  expect(unsent.take(other)).toBe(other);
+  expect(unsent.take(record)).toBe(record);
 });
 
 it("keeps a save it sent earlier, still unconfirmed, when it leaves before sending again", async () => {

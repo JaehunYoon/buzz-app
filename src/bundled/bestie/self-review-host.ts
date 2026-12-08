@@ -16,6 +16,7 @@ import { inCommunity, savedBestie } from "./saved";
 import {
   edited,
   Fenced,
+  Unsent,
   LESSONS_LINK,
   MAX_DECLINED,
   removeLessons,
@@ -233,10 +234,11 @@ export function startSelfReview(
     // review ran but whose record didn't save, is not claimed again.
     const token = crypto.randomUUID();
     const claimed = (await store.add(occurrenceKey(key, due), token)) === token;
-    const receipt = async (outcome: string) =>
+    const receipt = async (outcome: string, error?: unknown) =>
       exclusive(key, () =>
         updateRecord(store, key, (current) => ({
-          ...current,
+          // A save the review couldn't take back goes with this one.
+          ...(error instanceof Unsent ? error.take(current) : current),
           nextDue: nextHour(hour, new Date()),
           receipts: [
             ...current.receipts,
@@ -320,6 +322,7 @@ export function startSelfReview(
           error instanceof Fenced || controller.signal.aborted
             ? `stopped: ${message(controller.signal.reason ?? error)}`
             : `failed: ${message(error)}`,
+          error,
         ).catch(() => undefined);
     } finally {
       running.delete(key);
