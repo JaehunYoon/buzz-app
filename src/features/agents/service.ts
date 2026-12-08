@@ -6169,6 +6169,12 @@ export class AgentsService extends Service implements Agents {
         async (side, signed) => {
           if (side !== "instructions") return;
           await beforeSend?.(signed);
+          // Protected or changing provider meanwhile, nothing is sent: this
+          // is the last check before the send.
+          if (this.liveMember(key)?.protection)
+            throw new Error("This agent is protected");
+          if (runnersOf(this).transitioning(key))
+            throw new Error(`${identity.name}'s provider is already changing`);
           revision = signed;
         },
       );
@@ -6191,6 +6197,9 @@ export class AgentsService extends Service implements Agents {
           return { status: "saved", ...(sent && { revision: sent }) };
         case "unknown":
           return { status: "unknown", ...(sent && { revision: sent }) };
+        case "refused":
+          // Nothing was sent, or the relay definitely refused it.
+          return { status: "refused", message: result.message };
         default:
           // Signed and handed on with no outcome to show: only the relay's
           // record of that revision settles it.

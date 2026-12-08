@@ -544,10 +544,15 @@ export function startSelfReview(
         ...record,
         proposal: { ...waiting, state: "applying", sentAt: now() },
       });
-      // Whether the DM stopped being private before the send.
+      // Whether the DM stopped being private, or Bestie became protected,
+      // before the send: the owner's approval goes with it.
       let left = false;
       const stillPrivate = () => {
         const now = fresh(key);
+        if (now?.protection) {
+          left = true;
+          throw new Error("Bestie is protected now, so nothing was sent.");
+        }
         if (now && privateDm(now, channel)) return;
         left = true;
         throw new Error(
@@ -599,8 +604,9 @@ export function startSelfReview(
       const next: Proposal =
         outcome.status === "refused"
           ? {
-              // Nothing was sent. If the DM changed, the owner's approval
-              // there goes too, and the card waits for them again.
+              // Nothing was sent. If the DM changed or Bestie became
+              // protected, the owner's approval goes too, and the card waits
+              // for them again.
               ...rest,
               ...(!left && unlockedAt !== undefined && { unlockedAt }),
               ...(!left && dm !== undefined && { dm }),

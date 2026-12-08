@@ -827,6 +827,38 @@ it("sends nothing when the DM stops being private between signing and sending, a
   await vi.waitFor(() => expect(review.card(DM)).toBeDefined());
 });
 
+it("sends nothing when Bestie becomes protected while Apply keeps its signed revision, and drops the owner's approval", async () => {
+  const { store, h, review } = await unlocked();
+  const sent = vi.fn();
+  h.applyInstructions.mockImplementationOnce(
+    async (_key, _base, _text, beforeSend) => {
+      try {
+        await beforeSend?.(REVISION);
+      } catch (error) {
+        return { status: "refused", message: String(error) };
+      }
+      sent();
+      return { status: "saved", revision: REVISION };
+    },
+  );
+  // Protection turns on while the revision is being kept, after the first
+  // check.
+  const set = store.set.bind(store);
+  vi.spyOn(store, "set").mockImplementation(async (key, value) => {
+    if (key === recordKey(BOT) && value?.includes(`"revision":"${REVISION}"`))
+      h.set({
+        protection: { provider: "example", policy: {} },
+      } as Partial<Agent>);
+    return set(key, value);
+  });
+  await expect(review.apply(DM, proposal(store).id)).resolves.toBe("pending");
+  expect(sent).not.toHaveBeenCalled();
+  expect(proposal(store)).toMatchObject({ state: "pending" });
+  expect(proposal(store).revision).toBeUndefined();
+  expect(proposal(store).unlockedAt).toBeUndefined();
+  expect(proposal(store).error).toMatch(/protected/);
+});
+
 it("settles an Apply a closed program left mid-send from its revision, and returns one that never got that far to the owner", async () => {
   for (const [left, shows, settles] of [
     [{ revision: REVISION }, "current", "applied"],

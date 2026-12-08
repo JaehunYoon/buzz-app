@@ -6,6 +6,7 @@ import { memoryStorage } from "../../features/agents/test-fakes";
 import { eventDto, type RelayEvent } from "../../features/relay/events";
 import {
   check,
+  digest,
   edited,
   Fenced,
   gather,
@@ -481,9 +482,22 @@ it("keeps the lessons as they were when the model's answer isn't the schema's sh
     { lessons: [{}], watch: [], suggestion: null },
     { lessons: [{ text: LESSON }], watch: [], suggestion: null },
     { lessons: [{ incidents: ["m1", "m2"] }], watch: [], suggestion: null },
+    {
+      lessons: [{ text: LESSON, incidents: [1, 2] }],
+      watch: [],
+      suggestion: null,
+    },
+    { lessons: [], watch: [{ incident: 1, note: "x" }], suggestion: null },
     { lessons: [], watch: [{ incident: "m1" }], suggestion: null },
+    { lessons: [], watch: [{ note: "Check the date." }], suggestion: null },
     { lessons: [], watch: [] },
     { lessons: [], watch: [], suggestion: "add a line" },
+    { lessons: [], watch: [], suggestion: {} },
+    {
+      lessons: [],
+      watch: [],
+      suggestion: { lesson: LESSON, kind: "remove", line: "x" },
+    },
   ]) {
     const r = relay(twoMistakes());
     let reply = answer({ lessons, watch: [], suggestion: null });
@@ -501,6 +515,77 @@ it("keeps the lessons as they were when the model's answer isn't the schema's sh
     expect(r.write).toHaveBeenCalledTimes(1);
     expect(await loadRecord(t.store, agent.key)).toEqual(before);
   }
+});
+
+it("reads a note the owner saved with CRLF line endings line by line, and keeps their bytes", async () => {
+  const r = relay(twoMistakes());
+  let reply = answer({
+    lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+    watch: [],
+    suggestion: null,
+  });
+  const t = deps(r, () => reply);
+  await runSelfReview(t.deps);
+  const crlf = `${r.lessons()?.replace(/\n/g, "\r\n")}My notes.\r\n`;
+  r.edit(crlf);
+  r.write.mockClear();
+  // The same lesson: still shown, so not declined, and nothing written.
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(r.write).not.toHaveBeenCalled();
+  let record = await loadRecord(t.store, agent.key);
+  expect(record.lessons.map(({ text }) => text)).toEqual([LESSON]);
+  expect(record.declined).toEqual([]);
+  // A new lesson goes in with the note's own line ending.
+  const other = "When a test fails, read its output before running it again.";
+  reply = answer({
+    lessons: [
+      { text: LESSON, incidents: ["m1", "m2"] },
+      { text: other, incidents: ["m3", "m4"] },
+    ],
+    watch: [],
+    suggestion: null,
+  });
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(r.lessons()).toBe(
+    crlf.replace(`- ${LESSON}\r\n`, `- ${LESSON}\r\n- ${other}\r\n`),
+  );
+  // Retired, its whole line goes, CRLF too; the owner's lines stay.
+  reply = answer({ lessons: [], watch: [], suggestion: null });
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(r.lessons()).toBe(crlf.replace(`- ${LESSON}\r\n`, ""));
+  record = await loadRecord(t.store, agent.key);
+  expect(record.declined).toEqual([]);
+});
+
+it("keeps a note the owner saved without a final line break that way as lessons come and go", async () => {
+  const r = relay(twoMistakes());
+  let reply = answer({
+    lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+    watch: [],
+    suggestion: null,
+  });
+  const t = deps(r, () => reply);
+  await runSelfReview(t.deps);
+  const top = r.lessons()?.replace(`- ${LESSON}\n`, "");
+  r.edit(`${top}Mine.\n- ${LESSON}`);
+  // Its last line retired: the line before it is now the last, unended.
+  reply = answer({ lessons: [], watch: [], suggestion: null });
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(r.lessons()).toBe(`${top}Mine.`);
+  // A new lesson at the end: on a line of its own, and still unended.
+  const other = "When a test fails, read its output before running it again.";
+  reply = answer({
+    lessons: [{ text: other, incidents: ["m3", "m4"] }],
+    watch: [],
+    suggestion: null,
+  });
+  await freshWindow(t.store);
+  await runSelfReview(t.deps);
+  expect(r.lessons()).toBe(`${top}Mine.\n- ${other}`);
 });
 
 it("leaves a mem/lessons note it didn't write as it is, byte for byte, and never takes it over", async () => {
@@ -694,9 +779,14 @@ it("lets a later suggestion replace an unconfirmed Apply once it is 14 days old"
     kind: "add",
     line: "Run the check before each deploy.",
   };
-  for (const [age, replaced] of [
-    [86_400, false],
-    [15 * 86_400, true],
+  const same = await digest(
+    JSON.stringify(["head-1", { kind: "add", line: suggestion.line }]),
+  );
+  for (const [age, replaced, id] of [
+    [86_400, false, "stuck"],
+    [15 * 86_400, true, "stuck"],
+    // The exact edit again on the same head: kept expired, never open again.
+    [15 * 86_400, false, same],
   ] as const) {
     const r = relay(twoMistakes());
     const t = deps(r, () =>
@@ -707,7 +797,7 @@ it("lets a later suggestion replace an unconfirmed Apply once it is 14 days old"
       }),
     );
     const stuck = {
-      id: "stuck",
+      id,
       base: "head-0",
       edit: { kind: "add", line: "Older rule." },
       lesson: LESSON,
@@ -720,6 +810,8 @@ it("lets a later suggestion replace an unconfirmed Apply once it is 14 days old"
     const { proposal } = await loadRecord(t.store, agent.key);
     if (replaced)
       expect(proposal).toMatchObject({ state: "pending", base: "head-1" });
+    else if (id === same)
+      expect(proposal).toEqual({ ...stuck, state: "expired" });
     else expect(proposal).toEqual(stuck);
   }
 });

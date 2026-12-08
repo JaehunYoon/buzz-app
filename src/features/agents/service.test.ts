@@ -30215,7 +30215,10 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
     channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
     type: "buzz.agent.instructions",
   };
+  const identities: AgentIdentity[] = [];
   const f = await setup({
+    identities,
+    protection: true,
     binding: () => ({ instructions: { mode: "synced", subject } }),
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
@@ -30360,6 +30363,56 @@ it("applies a Self-review edit only to the synced head it was made for, and tell
   await expect(
     bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
   ).resolves.toEqual({ status: "unknown", revision: signed });
+  // Signed, then refused by the relay: a refusal, not an unknown result.
+  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
+    await beforeSend("instructions", signed);
+    return {
+      instructions: {
+        status: "refused",
+        refusal: "restricted",
+        message: "Permission denied",
+      },
+    };
+  });
+  await expect(
+    bestie.applyInstructions?.(bot, head.id, "Be brief.\nNew rule."),
+  ).resolves.toEqual({ status: "refused", message: "Permission denied" });
+  // Protected while the signed revision is being recorded: not sent.
+  const sends = vi.fn();
+  outcome.mockImplementationOnce(async (_agent, _config, _base, beforeSend) => {
+    await beforeSend("instructions", signed);
+    sends();
+    return { instructions: { status: "saved", head: saved } };
+  });
+  await expect(
+    bestie.applyInstructions?.(
+      bot,
+      head.id,
+      "Be brief.\nNew rule.",
+      async () => {
+        const identity = identities[0];
+        if (!identity) throw new Error("Missing native identity");
+        identities[0] = {
+          ...identity,
+          protection: { provider: "example", policy: {} },
+          protectionRevision: 1,
+        };
+        await f.service.refresh();
+        await vi.waitFor(() =>
+          expect(f.service.find(bot)?.protection).toBeDefined(),
+        );
+      },
+    ),
+  ).resolves.toEqual({ status: "refused", message: "This agent is protected" });
+  expect(sends).not.toHaveBeenCalled();
+  const native = identities[0];
+  if (!native) throw new Error("Missing native identity");
+  const { protection: _, protectionRevision: __, ...open } = native;
+  identities[0] = open;
+  await f.service.refresh();
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.protection).toBeUndefined(),
+  );
   // Only the instructions revision is sent: the device's own copy of the
   // agent's settings is not written.
   const before = internals(f.service).records[bot];

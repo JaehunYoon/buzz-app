@@ -203,12 +203,14 @@ are there.
   and never grants a permission. The app checks the model's answer: at most
   three lessons changed a night, six kept, 160 characters each, and
   `mem/lessons` at most 2,000 bytes, which the agents service refuses beyond.
-  An answer not in the schema's shape changes nothing. A text copied from a
+  An answer not in the schema's shape, a wrong type inside it too, changes
+  nothing. A text copied from a
   message, spacing and case aside, is never kept.
   `mem/lessons` holds only the lessons. Self-review changes only its own
   lesson lines in it: with the same lessons the note stays byte for byte, and
   everything you write in it, blank lines and a heading or introduction you
-  rewrite or take out too, stays where it is. It deletes the note only when
+  rewrite or take out too, stays where it is. A line ends at LF or CRLF, and
+  a lesson line it adds ends as the note's lines do. It deletes the note only when
   taking out its last lesson leaves exactly its stock heading and
   introduction. A `mem/lessons` note it didn't
   write is yours: it reads no messages, calls no model and writes nothing
@@ -242,8 +244,10 @@ are there.
   they changed since, it applies nothing. An added line keeps every byte of
   the instructions and adds a line break before it only where one is missing.
   Once the edit is signed, and right before it is sent, the app checks again
-  that the owner is signed in and the DM has only the two of them; if not,
-  nothing is sent and the card waits for the owner's next message there. The
+  that the owner is signed in, the DM has only the two of them, Bestie isn't
+  protected and its provider isn't changing; if not, nothing is sent and the
+  card waits for the owner's next message there. A relay that refuses the
+  signed edit is a refusal, not an unconfirmed result. The
   app keeps the signed revision before sending it. The card shows “Applying…”
   while the edit is in progress. If Buzz loses the response, it says it
   couldn't confirm whether the edit was saved. Buzz checks the recorded
@@ -255,7 +259,8 @@ are there.
   Apply that closed before signing waits for the owner again. Apply needs
   Bestie's instructions readable here, and saves only them, not this device's
   settings. Any suggestion, an unconfirmed one too, goes 14 days after it was
-  made, so a later one can follow. An app without this card shows no
+  made, so a later one can follow; an edit sent or dismissed is never
+  offered again. An app without this card shows no
   suggestion. Off stops reviews and removes the Interest
   only, so the lessons stay. Its id is `review.daily`.
 

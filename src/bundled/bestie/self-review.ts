@@ -385,8 +385,8 @@ export function check(
 }
 
 type Answer = Readonly<{
-  lessons: readonly Readonly<{ text: string; incidents: readonly unknown[] }>[];
-  watch: readonly Readonly<{ incident: unknown; note: string }>[];
+  lessons: readonly Readonly<{ text: string; incidents: readonly string[] }>[];
+  watch: readonly Readonly<{ incident: string; note: string }>[];
   suggestion: unknown;
 }>;
 
@@ -394,7 +394,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Whether `answer` has the schema's shape: its lessons and watch lists of
- * objects with text, and a suggestion that is null or an object. */
+ * objects with text and string refs, and a suggestion that is null or has
+ * its lesson, kind and line. */
 function shaped(answer: unknown): answer is Answer {
   return (
     isObject(answer) &&
@@ -403,13 +404,23 @@ function shaped(answer: unknown): answer is Answer {
       (item) =>
         isObject(item) &&
         typeof item.text === "string" &&
-        Array.isArray(item.incidents),
+        Array.isArray(item.incidents) &&
+        item.incidents.every((ref) => typeof ref === "string"),
     ) &&
     Array.isArray(answer.watch) &&
     answer.watch.every(
-      (item) => isObject(item) && typeof item.note === "string",
+      (item) =>
+        isObject(item) &&
+        typeof item.incident === "string" &&
+        typeof item.note === "string",
     ) &&
-    (answer.suggestion === null || isObject(answer.suggestion))
+    (answer.suggestion === null ||
+      (isObject(answer.suggestion) &&
+        typeof answer.suggestion.lesson === "string" &&
+        (answer.suggestion.kind === "add" ||
+          answer.suggestion.kind === "replace") &&
+        typeof answer.suggestion.line === "string" &&
+        ["string", "undefined"].includes(typeof answer.suggestion.find)))
   );
 }
 
@@ -454,7 +465,8 @@ export function declining(
   body: string | undefined,
 ): SelfReviewRecord {
   if (!record.written) return record;
-  const lines = new Set((body ?? "").split("\n"));
+  // A line ends at LF or CRLF, as an editor may save it.
+  const lines = new Set((body ?? "").split(/\r?\n/));
   const removed = record.lessons.filter(({ text }) => !lines.has(`- ${text}`));
   if (!removed.length) return record;
   return {
@@ -476,9 +488,10 @@ const INTRO = "Kept by Self-review: lessons from my own repeated mistakes.";
  * no longer kept goes, and a new one goes after the last lesson line left,
  * or else at the end. Every other byte, what a person wrote, blank lines and
  * a heading or introduction they edited too, stays where it was. With the
- * same lessons it is `current` exactly. A new note starts with the stock
- * heading and introduction; one Self-review leaves as exactly those, by
- * taking out its last lesson, is deleted. */
+ * same lessons it is `current` exactly. A line ends at LF or CRLF, and a
+ * line it adds ends as the note's lines do. A new note starts with the
+ * stock heading and introduction; one Self-review leaves as exactly those,
+ * by taking out its last lesson, is deleted. */
 export function lessonsBody(
   lessons: readonly RecordedLesson[],
   previous: readonly RecordedLesson[],
@@ -487,23 +500,43 @@ export function lessonsBody(
   const line = ({ text }: RecordedLesson) => `- ${text}`;
   const keep = new Set(lessons.map(line));
   const ours = new Set(previous.map(line));
-  const lines = current ? current.split("\n") : [HEADING, INTRO, ""];
-  const left = lines.filter((each) => !ours.has(each) || keep.has(each));
-  const added = lessons
-    .map(line)
-    .filter(
-      (each, index, all) => !left.includes(each) && all.indexOf(each) === index,
-    );
-  let at = 0;
-  for (const [index, each] of left.entries())
-    if (keep.has(each)) at = index + 1;
-  // No lesson line left: at the end, before its final line break.
-  if (!at) at = left.at(-1) === "" ? left.length - 1 : left.length;
+  // Each line with its own ending: LF, CRLF, or none at the very end.
+  const lines =
+    (current || `${HEADING}\n${INTRO}\n`).match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const text = (each: string) => each.replace(/\r?\n$/, "");
+  const left = lines.filter(
+    (each) => !ours.has(text(each)) || keep.has(text(each)),
+  );
+  const shown = new Set(left.map(text));
+  const added = [
+    ...new Set(lessons.map(line).filter((each) => !shown.has(each))),
+  ];
   // Nothing of Self-review's changed, as when the owner took out its last
   // lesson themselves: the note as they saved it, their template too.
   if (current && !added.length && left.length === lines.length) return current;
-  left.splice(at, 0, ...added);
-  const body = left.join("\n");
+  // Taking out the last line, the one before it ends as that one did.
+  const last = lines.at(-1);
+  if (last && left.at(-1) !== last && left.length && !/\n$/.test(last))
+    left[left.length - 1] = text(left.at(-1) ?? "");
+  if (added.length) {
+    const end = lines.some((each) => each.endsWith("\r\n")) ? "\r\n" : "\n";
+    let at = 0;
+    for (const [index, each] of left.entries())
+      if (keep.has(text(each))) at = index + 1;
+    // No lesson line left: at the end.
+    if (!at) at = left.length;
+    const tail =
+      at === left.length && left.length && !/\n$/.test(left.at(-1) ?? "");
+    if (tail) left[at - 1] += end;
+    left.splice(
+      at,
+      0,
+      ...added.map((each, index) =>
+        tail && index === added.length - 1 ? each : `${each}${end}`,
+      ),
+    );
+  }
+  const body = left.join("");
   // Deleted only when what is left is exactly the stock template, or
   // nothing: a blank line or any byte the owner added keeps the note.
   return body === `${HEADING}\n${INTRO}\n` || body === "" ? null : body;
@@ -623,15 +656,24 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       saved = body;
     }
     let proposal = record.proposal;
-    // Old enough, any suggestion goes, an unconfirmed Apply too: what the
-    // relay never took doesn't hold back the ones after it.
-    if (proposal && cutoff - proposal.created > PROPOSAL_SECS)
-      proposal = undefined;
+    // Old enough, a suggestion no longer holds back the ones after it, an
+    // unconfirmed Apply too. One the owner never acted on goes; any other
+    // is kept as expired, so its exact edit isn't offered or sent again.
+    if (
+      proposal &&
+      proposal.state !== "expired" &&
+      cutoff - proposal.created > PROPOSAL_SECS
+    )
+      proposal =
+        proposal.state === "pending"
+          ? undefined
+          : { ...proposal, state: "expired" };
+    const before = proposal;
     const open =
       proposal && ["pending", "applying", "unknown"].includes(proposal.state);
     if (checked?.suggestion && head && !open) {
       const { edit, lesson } = checked.suggestion;
-      proposal = {
+      const next: Proposal = {
         id: await digest(JSON.stringify([head, edit])),
         base: head,
         edit,
@@ -639,12 +681,10 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
         created: cutoff,
         state: "pending",
       };
-      // The owner already turned this exact edit down, or it was applied.
-      if (
-        record.proposal?.id === proposal.id &&
-        record.proposal.state !== "pending"
-      )
-        proposal = record.proposal;
+      // The owner already turned this exact edit down, it was applied or
+      // sent, or it expired after that: it isn't offered again.
+      proposal =
+        before?.id === next.id && before.state !== "pending" ? before : next;
     }
     const outcome = !ownWork
       ? "nothing new"
