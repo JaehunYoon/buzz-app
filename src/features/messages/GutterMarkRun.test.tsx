@@ -38,7 +38,7 @@ const row: ChannelMessage = {
   replyCount: 3,
 };
 
-it("uses the first matching mark, renders its preview, and falls back after refusal or disablement", async () => {
+it("keeps the matching mark stable across reactivation and falls back after refusal or disablement", async () => {
   // jsdom does not expose the native top-layer popover visually.
   const showPopover = HTMLElement.prototype.showPopover;
   HTMLElement.prototype.showPopover = function () {
@@ -65,18 +65,19 @@ it("uses the first matching mark, renders its preview, and falls back after refu
     open,
     ...value,
   });
+  const winner = mark("alpha");
   let entries: readonly Contribution<GutterMark>[] = [
     mark("broken", {
       matches() {
         throw new Error("broken matcher");
       },
     }),
-    mark("zeta"),
-    mark("alpha", {
+    mark("zeta", {
       open: losingOpen,
       title: "Other kind",
       preview: () => <p>Wrong preview</p>,
     }),
+    winner,
   ];
   const registry = {
     snapshot: () => entries,
@@ -125,6 +126,20 @@ it("uses the first matching mark, renders its preview, and falls back after refu
     expect(open).toHaveBeenCalledWith(row);
     expect(losingOpen).not.toHaveBeenCalled();
     expect(fallback).not.toHaveBeenCalled();
+    act(() => {
+      entries = entries.slice(0, 2);
+      for (const listener of listeners) listener();
+    });
+    expect(
+      screen.getByRole("button", { name: "Avery Other kind: Plan the launch" }),
+    ).toBeVisible();
+    act(() => {
+      entries = [...entries, winner];
+      for (const listener of listeners) listener();
+    });
+    expect(button).toHaveAccessibleName("Avery Task: Plan the launch");
+    fireEvent.click(button, { metaKey: true });
+    expect(losingOpen).not.toHaveBeenCalled();
     open.mockReturnValue(false);
     fireEvent.click(button, { ctrlKey: true });
     expect(fallback).toHaveBeenCalledWith(row.id, row.id);

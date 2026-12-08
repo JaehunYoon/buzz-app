@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Contribution } from "../../plugins/contributions";
+import { type Contribution, resolveMatch } from "../../plugins/contributions";
 import type { ChannelMessage } from "../relay/contracts";
 import type { ContributionReader, GutterMark } from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
@@ -24,13 +24,7 @@ export function matchingGutterMark(
   entries: readonly Contribution<GutterMark>[],
   message: ChannelMessage,
 ) {
-  return entries.find((entry) => {
-    try {
-      return entry.matches(message);
-    } catch {
-      return false;
-    }
-  });
+  return resolveMatch(entries, message);
 }
 
 type Mark = Contribution<GutterMark> | undefined;

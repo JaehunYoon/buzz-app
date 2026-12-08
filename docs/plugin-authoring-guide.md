@@ -272,8 +272,9 @@ ctx.conversation.registerGutterMark?.({
 });
 ```
 
-The first active matching contribution wins. The viewer must choose **Gutter
-marks** in the channel menu; contributions do not make other messages eligible.
+Among active matching contributions, the lowest contribution key
+(`pluginId/id`) wins, regardless of activation order. The viewer must choose
+**Gutter marks** in the channel menu; contributions do not make other messages eligible.
 Only single marks show the kind badge or use `open`; return `false` to open the
 host thread instead. Preview sections supplement the host's author, title,
 time and reply summary. Tray rows still open their threads. Without a matching
