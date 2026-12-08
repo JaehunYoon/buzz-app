@@ -710,21 +710,26 @@ export function startSelfReview(
   // nothing.
   const stopRemembered = agents.onRemembered?.((key, slug, body) => {
     if (slug !== LESSONS_SLUG || body !== null) return;
-    if (!readRecord(store, key).written) return;
+    // A save under way whose result isn't known yet counts too: the note
+    // deleted may be the one it sent.
+    const ours = ({ written, writing }: SelfReviewRecord) =>
+      written || writing !== undefined;
+    if (!ours(readRecord(store, key))) return;
     running.get(key)?.abort(new Fenced("The lessons were removed"));
     void exclusive(key, () =>
       updateRecord(store, key, (current) =>
-        current.written
+        ours(current)
           ? {
               ...current,
               generation: current.generation + 1,
-              // Its lessons count as ones the owner took out: a later review
-              // doesn't bring them back.
+              // Its lessons, and the ones that save held, count as ones the
+              // owner took out: a later review doesn't bring them back.
               declined: [
-                ...current.declined,
-                ...current.lessons
-                  .map(({ text }) => text)
-                  .filter((text) => !current.declined.includes(text)),
+                ...new Set([
+                  ...current.declined,
+                  ...current.lessons.map(({ text }) => text),
+                  ...(current.writing?.lessons ?? []).map(({ text }) => text),
+                ]),
               ].slice(-MAX_DECLINED),
               lessons: [],
               watch: [],

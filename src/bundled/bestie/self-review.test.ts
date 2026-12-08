@@ -925,6 +925,83 @@ it("takes a note it saved without seeing the result as its own, its lessons too,
   }
 });
 
+it("sends no lessons save when it is stopped while it records what it is about to save", async () => {
+  for (const stop of ["abort", "off"] as const) {
+    const r = relay(twoMistakes());
+    let on = true;
+    const t = deps(
+      r,
+      () =>
+        answer({
+          lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+          watch: [],
+          suggestion: null,
+        }),
+      { live: () => on },
+    );
+    const controller = new AbortController();
+    const set = t.store.set.bind(t.store);
+    vi.spyOn(t.store, "set").mockImplementation(
+      async (...args: Parameters<typeof set>) => {
+        if (/"writing"/.test(String(args[1]))) {
+          if (stop === "abort") controller.abort(new Error("Stopped"));
+          else on = false;
+        }
+        return set(...args);
+      },
+    );
+    await expect(
+      runSelfReview({ ...t.deps, signal: controller.signal }),
+    ).rejects.toThrow();
+    expect(r.write).not.toHaveBeenCalled();
+    expect(r.lessons()).toBeNull();
+  }
+});
+
+it("sends nothing over a note the owner saves while it records what it is about to save", async () => {
+  for (const edit of ["first", "lines", "same bytes"] as const) {
+    const r = relay(twoMistakes());
+    let lesson = LESSON;
+    const t = deps(r, () =>
+      answer({
+        lessons: [{ text: lesson, incidents: ["m1", "m2"] }],
+        watch: [],
+        suggestion: null,
+      }),
+    );
+    if (edit !== "first") {
+      // A note of its own already, which the owner edits this time, as it
+      // is about to add another lesson.
+      await runSelfReview(t.deps);
+      await freshWindow(t.store);
+      r.write.mockClear();
+      lesson = "When a check fails, read its output before running it again.";
+    }
+    const set = t.store.set.bind(t.store);
+    let edited = "";
+    vi.spyOn(t.store, "set").mockImplementation(
+      async (...args: Parameters<typeof set>) => {
+        await set(...args);
+        if (!edited && /"writing"/.test(String(args[1]))) {
+          edited =
+            edit === "first"
+              ? "My notes.\n\nKeep these bytes.  "
+              : edit === "lines"
+                ? `${r.lessons()}My own line.\n`
+                : (r.lessons() ?? "");
+          r.edit(edited);
+        }
+      },
+    );
+    await expect(runSelfReview(t.deps)).resolves.toMatch(/changed/);
+    expect(edited).not.toBe("");
+    expect(r.write).not.toHaveBeenCalled();
+    expect(r.lessons()).not.toContain("read its output");
+    expect(r.lessons()).toBe(edited);
+    expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
+  }
+});
+
 it("never offers again an edit that was sent or dismissed on the same head, after another proposal or Remove too", async () => {
   let line = "Run the check before each deploy.";
   const r = relay(twoMistakes());

@@ -441,6 +441,37 @@ it("keeps a dismissed edit closed when the agent deletes its lessons note", asyn
   expect(readRecord(store, BOT).closed).toEqual([{ id, base }]);
 });
 
+it("keeps out the lessons of a save it never saw confirmed when the agent deletes its lessons note", async () => {
+  const later = "When a check fails, read its output before running it again.";
+  for (const first of [true, false]) {
+    const { store, h } = await unlocked();
+    const before = readRecord(store, BOT);
+    const { cursor: _, ...record } = before;
+    // The save sent, its result lost: a first note, or one more lesson.
+    await saveRecord(store, BOT, {
+      ...record,
+      ...(first ? { written: false, lessons: [] } : {}),
+      writing: {
+        digest: "0".repeat(32),
+        lessons: [
+          ...(first ? [] : before.lessons),
+          { text: later, incidents: [], at: 0 },
+        ],
+      },
+    });
+    h.forget();
+    await vi.waitFor(() =>
+      expect(readRecord(store, BOT).generation).toBe(before.generation + 1),
+    );
+    expect(readRecord(store, BOT)).toMatchObject({
+      written: false,
+      lessons: [],
+      declined: first ? [later] : [LESSON, later],
+    });
+    expect(readRecord(store, BOT).writing).toBeUndefined();
+  }
+});
+
 it("shows Attention the next 4 AM run, clears it while paused, off or without memory, and starts again from the next 4 AM after Resume", async () => {
   const store = memoryStorage();
   const c = community();

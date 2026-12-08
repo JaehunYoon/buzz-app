@@ -601,6 +601,10 @@ export class Fenced extends Error {}
  * nothing, and it claims nothing. */
 const THEIRS = "skipped: mem/lessons is someone else's note";
 
+/** What a review did when `mem/lessons` changed just before it saved:
+ * nothing. */
+const CHANGED = "skipped: mem/lessons changed as it was about to save";
+
 /** One review. Resolves with what it did, for the receipt; rejects when it
  * failed. Nothing is committed unless every fence passes, the last one with
  * the commit inside the record's lock. */
@@ -677,6 +681,18 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
           lessons: kept,
         },
       });
+      // Off, Remove or a stop while that saved sends nothing, nor does a
+      // note the owner saved meanwhile, even with the same bytes: theirs
+      // stays as they saved it, and the next review starts from it.
+      const latest = await access.lessons(signal);
+      fence((await loadRecord(store, key)).generation);
+      if (
+        (latest?.body ?? null) !== saved ||
+        latest?.createdAt !== current?.createdAt
+      ) {
+        await saveRecord(store, key, { ...record, writing: undefined });
+        return CHANGED;
+      }
       try {
         await access.writeLessons(body, current?.createdAt ?? 0);
       } catch (error) {
