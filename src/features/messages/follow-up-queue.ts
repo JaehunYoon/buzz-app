@@ -31,6 +31,8 @@ type Entry = {
   interrupted?: boolean;
   /** Recovered from an interrupted send, and held for Send. */
   recoveredSend?: boolean;
+  /** Why Recover left this row with the Outbox, and where to find Retry. */
+  deliveryNotice?: string;
   ready?(): boolean;
   beforeRelease?(): Promise<void>;
   beforePublish?(): void;
@@ -1180,15 +1182,22 @@ function createQueue(session: RelaySession) {
           const receipt = await outbox.recovery(followUpRecovery(id).key);
           if (!entries.includes(entry)) throw unavailable();
           if (receipt) {
+            // Another window's Outbox may hold it; this timeline shows it,
+            // with its Retry, only once this window's Outbox has it too.
+            const shown = outbox
+              .snapshot()
+              .some((item) => item.event.id === receipt.event.id);
+            const notice = shown
+              ? "This message was already handed off for delivery. Find it in the conversation. If it says “Delivery not yet confirmed,” use Retry there."
+              : "This message was already handed off for delivery in another window. Reload to see it in the conversation. If it says “Delivery not yet confirmed,” use Retry there.";
             entry.deliveryId = receipt.event.id;
             entry.sending = true;
             entry.interrupted = false;
+            entry.deliveryNotice = notice;
             delete entry.error;
             entries = [...entries];
             emit();
-            throw new Error(
-              "This message is already being delivered. Check it in the conversation.",
-            );
+            throw new Error(notice);
           }
           // No window holds the row and the Outbox never took it. One write
           // clears its sending mark and saves the hold, so every window that

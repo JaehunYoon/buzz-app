@@ -735,6 +735,17 @@ async function interruptedRow(page, context, app) {
         JSON.stringify(value).includes("Interrupted row")
       ) {
         window.heldOutboxWrite = true;
+        // Keep a copy, as another window's Outbox could commit it later.
+        const copy = structuredClone(value);
+        const open = indexedDB.open("zz-held-outbox-write", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("held");
+        open.onsuccess = () => {
+          const tx = open.result.transaction("held", "readwrite");
+          tx.objectStore("held").put({ value: copy, rest }, "write");
+          tx.oncomplete = () => {
+            window.heldOutboxCopied = true;
+          };
+        };
         // Keep the transaction busy so the write never commits.
         const spin = () => {
           this.count().onsuccess = spin;
@@ -768,7 +779,11 @@ async function interruptedRow(page, context, app) {
   });
   await page.evaluate((id) => window.localAgentFixture.finish(id, true), first);
   await expect
-    .poll(() => page.evaluate(() => !!window.heldOutboxWrite))
+    .poll(() =>
+      page.evaluate(
+        () => !!window.heldOutboxWrite && !!window.heldOutboxCopied,
+      ),
+    )
     .toBe(true);
   await expect
     .poll(async () => (await savedRows(page)).map((row) => row?.sending))
@@ -1110,4 +1125,63 @@ test("a recovered row waits for its own Send through a reload and Resume", async
   const imeta = event.tags.find(([name]) => name === "imeta") ?? [];
   expect(imeta).toContain(`x ${hash}`);
   expect(imeta).toContain("filename probe.pdf");
+});
+
+// The Outbox takes the row in another window after this one marked it
+// interrupted: Recover leaves it there and says where Retry is.
+test("Recover that finds another window's Outbox receipt points to Retry after a reload", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, row, recover, sent, hash, uploads } = await interruptedRow(
+    page,
+    context,
+    app,
+  );
+  // Commit the held write, as another window's Outbox would.
+  await reopened.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const held = indexedDB.open("zz-held-outbox-write", 1);
+        held.onsuccess = () => {
+          const read = held.result
+            .transaction("held")
+            .objectStore("held")
+            .get("write");
+          read.onsuccess = () => {
+            const { value, rest } = read.result;
+            const outbox = indexedDB.open("buzz-outbox-v2");
+            outbox.onsuccess = () => {
+              const tx = outbox.result.transaction("events", "readwrite");
+              tx.objectStore("events").put(value, ...rest);
+              tx.oncomplete = () => resolve(undefined);
+              tx.onerror = () => reject(tx.error);
+            };
+          };
+        };
+      }),
+  );
+  await row.hover();
+  await recover.click();
+  const notice = row.getByRole("alert");
+  await expect(notice).toContainText(
+    "already handed off for delivery in another window",
+  );
+  await expect(notice).toContainText("Reload to see it in the conversation");
+  await expect(notice).toContainText("use Retry there");
+  await expect(row).toContainText("Sending…");
+  expect(sent()).toHaveLength(0);
+
+  await openChat(reopened, app);
+  const retry = reopened.getByRole("button", { name: "Retry", exact: true });
+  // Delivery feedback waits 10 seconds before offering Retry.
+  await expect(retry).toBeVisible({ timeout: 15_000 });
+  await expect(reopened.getByText("Delivery not yet confirmed")).toBeVisible();
+  await retry.click();
+  await expect.poll(() => sent().length).toBe(1);
+  const [{ event }] = sent();
+  const imeta = event.tags.find(([name]) => name === "imeta") ?? [];
+  expect(imeta).toContain(`x ${hash}`);
+  expect(uploads()).toBe(1);
 });

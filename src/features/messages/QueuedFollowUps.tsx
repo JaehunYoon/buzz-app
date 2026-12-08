@@ -124,6 +124,11 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
               {entry.sending && !entry.error && (
                 <p className="text-caption">Sending…</p>
               )}
+              {entry.sending && !entry.error && entry.deliveryNotice && (
+                <p role="alert" className="text-body-sm">
+                  {entry.deliveryNotice}
+                </p>
+              )}
               {entry.interrupted && !entry.sending && !entry.error && (
                 <p className="text-caption">
                   Sending was interrupted. Check the conversation, then recover

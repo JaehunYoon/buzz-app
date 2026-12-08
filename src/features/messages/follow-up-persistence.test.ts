@@ -841,6 +841,38 @@ it("leaves a send with an Outbox receipt to the Outbox instead of recovering it"
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
+for (const shown of [true, false])
+  it(`tells the person where to find Retry when a receipt arrives during Recover${shown ? "" : ", including a reload"}`, async () => {
+    const { restarted, id } = await interruptedRow();
+    // Another window's Outbox took the row while it was interrupted here.
+    const receipt = {
+      event: { id: "e".repeat(64) },
+    } as unknown as OutgoingEvent;
+    const outbox = {
+      ...restarted.owner.outbox,
+      recovery: async () => receipt,
+      snapshot: () => (shown ? [receipt] : []),
+    };
+    Object.assign(restarted.session, { outbox });
+    const saved = followUpStorage(scope).load();
+    await expect(restarted.queue.recover(id)).rejects.toThrow(
+      "use Retry there",
+    );
+    const row = restarted.queue.snapshot()[0];
+    expect(row).toMatchObject({
+      id,
+      sending: true,
+      deliveryId: receipt.event.id,
+    });
+    expect(row?.interrupted).toBeFalsy();
+    expect(row?.deliveryNotice).toContain("use Retry there");
+    if (shown) expect(row?.deliveryNotice).not.toContain("Reload");
+    else expect(row?.deliveryNotice).toContain("Reload to see it");
+    // The row is left to the Outbox, unchanged and unsent.
+    expect(followUpStorage(scope).load()).toEqual(saved);
+    expect(restarted.send).not.toHaveBeenCalled();
+  });
+
 it("recovers only a send that was interrupted", async () => {
   const first = fixture();
   const id = first.enqueue();
