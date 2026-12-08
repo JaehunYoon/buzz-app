@@ -21,7 +21,7 @@ import {
 } from "./former";
 import { validateObject } from "../../features/agents/attention";
 import { dream, memory, notes, selfReview, withFeature } from "./features";
-import type { SelfReviewHost } from "./self-review-host";
+import { PROTECTED_REMOVE, type SelfReviewHost } from "./self-review-host";
 
 afterEach(() => {
   cleanup();
@@ -865,6 +865,24 @@ it("shows Self-review under Check-ins, after Nightly review, and turns it on as 
   review.remove.mockClear();
   await user.click(screen.getByRole("button", { name: "Remove lessons note" }));
   expect(review.remove).toHaveBeenCalledTimes(1);
+  // Protected, Self-review can't reach its memory: Remove isn't offered,
+  // and the row says why.
+  rerender(
+    <Tab
+      agent={
+        {
+          ...agent,
+          protection: { provider: "example", policy: {} },
+        } as unknown as Agent
+      }
+    />,
+  );
+  expect(
+    screen.queryByRole("button", { name: "Remove lessons note" }),
+  ).toBeNull();
+  expect(
+    screen.getByText(new RegExp(PROTECTED_REMOVE.replace(/[.]/g, "\\."))),
+  ).toBeVisible();
 });
 
 it("reads an earlier version's Interest as off until the owner turns Self-review on here, and keeps that Interest's text and pause when they do", async () => {

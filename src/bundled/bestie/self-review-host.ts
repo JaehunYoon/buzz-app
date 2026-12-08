@@ -76,6 +76,10 @@ type Completion = Readonly<{
   ): Promise<{ text: string }>;
 }>;
 
+/** Why a protected agent's lessons note can't be removed from its tab. */
+export const PROTECTED_REMOVE =
+  "Bestie is protected, so its lessons note can be removed once protection is off.";
+
 const now = () => Math.floor(Date.now() / 1000);
 const runtimeOf = (agent: Agent) => agent.type.split("/")[0] ?? "";
 const at = (secs: number) =>
@@ -147,6 +151,7 @@ export function startSelfReview(
   /** Why the agent's runtime can't complete a review now, if it can't: Claude
    * needs a saved API key, and Pi a configured provider. */
   async function unavailable(agent: Agent) {
+    if (agent.protection) return "Self-review can't run for a protected agent.";
     const runtime = runtimeOf(agent);
     if (!(SELF_REVIEW_RUNTIMES as readonly string[]).includes(runtime))
       return "Self-review needs Claude with an API key or Pi. Codex and Goose can't run it yet.";
@@ -475,6 +480,7 @@ export function startSelfReview(
         updateRecord(store, key, (current) =>
           current.proposal?.id === proposal.id &&
           current.proposal.state === proposal.state &&
+          current.proposal.revision === proposal.revision &&
           !inFlight.has(proposal.id)
             ? { ...current, proposal: next(current.proposal) }
             : current,
@@ -541,10 +547,6 @@ export function startSelfReview(
       }
       const text = edited(instructionsOf(latest), proposal.edit);
       const { error: _, ...waiting } = proposal;
-      await saveRecord(store, key, {
-        ...record,
-        proposal: { ...waiting, state: "applying", sentAt: now() },
-      });
       // Whether the DM stopped being private, or Bestie became protected,
       // before the send: the owner's approval goes with it.
       let left = false;
@@ -560,11 +562,17 @@ export function startSelfReview(
           "Your DM with Bestie isn't private to you two now, so nothing was sent.",
         );
       };
+      // In flight from before it reads as applying, so the clock's lookup
+      // doesn't take it for one a closed program left.
       inFlight.add(id);
       let outcome: Awaited<
         ReturnType<NonNullable<Agents["applyInstructions"]>>
       >;
       try {
+        await saveRecord(store, key, {
+          ...record,
+          proposal: { ...waiting, state: "applying", sentAt: now() },
+        });
         outcome = (await agents
           .applyInstructions?.(key, proposal.base, text, async (revision) => {
             stillPrivate();
@@ -656,6 +664,8 @@ export function startSelfReview(
   /** Removes the lessons note, its core line and any waiting suggestion. A
    * review under way stops and can't put them back. */
   async function remove(agent: Agent) {
+    // A protected agent's memory isn't open to Self-review; its tab says so.
+    if (fresh(agent.key)?.protection) throw new Error(PROTECTED_REMOVE);
     const access = agents.selfReviewAccess?.(agent.key);
     if (!access) throw new Error("Remove it on the device this agent runs on.");
     running.get(agent.key)?.abort(new Fenced("The lessons were removed"));
@@ -719,6 +729,7 @@ export function startSelfReview(
               lessons: [],
               watch: [],
               written: false,
+              writing: undefined,
               proposal: undefined,
               closed: close(current.closed, current.proposal),
             }

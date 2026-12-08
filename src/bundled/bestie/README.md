@@ -215,13 +215,18 @@ are there.
   introduction. A `mem/lessons` note it didn't
   write is yours: it reads no messages, calls no model and writes nothing
   while that note is there. A deletion whose answer is lost commits nothing until a
-  read that succeeds shows the note gone.
+  read that succeeds shows the note gone. Before each save it records what it
+  is about to save, so a note that reads as exactly that after a save whose
+  answer was lost, or whose record then failed to save, is still Self-review's,
+  with those lessons.
   Self-review remembers the exact text of the 20 most recent lessons you
   delete from it and keeps them out of later reviews. Off, Pause, the
   Attention plugin going off, Remembers you going off, another Bestie or
   another account stops a review while the model is answering, and the
   review commits nothing more; a relay write already sent can still finish.
-  A protected agent doesn't run it, and gets no lessons line. While Bestie's
+  A protected agent doesn't run it, can't turn it on, and gets no lessons
+  line; its tab offers no **Remove lessons note** and says it can be removed
+  once protection is off. While Bestie's
   Attention is still being read from the relay, a review due stays due and
   the switch stays on.
 

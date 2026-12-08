@@ -2,7 +2,7 @@ import { useEffect, useReducer, useState } from "react";
 import type { Agent } from "../../features/agents/service";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
-import type { SelfReviewHost } from "./self-review-host";
+import { PROTECTED_REMOVE, type SelfReviewHost } from "./self-review-host";
 
 const when = (secs: number) =>
   new Date(secs * 1000).toLocaleString(undefined, {
@@ -43,6 +43,9 @@ export function SelfReviewStatus({
       : status.blocked === "Off."
         ? "Off: no review runs, and the note stays until you remove it."
         : (status.blocked ?? "");
+  // Its memory isn't open to Self-review while it is protected: Remove
+  // can't work, so it isn't offered, and the row says why.
+  const locked = status.written && Boolean(agent.protection);
   const remove = async () => {
     setSaving(true);
     setError(undefined);
@@ -57,7 +60,7 @@ export function SelfReviewStatus({
   return (
     <PreferenceRow
       title="Self-review lessons"
-      subtitle={`${status.written ? `${status.lessons} ${status.lessons === 1 ? "lesson" : "lessons"} kept.` : "No lessons kept."} ${last} ${next}`}
+      subtitle={`${status.written ? `${status.lessons} ${status.lessons === 1 ? "lesson" : "lessons"} kept.` : "No lessons kept."} ${last} ${next}${locked ? ` ${PROTECTED_REMOVE}` : ""}`}
       feedback={
         error ? (
           <p role="alert" className="buzz-field-error">
@@ -66,7 +69,7 @@ export function SelfReviewStatus({
         ) : undefined
       }
       trailing={
-        status.written
+        status.written && !locked
           ? (label) => (
               <Button
                 variant="outline"

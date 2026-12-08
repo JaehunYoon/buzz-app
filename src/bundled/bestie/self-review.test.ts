@@ -773,7 +773,154 @@ it("keeps the last confirmed record when a deletion it can't confirm is followed
       });
     } else {
       await expect(runSelfReview(t.deps)).rejects.toThrow("No acknowledgment");
-      expect(await loadRecord(t.store, agent.key)).toEqual(before);
+      // As last confirmed, with what it was about to save: a later read that
+      // finds the note gone takes the deletion as done.
+      expect(await loadRecord(t.store, agent.key)).toEqual({
+        ...before,
+        writing: { digest: null, lessons: [] },
+      });
+    }
+  }
+});
+
+it("takes a note it saved without seeing the result as its own, its lessons too, when the read or the record failed after it", async () => {
+  const OTHER =
+    "When a tool fails, say so before retrying, because a silent retry hides it.";
+  const both = answer({
+    lessons: [
+      { text: LESSON, incidents: ["m1", "m2"] },
+      { text: OTHER, incidents: ["m3", "m4"] },
+    ],
+    watch: [],
+    suggestion: null,
+  });
+  const one = answer({
+    lessons: [{ text: LESSON, incidents: ["m1", "m2"] }],
+    watch: [],
+    suggestion: null,
+  });
+  // The first save lands, then its answer is lost and the read after it
+  // fails; or it lands and the record doesn't save after it.
+  for (const lost of ["read", "record"] as const) {
+    const r = relay(twoMistakes());
+    const t = deps(r, () => one);
+    const write = r.access.writeLessons;
+    const read = r.access.lessons;
+    const set = t.store.set.bind(t.store);
+    let sent = false;
+    r.access.writeLessons = async (body, after) => {
+      await write(body, after);
+      sent = true;
+      if (lost === "read") throw new Error("No acknowledgment");
+    };
+    r.access.lessons = async (signal) => {
+      if (sent && lost === "read") throw new Error("Offline");
+      return read(signal);
+    };
+    const saving = vi
+      .spyOn(t.store, "set")
+      .mockImplementation(async (...args: Parameters<typeof set>) => {
+        if (sent) throw new Error("Disk full");
+        return set(...args);
+      });
+    await expect(runSelfReview(t.deps)).rejects.toThrow();
+    expect(r.lessons()).toContain(`- ${LESSON}`);
+    expect((await loadRecord(t.store, agent.key)).written).toBe(false);
+    r.access.writeLessons = write;
+    r.access.lessons = read;
+    saving.mockRestore();
+    await freshWindow(t.store);
+    await expect(runSelfReview(t.deps)).resolves.toBe("saved");
+    expect(await loadRecord(t.store, agent.key)).toMatchObject({
+      written: true,
+      lessons: [{ text: LESSON }],
+    });
+    expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
+  }
+  // A later night's save lost the same way: the lesson it added is still
+  // Self-review's, not text the owner wrote, and goes when it isn't kept.
+  {
+    const r = relay(twoMistakes());
+    let reply = one;
+    const t = deps(r, () => reply);
+    await runSelfReview(t.deps);
+    // A save it saw land leaves nothing waiting.
+    expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
+    await freshWindow(t.store);
+    reply = both;
+    const write = r.access.writeLessons;
+    const read = r.access.lessons;
+    let sent = false;
+    r.access.writeLessons = async (body, after) => {
+      await write(body, after);
+      sent = true;
+      throw new Error("No acknowledgment");
+    };
+    r.access.lessons = async (signal) => {
+      if (sent) throw new Error("Offline");
+      return read(signal);
+    };
+    await expect(runSelfReview(t.deps)).rejects.toThrow("No acknowledgment");
+    expect(r.lessons()).toContain(`- ${OTHER}`);
+    r.access.writeLessons = write;
+    r.access.lessons = read;
+    await freshWindow(t.store);
+    reply = one;
+    await expect(runSelfReview(t.deps)).resolves.toBe("saved");
+    expect(r.lessons()).not.toContain(OTHER);
+    expect(r.lessons()).toContain(`- ${LESSON}`);
+    const record = await loadRecord(t.store, agent.key);
+    expect(record.lessons.map(({ text }) => text)).toEqual([LESSON]);
+    expect(record.declined).not.toContain(OTHER);
+  }
+  // A note the owner saved over it after a save it didn't see land is
+  // theirs; and Remove leaves nothing waiting.
+  for (const after of ["owner", "remove", "unsent"] as const) {
+    const r = relay(twoMistakes());
+    const t = deps(r, () => one);
+    const write = r.access.writeLessons;
+    const read = r.access.lessons;
+    let sent = false;
+    r.access.writeLessons = async (body, at) => {
+      if (after !== "unsent") await write(body, at);
+      sent = true;
+      throw new Error("No acknowledgment");
+    };
+    r.access.lessons = async (signal) => {
+      if (sent) throw new Error("Offline");
+      return read(signal);
+    };
+    await expect(runSelfReview(t.deps)).rejects.toThrow("No acknowledgment");
+    r.access.writeLessons = write;
+    r.access.lessons = read;
+    await freshWindow(t.store);
+    if (after === "owner") {
+      r.edit("# My lessons\nCheck twice.\n");
+      await expect(runSelfReview(t.deps)).resolves.toBe(
+        "skipped: mem/lessons is someone else's note",
+      );
+      expect(r.lessons()).toBe("# My lessons\nCheck twice.\n");
+      expect((await loadRecord(t.store, agent.key)).written).toBe(false);
+    } else if (after === "unsent") {
+      // It never landed: the next save does, and leaves nothing waiting.
+      await expect(runSelfReview(t.deps)).resolves.toBe("saved");
+      expect(r.lessons()).toContain(`- ${LESSON}`);
+      expect(await loadRecord(t.store, agent.key)).toMatchObject({
+        written: true,
+      });
+      expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
+    } else {
+      await removeLessons(
+        t.store,
+        agent.key,
+        r.access,
+        AbortSignal.timeout(1000),
+      );
+      expect(await loadRecord(t.store, agent.key)).toMatchObject({
+        written: false,
+        lessons: [],
+      });
+      expect((await loadRecord(t.store, agent.key)).writing).toBeUndefined();
     }
   }
 });

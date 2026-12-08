@@ -555,6 +555,26 @@ export async function digest(text: string) {
     .slice(0, 32);
 }
 
+/** `record` with a save of `mem/lessons` whose result was lost taken as
+ * done, when `note` reads as exactly what it was about to save: the note is
+ * Self-review's, with the lessons it holds. */
+export async function adopt(
+  record: SelfReviewRecord,
+  note: Readonly<{ body: string }> | null | undefined,
+): Promise<SelfReviewRecord> {
+  const { writing } = record;
+  if (!writing) return record;
+  const body = note ? note.body : null;
+  if ((body === null ? null : await digest(body)) !== writing.digest)
+    return record;
+  return {
+    ...record,
+    written: body !== null,
+    lessons: writing.lessons,
+    writing: undefined,
+  };
+}
+
 /** What one review needs. Every callback reads the current state, so a
  * fence sees Off, Pause, Remove and the plugin stopping as they happen. */
 export type ReviewDeps = Readonly<{
@@ -607,9 +627,11 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
   const shown = await access.lessons(signal);
   fence();
   // A note Self-review didn't write is someone else's: it reads, asks and
-  // writes nothing until that note is gone.
-  if (shown && !start.written) return THEIRS;
-  const before = declining(start, shown?.body);
+  // writes nothing until that note is gone. One it saved without seeing the
+  // result is its own.
+  const begun = await adopt(start, shown);
+  if (shown && !begun.written) return THEIRS;
+  const before = declining(begun, shown?.body);
   const { seen } = await gather(access, agent, since, cutoff);
   fence();
   const ownWork = seen.some(({ role }) => role === "self");
@@ -624,10 +646,11 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
     checked = check(answer.text, before, seen, instructions, cutoff);
   }
   return exclusive(key, async () => {
-    const record = await loadRecord(store, key);
-    fence(record.generation);
+    const loaded = await loadRecord(store, key);
+    fence(loaded.generation);
     const current = await access.lessons(signal);
     fence((await loadRecord(store, key)).generation);
+    const record = await adopt(loaded, current);
     if (current && !record.written) return THEIRS;
     // What the owner took out since the review started stays out too.
     const now = declining(declining(record, shown?.body), current?.body);
@@ -641,9 +664,19 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
       // Over the limit with this night's lessons: keep last night's.
       body = lessonsBody(now.lessons, record.lessons, current?.body);
     let saved = current?.body ?? null;
+    const kept = checked && body === tonight ? lessons : now.lessons;
     // A night with nothing new writes nothing; the same lessons leave the
     // note as it is, byte for byte.
     if (checked && body !== saved && (body !== null || record.written)) {
+      // Kept before it is sent, so a save whose result is lost, or a record
+      // that doesn't save after it, is still known as Self-review's.
+      await saveRecord(store, key, {
+        ...record,
+        writing: {
+          digest: body === null ? null : await digest(body),
+          lessons: kept,
+        },
+      });
       try {
         await access.writeLessons(body, current?.createdAt ?? 0);
       } catch (error) {
@@ -707,10 +740,11 @@ export async function runSelfReview(deps: ReviewDeps): Promise<string> {
     await saveRecord(store, key, {
       ...record,
       cursor: cutoff,
-      lessons: checked && body === tonight ? lessons : now.lessons,
+      lessons: kept,
       declined: now.declined,
       watch: checked?.watch ?? record.watch,
       written: saved !== null,
+      writing: undefined,
       ...(proposal ? { proposal } : { proposal: undefined }),
       closed,
       receipts: [
@@ -749,6 +783,7 @@ export function removeLessons(
       lessons: [],
       watch: [],
       written: false,
+      writing: undefined,
       proposal: undefined,
       closed: close(record.closed, record.proposal),
     });

@@ -13,7 +13,7 @@ import { eventDto, type RelayEvent } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
 import { memory, selfReview, withFeature } from "./features";
 import { LESSONS_LINK } from "./self-review";
-import { startSelfReview } from "./self-review-host";
+import { PROTECTED_REMOVE, startSelfReview } from "./self-review-host";
 import {
   EMPTY,
   loadRecord,
@@ -967,6 +967,16 @@ it("runs nothing for a protected agent and adds no core link for it", async () =
   );
   expect(model.complete).not.toHaveBeenCalled();
   expect(h.hooks.core.map((line) => line(BOT))).toEqual([undefined]);
+  // It can't be turned on, and Remove says why it can't run, leaving the
+  // note and the record as they are.
+  const agent = bestie({
+    protection: { provider: "example", policy: {} },
+  } as unknown as Partial<Agent>);
+  await expect(review.unavailable(agent)).resolves.toBe(
+    "Self-review can't run for a protected agent.",
+  );
+  await expect(review.remove(agent)).rejects.toThrow(PROTECTED_REMOVE);
+  expect(readRecord(store, BOT).written).toBe(true);
 });
 
 it("keeps a run missed while Buzz was closed, and its switch on, while the agent's Attention is still being read", async () => {
@@ -999,6 +1009,37 @@ it("keeps a run missed while Buzz was closed, and its switch on, while the agent
   h.set({ ...bestie(), attentionPending: undefined } as unknown as Agent);
   await vi.waitFor(() => expect(model.complete).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(h.lessons()).toContain(`- ${LESSON}`));
+});
+
+it("never takes an Apply under way for one a closed program left, even when its last save fails", async () => {
+  const { store, h, review } = await unlocked();
+  const set = store.set.bind(store);
+  let saves = 0;
+  vi.spyOn(store, "set").mockImplementation(
+    async (...args: Parameters<typeof set>) => {
+      const value = String(args[1]);
+      if (/"state":"applying"/.test(value) && !/"revision"/.test(value)) {
+        await set(...args);
+        // The agents change as it reads as applying: the lookup runs.
+        h.set({});
+        return;
+      }
+      // The result's save fails once the revision went.
+      if (/"state":"applied"/.test(value) && !saves++)
+        throw new Error("Disk full");
+      return set(...args);
+    },
+  );
+  await expect(review.apply(DM, proposal(store).id)).rejects.toThrow(
+    "Disk full",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Sent, with its revision: never back to waiting for the owner.
+  expect(proposal(store)).toMatchObject({
+    state: "applying",
+    revision: REVISION,
+  });
+  expect(h.applyInstructions).toHaveBeenCalledTimes(1);
 });
 
 it("looks up an unconfirmed Apply again on the clock, and lets the owner close it", async () => {
