@@ -508,12 +508,13 @@ describe("channel store", () => {
       expect(queries.window("c").rows.map((row) => row.id)).toEqual([newer.id]);
     });
     it("a read-ahead closure trim forgets the live rows it drops", async () => {
-      const target = row(10);
+      // Assign the same-second rows by ID instead of signing until a random
+      // target happens to sort first: that search has no bounded cost.
+      const first = row(10);
+      const second = message(alice, "c", "late", 10);
+      const target = first.id < second.id ? first : second;
+      const late = target === first ? second : first;
       const edit = on(40003, target, "edited");
-      // A late send in the oldest second, sorting below the row paged to.
-      let late = message(alice, "c", "late", 10);
-      for (let n = 0; late.id < target.id; n++)
-        late = message(alice, "c", `late ${n}`, 10);
       const { queries, take, live, scripted } = await opened({
         maxHistoryBytes: listByteSize([newer, late, target, edit]) - 1,
       });
