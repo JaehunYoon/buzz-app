@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import type { RelayEvent } from "../relay/events";
+import { foldMessages } from "../relay/fold";
 import { createChannelWrites } from "../relay/channel-writes";
 import {
   createOutbox,
@@ -140,81 +142,119 @@ it.each([
   [false, "Hello there"],
   [false, " "],
 ] as const)(
-  "reconciles an unconfirmed microphone transcript (writer has it: %s, final: %s)",
+  "reconciles a stalled microphone transcript (writer accepts it: %s, final: %s)",
   async (present, final) => {
+    vi.useFakeTimers();
     const controller = new AbortController();
-    try {
-      let options: ListenOptions | undefined;
-      const speech = {
-        backend: () => "hosted",
-        status: () => "ready",
-        subscribe: () => () => {},
-        listen(next: ListenOptions) {
-          options = next;
-          next.onState?.("listening");
-          return { cancel() {} };
+    const viewer = keypair();
+    const relay = createRelaySession(null);
+    const received: RelayEvent[] = [];
+    let saved: readonly OutgoingEvent[] = [];
+    const locks = new Map<string, Promise<unknown>>();
+    let finishPartial!: () => void;
+    const partial = new Promise<void>((resolve) => {
+      finishPartial = resolve;
+    });
+    const journal = createOutbox(
+      viewer.pubkey,
+      {
+        sign: async (event) => signed(viewer, event),
+        async publish(event) {
+          if (event.content === "Hello") {
+            await partial;
+            if (!present) throw new PublishRejected("Write rejected");
+          }
+          received.push(event);
         },
-      } as unknown as Speech;
-      const id = "a".repeat(64);
-      const send = vi.fn((_event: unknown) => id);
-      const delivered = vi
-        .fn()
-        .mockRejectedValueOnce(new Error("lost receipt"));
-      const replace = vi.fn(async () => "final");
-      const original = {
-        event: { id, tags: [["buzz:message-source", "huddle-transcript"]] },
-        delivery: "unknown",
-      };
-      let pending = [original];
-      const dismiss = vi.fn(async () => {
-        pending = [];
-      });
-      const session = {
-        outbox: { send, replace, dismiss, snapshot: () => pending },
-        channelWrites: { delivered },
-        readRemote: async (filters: { consistency?: string }[]) =>
-          present && filters[0]?.consistency === "strong" ? [{ id }] : [],
-      } as unknown as RelaySession;
-      startHostedHuddleTranscript(
+      },
+      {
+        load: () => saved,
+        save: (rows, options) => {
+          if (options?.retired?.some((id) => locks.has(id)))
+            throw new Error("This save is in progress in another window.");
+          saved = rows;
+        },
+        lock(id, run) {
+          const work = Promise.resolve(locks.get(id))
+            .catch(() => {})
+            .then(run)
+            .finally(() => {
+              if (locks.get(id) === work) locks.delete(id);
+            });
+          locks.set(id, work);
+          return work;
+        },
+      },
+      { timeoutMs: 40 },
+    );
+    const { outbox, local } = journal;
+    const readRemote = vi.fn(
+      async (filters: readonly { ids?: readonly string[] }[]) => {
+        const events = received.filter((event) =>
+          filters[0]?.ids?.includes(event.id),
+        );
+        journal.observe(events);
+        return events;
+      },
+    );
+    let options: ListenOptions | undefined;
+    const speech = {
+      backend: () => "hosted",
+      subscribe: () => () => {},
+      listen(next: ListenOptions) {
+        options = next;
+        next.onState?.("listening");
+        return { cancel() {}, stop: () => next.onState?.("idle") };
+      },
+    } as unknown as Speech;
+    const report = vi.fn();
+    try {
+      const hosted = startHostedHuddleTranscript(
         speech,
         () => ({}) as MediaStreamTrack,
-        session,
+        {
+          ...relay.session,
+          outbox,
+          channelWrites: createChannelWrites(
+            outbox,
+            relay.session.channels,
+            { read: async () => [] },
+            controller.signal,
+            local,
+          ),
+          readRemote,
+        },
         "https://community.example",
         { channelId: "design" },
         controller.signal,
         () => true,
         () => true,
-        vi.fn(),
+        report,
       );
       options?.continuous?.onItem("utterance", { delta: "Hello" });
+      await vi.advanceTimersByTimeAsync(41);
+      expect(outbox.snapshot()[0]?.delivery).toBe("unknown");
+
       options?.continuous?.onItem("utterance", { final });
-      if (!final.trim()) {
-        await vi.waitFor(() =>
-          expect(dismiss).toHaveBeenCalledExactlyOnceWith(id),
-        );
-        expect(send).toHaveBeenCalledOnce();
-        expect(replace).not.toHaveBeenCalled();
-      } else if (present) {
-        await vi.waitFor(() =>
-          expect(send.mock.lastCall?.[0]).toMatchObject({
-            kind: 40003,
-            content: "Hello there",
-            tags: expect.arrayContaining([["e", id]]),
-          }),
-        );
-        expect(replace).not.toHaveBeenCalled();
-      } else {
-        await vi.waitFor(() =>
-          expect(replace).toHaveBeenCalledWith(
-            expect.objectContaining({ kind: 9, content: "Hello there" }),
-            [id],
-            expect.any(Function),
-          ),
-        );
-        expect(send).toHaveBeenCalledOnce();
-      }
+      await vi.advanceTimersByTimeAsync(10);
+      expect(readRemote).not.toHaveBeenCalled();
+      expect(received).toEqual([]);
+
+      finishPartial();
+      await vi.advanceTimersByTimeAsync(0);
+      await hosted?.finish();
+      const rows = foldMessages("design", viewer.pubkey, received);
+      expect(rows.map((row) => row.content)).toEqual(
+        final.trim() ? [final] : [],
+      );
+      expect(report).not.toHaveBeenCalled();
+      if (!final.trim()) expect(outbox.snapshot()).toHaveLength(0);
     } finally {
+      finishPartial();
       controller.abort();
+      journal.dispose();
+      relay.dispose();
+      vi.useRealTimers();
     }
   },
 );

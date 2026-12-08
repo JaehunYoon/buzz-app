@@ -112,6 +112,8 @@ export interface Outbox {
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ): string;
+  /** Wait for an in-flight publication of this exact write to settle. */
+  waitForPublication?(id: string): Promise<void>;
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
    * toward its admission. */
@@ -1403,6 +1405,7 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active, { hold }).id,
+    waitForPublication: (id: string) => locked(id, async () => {}),
     async replace(
       input: OutboxInput,
       retired: readonly string[],

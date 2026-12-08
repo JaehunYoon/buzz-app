@@ -309,6 +309,8 @@ export function startHostedHuddleTranscript(
                 };
               },
               async (id) => {
+                // An uncertain native send can still be publishing after its deadline.
+                await outbox.waitForPublication?.(id);
                 signal.throwIfAborted();
                 if (!active())
                   throw new Error("Huddle transcript destination unavailable");
