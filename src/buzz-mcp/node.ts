@@ -16,6 +16,7 @@ import { CANVAS_MAX_EVENT_BYTES } from "../features/channel-templates/canvas-lim
 import {
   ARTIFACT_RELAY_CONTENT_BYTES,
   artifactFrameFits,
+  artifactFrameLimit,
 } from "../features/relay/artifact-event-limits.ts";
 import { eventsDto } from "../features/relay/events";
 import {
@@ -306,6 +307,29 @@ export function nodeClient(
     return event;
   }
 
+  async function publishArtifact(event: BuzzEvent) {
+    if (
+      new TextEncoder().encode(event.content).length >
+      ARTIFACT_RELAY_CONTENT_BYTES
+    )
+      throw new Error("The artifact event is too large to publish.");
+    const response = await fetch(base, {
+      headers: { Accept: "application/nostr+json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error("The relay did not return its artifact limits.");
+    }
+    const info: unknown = JSON.parse(
+      await readBoundedText(response, NIP11_MAX_BYTES),
+    );
+    if (!artifactFrameFits(event, artifactFrameLimit(info)))
+      throw new Error("The artifact event is too large to publish.");
+    return post(event);
+  }
+
   const conversation = () => {
     if (!owner) throw new Error("Memory needs BUZZ_AUTH_TAG");
     return getConversationKey(secret, owner);
@@ -351,13 +375,7 @@ export function nodeClient(
           CANVAS_MAX_EVENT_BYTES
       )
         throw new Error("The canvas event is too large to publish.");
-      if (
-        signed.kind === 45010 &&
-        (new TextEncoder().encode(signed.content).length >
-          ARTIFACT_RELAY_CONTENT_BYTES ||
-          !artifactFrameFits(signed))
-      )
-        throw new Error("The artifact event is too large to publish.");
+      if (signed.kind === 45010) return publishArtifact(signed);
       return post(signed);
     },
     async upload(data, mime) {

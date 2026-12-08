@@ -571,6 +571,7 @@ impl CredentialService {
                 let event = Unsigned::parse(event, &caller.pubkey)?;
                 permitted(&event, &caller.relay)?;
                 let (agent, key) = key().await.map_err(Failure::unavailable)?;
+                let artifact = event.kind == 45010;
                 let signed = agent
                     .sign_built(
                         &key,
@@ -580,6 +581,22 @@ impl CredentialService {
                         event.created_at,
                     )
                     .map_err(|error| Failure::new("invalid_request", &error))?;
+                if artifact {
+                    let origin = caller.relay.replacen("wss://", "https://", 1);
+                    let info = crate::relay::relay_info(&origin)
+                        .await
+                        .map_err(Failure::unavailable)?;
+                    if let Some(limit) = info
+                        .pointer("/limitation/max_message_length")
+                        .and_then(serde_json::Value::as_u64)
+                        .filter(|limit| *limit > 0)
+                    {
+                        let frame = serde_json::json!(["EVENT", &signed]).to_string();
+                        if frame.len() as u64 > limit {
+                            return Err(Failure::new("invalid_request", "Event is too large"));
+                        }
+                    }
+                }
                 Ok(signed.to_string())
             }
             ("nip44_encrypt", [peer, plaintext]) => {
