@@ -102,6 +102,9 @@ export const soloRegionFixture: BundledPlugin = {
       const teamRowLead = new URL(location.href).searchParams.has(
         "team-row-lead",
       );
+      const teamRowReadOnly = new URL(location.href).searchParams.has(
+        "team-row-read-only",
+      );
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
@@ -237,13 +240,17 @@ export const soloRegionFixture: BundledPlugin = {
             controls={`fixture-group-${id}`}
             disclosureLabel={`Toggle ${id} tasks`}
             onToggle={() => setExpanded(!expanded)}
-            onNewTask={() => {
-              select(false);
-              if (teamRowChannelGroup) {
-                setExpanded(true);
-                setCreatingTask(true);
-              }
-            }}
+            {...(teamRowReadOnly
+              ? {}
+              : {
+                  onNewTask: () => {
+                    select(false);
+                    if (teamRowChannelGroup) {
+                      setExpanded(true);
+                      setCreatingTask(true);
+                    }
+                  },
+                })}
             headerLeading={
               leadingHeader && id === "alpha" ? summary : undefined
             }

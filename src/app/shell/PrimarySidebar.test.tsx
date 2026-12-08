@@ -1066,37 +1066,43 @@ it("shows a channel group's Lead as a chip after its Team row's name", async () 
     const Group = ui.ChannelGroup;
     if (!Group) return null;
     return (
-      <Group
-        channelId="source"
-        onSelect={() => {}}
-        expanded={false}
-        controls="source-tasks"
-        disclosureLabel="Toggle Source tasks"
-        onToggle={() => {}}
-        rowLead={
-          lead === "none"
-            ? undefined
-            : lead === "renamed"
-              ? {
-                  icon: <span data-testid="lead-avatar" />,
-                  text: "Captain",
-                  label: "Open Captain: Source",
-                  menuLabel: "Ask the Captain",
-                  onActivate: openLead,
-                }
-              : {
-                  icon: <span data-testid="lead-avatar" />,
-                  text: "Lead",
-                  label: "Open Lead: Source Lead",
-                  menuLabel: "Open Lead",
-                  selected: lead === "open",
-                  onActivate: openLead,
-                }
-        }
-        {...(inline ? { placement: "team-row" as const } : {})}
-      >
-        Source tasks
-      </Group>
+      <>
+        {lead === "none" && (
+          // A destination that takes focus as the chip goes away.
+          <input aria-label="Lead composer" ref={(node) => node?.focus()} />
+        )}
+        <Group
+          channelId="source"
+          onSelect={() => {}}
+          expanded={false}
+          controls="source-tasks"
+          disclosureLabel="Toggle Source tasks"
+          onToggle={() => {}}
+          rowLead={
+            lead === "none"
+              ? undefined
+              : lead === "renamed"
+                ? {
+                    icon: <span data-testid="lead-avatar" />,
+                    text: "Captain",
+                    label: "Open Captain: Source",
+                    menuLabel: "Ask the Captain",
+                    onActivate: openLead,
+                  }
+                : {
+                    icon: <span data-testid="lead-avatar" />,
+                    text: "Lead",
+                    label: "Open Lead: Source Lead",
+                    menuLabel: "Open Lead",
+                    selected: lead === "open",
+                    onActivate: openLead,
+                  }
+          }
+          {...(inline ? { placement: "team-row" as const } : {})}
+        >
+          Source tasks
+        </Group>
+      </>
     );
   }
   const source = await h.register({ title: "Nexus", component: Body });
@@ -1164,8 +1170,13 @@ it("shows a channel group's Lead as a chip after its Team row's name", async () 
     expect(openLead).toHaveBeenCalledTimes(3);
 
     // Without a Lead the row draws neither, and keeps the channel's own name.
+    // Focus that moved on with the chip stays where it went.
+    screen.getByRole("button", { name: "Open Captain: Source" }).focus();
     await act(() => setLead?.("none"));
     expect(chip()).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Lead composer" }),
+    ).toHaveFocus();
     expect(row()).toHaveAccessibleName("Source");
     await user.click(
       screen.getByRole("button", { name: "Actions for Source" }),

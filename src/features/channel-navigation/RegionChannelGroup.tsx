@@ -190,9 +190,13 @@ function placeLead(slot: HTMLElement) {
   };
   measure();
   if (typeof ResizeObserver === "undefined") return () => {};
-  // The space moves only as the name, the row or the chip resizes.
+  // The space moves only as the label, the name, the row or the chip resizes.
+  // The label matters alone when revealed actions shrink an already truncated
+  // name: the hover reserve is a margin, outside the space's observed box.
   const observer = new ResizeObserver(measure);
-  for (const target of [row, name, space]) observer.observe(target);
+  const label = name.firstElementChild;
+  for (const target of [row, name, space, ...(label ? [label] : [])])
+    observer.observe(target);
   return () => observer.disconnect();
 }
 
@@ -291,7 +295,7 @@ function TeamRowLeadChip({
     return () => {
       if (!node || document.activeElement !== node) return;
       queueMicrotask(() => {
-        if (document.activeElement !== document.body && node.isConnected)
+        if (document.activeElement !== document.body || node.isConnected)
           return;
         document
           .querySelector<HTMLElement>(
@@ -320,7 +324,9 @@ function TeamRowLeadChip({
       <span className={styles.leadText}>{lead.text}</span>
     </Button>
   );
-  return lead.wrapControls?.(button) ?? button;
+  // Like SoloHeaderLeading, wrapControls gets a container of the buttons.
+  const controls = <span className={styles.leadControls}>{button}</span>;
+  return lead.wrapControls?.(controls) ?? controls;
 }
 
 export function RegionChannelGroup(props: SoloChannelGroupProps) {

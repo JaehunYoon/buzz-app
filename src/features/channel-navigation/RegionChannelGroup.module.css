@@ -215,6 +215,9 @@
   display: flex;
   translate: 0 -50%;
 }
+.leadControls {
+  display: flex;
+}
 
 /* A translucent pill in the row's ink reads on its rest, hover and selected
    fills alike. */

@@ -1029,6 +1029,9 @@ appTest.describe("Solo header accessories", () => {
         const newTask = group.getByRole("button", {
           name: `New task in ${title}`,
         });
+        const actions = group.getByRole("button", {
+          name: `Actions for ${title}`,
+        });
         // The name truncates before the chip, and the chip stays on its line.
         const layout = () =>
           group.evaluate((element) => {
@@ -1084,6 +1087,15 @@ appTest.describe("Solo header accessories", () => {
         }
         await chip.click();
         await expect(chip).toHaveAttribute("aria-current", "page");
+        // An open Lead marks only its chip: the unselected row, and so its
+        // Actions button, keeps the sidebar's ink.
+        const ink = await actions.evaluate((element) => {
+          const row = element.closest("[data-channel-sidebar-row]");
+          const value = (node) =>
+            getComputedStyle(node).getPropertyValue("--text-standard");
+          return { row: value(row), around: value(row.parentElement) };
+        });
+        expect(ink.row).toBe(ink.around);
         await page.mouse.move(0, 0);
         await shot("lead-open-dark");
 
@@ -1095,6 +1107,25 @@ appTest.describe("Solo header accessories", () => {
         const narrow = await layout();
         expect(narrow.chip.left).toBeGreaterThanOrEqual(narrow.name.right);
         expect(narrow.chip.width).toBeLessThan(narrow.chip.height * 1.5);
+
+        // Without New task, a truncated name still moves the chip clear of
+        // the revealed Actions button.
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-lead&team-row-read-only`,
+        );
+        await openPage(page, "Messages");
+        await page.getByRole("button", { name: "Gamma", exact: true }).click();
+        await page.mouse.move(0, 0);
+        await expect(newTask).toHaveCount(0);
+        expect((await layout()).truncated).toBe(true);
+        await channel.hover({ position: { x: 60, y: 8 } });
+        await expect(actions).toHaveCSS("opacity", "1");
+        await expect
+          .poll(
+            async () =>
+              (await chip.boundingBox()).x + (await chip.boundingBox()).width,
+          )
+          .toBeLessThanOrEqual((await actions.boundingBox()).x);
       },
     );
 
