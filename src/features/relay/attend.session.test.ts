@@ -1185,7 +1185,7 @@ it("counts a public preview's metadata as only saved from a stream drop until di
   h.state({ status: "retrying", routes: [] });
   expect(summary()?.metadataCached).toBe(true);
   // Discovery's roster read never returns a channel the viewer has not
-  // joined, so its metadata step reads this one by itself.
+  // joined, so the paced confirmation after it reads this one by itself.
   await h.reconnect();
   await vi.waitFor(() => expect(lookup()).not.toBe(-1));
   expect(summary()?.metadataCached).toBe(true);

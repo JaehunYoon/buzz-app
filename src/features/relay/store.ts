@@ -2634,7 +2634,8 @@ export function createChannelStore(
    * batches, joined channels first; each batch of previews waits up to
    * `PREVIEW_METADATA_SPREAD_MS`. One that does not finish, failed or
    * cancelled, owes a discovery (`rosterOwed`), which recovery and Retry
-   * dispatch within the relay's cooldown. */
+   * dispatch within the relay's cooldown; one a new drop superseded owes
+   * nothing, since that drop's resume reads again. */
   async function confirmMetadata() {
     if (
       disposed ||
