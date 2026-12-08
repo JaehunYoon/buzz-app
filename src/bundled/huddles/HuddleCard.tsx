@@ -68,8 +68,11 @@ export function HuddleCard({
     setLoaded(false);
     const abort = new AbortController();
     const session = connection.session;
-    let starts: readonly EventData[] = [];
-    let requestedStart = false;
+    let fallback: readonly EventData[] = [];
+    let attempts = 0;
+    let lookingUp = false;
+    let fallbackComplete = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const view = session.observe([
       {
         kinds: [48100, 48101, 48102, 48103],
@@ -80,45 +83,74 @@ export function HuddleCard({
     const update = () => {
       const state = view.snapshot();
       const lifecycle = huddleLifecycle(
-        [...state.events, ...starts],
+        [...state.events, ...fallback].filter(
+          (event) =>
+            !threaded ||
+            event.kind !== 48100 ||
+            event.pubkey === message.authorId,
+        ),
         room,
         message.channelId,
         session.relayAuthor,
       );
       setHistory(lifecycle);
       const settled = state.status === "ready" || state.status === "error";
-      setLoaded(settled);
+      setLoaded(settled && (attempts === 0 || fallbackComplete));
       if (
         !settled ||
+        fallbackComplete ||
         !threaded ||
-        lifecycle.cardId === message.id ||
-        requestedStart ||
+        (attempts === 0 && lifecycle.cardId === message.id) ||
+        lookingUp ||
+        retry !== undefined ||
+        attempts >= 3 ||
         message.createdAt + 3600 <= Date.now() / 1000
       )
         return;
-      requestedStart = true;
-      // Participation events can fill the mixed page. Keep the start lookup
-      // separate and scoped to the author of this card.
-      void readEventPages(
-        (filters) =>
-          session.readRemote(filters, {
-            signal: abort.signal,
-            priority: "foreground",
-          }),
-        {
+      lookingUp = true;
+      attempts++;
+      // Participation traffic can crowd out both announcements. Read each
+      // kind separately, with the same authority used by the lifecycle fold.
+      const read = (filters: Parameters<typeof session.readRemote>[0]) =>
+        session.readRemote(filters, {
+          signal: abort.signal,
+          priority: "foreground",
+        });
+      const scope = {
+        "#h": [message.channelId],
+        since: message.createdAt,
+        limit: 30,
+      };
+      const endAuthors =
+        session.relayAuthor && session.relayAuthor !== message.authorId
+          ? [message.authorId, session.relayAuthor]
+          : [message.authorId];
+      void Promise.all([
+        readEventPages(read, {
+          ...scope,
           kinds: [48100],
-          "#h": [message.channelId],
           authors: [message.authorId],
-          since: message.createdAt,
-          limit: 30,
-        },
-      ).then(
-        (events) => {
+        }),
+        readEventPages(read, { ...scope, kinds: [48103], authors: endAuthors }),
+      ]).then(
+        ([starts, ends]) => {
           if (abort.signal.aborted) return;
-          starts = events;
+          lookingUp = false;
+          fallbackComplete = true;
+          fallback = [...starts, ...ends];
           update();
         },
-        () => {},
+        () => {
+          if (abort.signal.aborted) return;
+          lookingUp = false;
+          if (attempts < 3) {
+            retry = setTimeout(() => {
+              retry = undefined;
+              update();
+            }, attempts * 1000);
+          }
+          update();
+        },
       );
     };
     const stop = view.subscribe(update);
@@ -126,6 +158,7 @@ export function HuddleCard({
     void view.refresh();
     return () => {
       abort.abort();
+      clearTimeout(retry);
       stop();
       view.dispose();
     };
@@ -147,25 +180,25 @@ export function HuddleCard({
     (message.huddle?.state === "started" && !message.huddle.threaded
       ? message.createdAt
       : undefined);
-  const linked = !message.huddle?.threaded || history.cardId === message.id;
+  const linked = !threaded || history.cardId === message.id;
+  const withinWindow = start !== undefined && now - start < 3600;
   const active =
-    !ended &&
-    (current ||
-      (loaded &&
-        linked &&
-        start !== undefined &&
-        start <= now &&
-        now - start < 3600));
+    !ended && (current || (loaded && linked && withinWindow && start <= now));
   const finished =
-    ended || (loaded && linked && start !== undefined && !active);
+    ended ||
+    (loaded &&
+      linked &&
+      start !== undefined &&
+      !active &&
+      (!threaded || !withinWindow));
+  const ticking = active || (threaded && linked && withinWindow && !ended);
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(
-      () => setNow(Math.floor(Date.now() / 1000)),
-      1000,
-    );
+    if (!ticking) return;
+    const tick = () => setNow(Math.floor(Date.now() / 1000));
+    tick();
+    const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [active]);
+  }, [ticking]);
   const people = current ? call.participants : history.participants;
   const parent = connection.session.channels
     .list()
@@ -253,7 +286,7 @@ export function HuddleCard({
         )}
         {finished &&
           open &&
-          !(message.huddle?.threaded && history.transcriptsInOrigin) && (
+          (!threaded || (linked && !history.transcriptsInOrigin)) && (
             <Button
               size="sm"
               variant="subtle"

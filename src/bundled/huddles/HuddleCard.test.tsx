@@ -9,8 +9,8 @@ import { createHuddles } from "../../features/huddle/service";
 import { HuddleCard, huddleTarget } from "./HuddleCard";
 
 afterEach(cleanup);
-it.each([-3601, 86400, -91, -90, -60, -30, -1, 0])(
-  "preserves View and prevents joining expired, future, orphaned, ended, or archived starts (%s)",
+it.each([-3601, 86400, -91, -90, -60, -45, -30, -1, 0, 1])(
+  "gates Join and View on the card lifecycle (%s)",
   async (offset) => {
     const parent = "00000000-0000-4000-8000-000000000001";
     const room = "00000000-0000-4000-8000-000000000002";
@@ -22,6 +22,7 @@ it.each([-3601, 86400, -91, -90, -60, -30, -1, 0])(
     let status: "loading" | "error" = "loading";
     let notify = () => {};
     const dispose = vi.fn();
+    let startReads = 0;
     const session = {
       ...store.session,
       channels: {
@@ -37,20 +38,37 @@ it.each([-3601, 86400, -91, -90, -60, -30, -1, 0])(
           ],
         }),
       },
-      readRemote: async () =>
-        offset === -91
-          ? [
-              signed(viewerKey, {
-                kind: 48100,
-                created_at: createdAt,
-                tags: [["h", parent]],
-                content: JSON.stringify({
-                  ephemeral_channel_id: room,
-                  card_id: cardId,
-                }),
+      readRemote: async (filters: readonly { kinds?: readonly number[] }[]) => {
+        const [kind] = filters[0]?.kinds ?? [];
+        if (kind === 48100 && offset === -91 && startReads++ === 0)
+          throw new Error("Connection dropped");
+        if (
+          kind === 48100 &&
+          (offset === -91 || offset === -45 || offset === 1)
+        )
+          return [
+            signed(viewerKey, {
+              kind,
+              created_at: createdAt,
+              tags: [["h", parent]],
+              content: JSON.stringify({
+                ephemeral_channel_id: room,
+                card_id: cardId,
+                ...(offset === -45 && { transcripts_in_origin: true }),
               }),
-            ]
-          : [],
+            }),
+          ];
+        if (kind === 48103 && offset === -45)
+          return [
+            signed(viewerKey, {
+              kind,
+              created_at: createdAt + 1,
+              tags: [["h", parent]],
+              content: JSON.stringify({ ephemeral_channel_id: room }),
+            }),
+          ];
+        return [];
+      },
       observe: () => ({
         snapshot: () => ({ status, events: [] }),
         subscribe: (listener: () => void) => {
@@ -94,7 +112,7 @@ it.each([-3601, 86400, -91, -90, -60, -30, -1, 0])(
         throw new Error("No call expected");
       },
     );
-    const threaded = offset === -91 || offset === -90 || offset === -60;
+    const threaded = [-91, -90, -60, -45, 1].includes(offset);
     const [message] = foldMessages(parent, viewer, [
       {
         id: cardId,
@@ -177,10 +195,16 @@ it.each([-3601, 86400, -91, -90, -60, -30, -1, 0])(
         offPolicy,
       );
       expect(verify).toHaveBeenCalledTimes(2);
-    } else if (offset === -91) {
+    } else if (offset === -91 || offset === 1) {
       expect(
-        await screen.findByRole("button", { name: "Join" }),
+        await screen.findByRole("button", { name: "Join" }, { timeout: 2500 }),
       ).toHaveProperty("disabled", false);
+    } else if (offset === -45 || offset === -60) {
+      expect(
+        await screen.findByRole("region", { name: "Huddle ended" }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "View" })).toBeNull();
     } else if (offset === -90) {
       expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
       expect(screen.queryByRole("button", { name: "View" })).toBeNull();
