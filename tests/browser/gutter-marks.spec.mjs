@@ -235,3 +235,48 @@ test("a toolbar clears the nearest mark when a day divider splits title runs", a
     await server.close();
   }
 });
+
+test("a completed collapse handoff leaves incoming messages free to follow the bottom", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.setViewportSize({ width: 420, height: 700 });
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&tail-history`,
+    );
+    await page.getByRole("button", { name: "Compact", exact: true }).click();
+    await page.getByRole("button", { name: "Channel actions" }).click();
+    await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+    await page.keyboard.press("Escape");
+    const history = page.getByRole("region", {
+      name: "Channel message history",
+    });
+    const mark = history.locator("[data-gutter-side]");
+    await clickRow(page, mark, history);
+    await history
+      .getByRole("button", { name: "Collapse", exact: true })
+      .click();
+    await virtuaIdle(page, history);
+    await expect(mark).toBeFocused();
+    await expect(mark).toBeInViewport({ ratio: 1 });
+    // Deliver fixture data without reader input: a real click would end even
+    // a stale handoff and hide a later render taking the viewport back.
+    await page
+      .getByRole("button", { name: "Receive messages" })
+      .evaluate((button) => button.click());
+    await virtuaIdle(page, history);
+    await expect(
+      history.getByText("Incoming message 79", { exact: true }),
+    ).toBeInViewport();
+    await expect(mark).not.toBeInViewport();
+  } finally {
+    await server.close();
+  }
+});

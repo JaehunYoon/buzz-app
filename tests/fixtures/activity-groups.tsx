@@ -16,6 +16,7 @@ const relayed = new URLSearchParams(location.search).get("relayed");
 const titles = new URLSearchParams(location.search).has("thread-title");
 const gutter = new URLSearchParams(location.search).has("gutter");
 const splitDays = new URLSearchParams(location.search).has("split-days");
+const tailHistory = new URLSearchParams(location.search).has("tail-history");
 // Follows the system scheme, so its screenshots can show both themes.
 const appearance = titles ? createAppearance() : undefined;
 const viewer = keypair();
@@ -61,6 +62,12 @@ function Fixture() {
   const [rows, setRows] = useState<ChannelMessage[]>(
     titles
       ? [
+          ...(tailHistory
+            ? Array.from({ length: 80 }, (_, i) => ({
+                ...update(i - 80, false),
+                content: `Earlier message ${i}`,
+              }))
+            : []),
           { ...update(0, false), content: "Ordinary chat message" },
           {
             ...update(1, false),
@@ -177,6 +184,21 @@ function Fixture() {
             >
               Surround with history
             </Button>
+            {tailHistory && (
+              <Button
+                onClick={() =>
+                  setRows([
+                    ...rows,
+                    ...Array.from({ length: 80 }, (_, i) => ({
+                      ...update(rows.length + i, false),
+                      content: `Incoming message ${i}`,
+                    })),
+                  ])
+                }
+              >
+                Receive messages
+              </Button>
+            )}
           </>
         )}
 

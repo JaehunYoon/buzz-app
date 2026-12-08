@@ -70,7 +70,8 @@ export function GutterMarkRun({
   nextId,
   onReveal,
 }: {
-  onReveal?(target: HTMLElement): void;
+  /** Place the mark and report whether its virtual neighbors have measured. */
+  onReveal?(target: HTMLElement): boolean;
   rows: readonly ChannelMessage[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -215,7 +216,7 @@ export function GutterMarkRun({
       return;
     }
     if (!focusAfterCollapse.current) return;
-    // The handoff follows late seam measurements until the reader moves on.
+    // New input ends the handoff even while the seam is still measuring.
     const document = root.current?.ownerDocument;
     const end = () => {
       focusAfterCollapse.current = false;
@@ -242,14 +243,28 @@ export function GutterMarkRun({
     // Closing remeasures the seam after Virtua places the neighboring rows.
     // A later gap commit can move the mark again, so retain this handoff
     // through those renders rather than ending it at the first frame.
-    const frame = requestAnimationFrame(() => {
+    let previous: string | undefined;
+    let frame = 0;
+    const restore = () => {
       if (!focusAfterCollapse.current) return;
       const target = opener.current?.isConnected
         ? opener.current
         : root.current?.querySelector<HTMLButtonElement>("[data-gutter-side]");
       target?.focus({ preventScroll: true });
-      if (target) onReveal?.(target);
-    });
+      if (!target) return;
+      const measured = onReveal?.(target) ?? true;
+      const bounds = target.getBoundingClientRect();
+      const geometry = `${bounds.top}:${bounds.bottom}:${root.current?.getAttribute("style")}`;
+      // Verify one rendering update after the measured placement. The gap
+      // observer may commit its final slide after Virtua places its neighbor.
+      if (measured && geometry === previous) {
+        focusAfterCollapse.current = false;
+        return;
+      }
+      previous = measured ? geometry : undefined;
+      frame = requestAnimationFrame(restore);
+    };
+    frame = requestAnimationFrame(restore);
     return () => cancelAnimationFrame(frame);
   });
   const collapse = () => {

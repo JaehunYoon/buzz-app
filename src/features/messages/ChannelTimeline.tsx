@@ -2973,14 +2973,23 @@ function Timeline({
                         onReveal={(target) => {
                           const list = handle.current;
                           const element = scroller.current;
-                          if (!list || !element) return;
+                          const items = element?.querySelector("ol");
+                          if (!list || !element || !items) return true;
+                          const measured = rowsSettled(
+                            list,
+                            element,
+                            items,
+                            // Folded titles retain their own virtual items.
+                            // Include the actual neighbor that places the gap.
+                            nextRow ? rows.indexOf(nextRow) + 1 : index + 1,
+                          );
                           const viewport = element.getBoundingClientRect();
                           const bounds = target.getBoundingClientRect();
                           if (
                             bounds.top >= viewport.top &&
                             bounds.bottom <= viewport.bottom
                           )
-                            return;
+                            return measured;
                           target.scrollIntoView({
                             block: "nearest",
                             behavior: "instant",
@@ -3009,6 +3018,7 @@ function Timeline({
                               list.getItemOffset(index),
                           });
                           readingPositioned(element);
+                          return measured;
                         }}
                         renderHistory={(entry) => renderMessage(entry, true)}
                         onOpenThread={onOpenThread}
