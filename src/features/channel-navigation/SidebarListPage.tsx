@@ -11,9 +11,29 @@ export function SidebarListPage({
   onBack(): void;
   children: ReactNode;
 }) {
+  const pageRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    const list = page?.parentElement?.closest<HTMLElement>(
+      `.${styles.channelList}`,
+    );
+    if (!list) return;
+    list.dataset.sidebarPageOpen = "";
+    return () => {
+      // React 19 runs layout effect cleanups before removing the component's
+      // host child, so ignore this unmounting page when checking for others.
+      if (
+        [...list.querySelectorAll("[data-sidebar-page]")].every(
+          (element) => element === page,
+        )
+      )
+        delete list.dataset.sidebarPageOpen;
+    };
+  }, []);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape lets child controls navigate back.
     <div
+      ref={pageRef}
       className={`${styles.channelList} ${styles.channelListPage}`}
       data-sidebar-page=""
       onKeyDown={(event) => {
@@ -72,7 +92,9 @@ export function useSidebarPageTransition(
       return;
     }
     const root = document.documentElement;
+    const frame = node.closest<HTMLElement>("[data-sidebar-frame]");
     node.dataset.sidebarPageSnapshot = "";
+    if (frame) frame.dataset.sidebarPageTransitioning = "";
     root.dataset.sidebarPageDirection = direction;
     const transition = document.startViewTransition(() => {
       if (current === revision.current) flushSync(update);
@@ -83,6 +105,7 @@ export function useSidebarPageTransition(
       if (running.current && running.current !== transition) return;
       running.current = undefined;
       delete node.dataset.sidebarPageSnapshot;
+      if (frame) delete frame.dataset.sidebarPageTransitioning;
       delete root.dataset.sidebarPageDirection;
     };
     void transition.finished.then(finish, finish);

@@ -411,6 +411,7 @@ export const TypingIndicator = memo(function TypingIndicator({
         threadRootId,
         session.agentActivity,
         hostedAgents,
+        entries,
       ).filter(
         ({ work }) =>
           !work || !presentedRequests.has(`${agent}\n${work.messageId}`),

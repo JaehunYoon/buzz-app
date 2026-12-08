@@ -51,7 +51,9 @@ if that desktop app is up and running.
     converted to a regular channel.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A read one-to-one DM with an archived member leaves the sidebar; search
-    still finds it, and a new unread message brings it back.
+    still finds it, and a new unread message brings it back. A DM an agent
+    opens with its built-in DM tool includes the agent's owner, and that tool
+    can't open DMs with other agents.
 - **Agents** are identities run by a **harness** (the software: Claude, Codex,
   Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run
@@ -248,6 +250,10 @@ if that desktop app is up and running.
   another replaces it.
 - **A PR's conversation.** A PR's GitHub panel shows its conversation below
   the description, and you can post a top-level comment from it.
+- **Review a PR’s files.** In the GitHub panel’s **Changes** tab, use a file’s
+  chevron to collapse or expand it. **Viewed** saves your review progress to
+  GitHub and collapses the file. If a push changes the file, it opens for
+  review again.
 - **Channels** are open (anyone can find and join them) or private (invite
   only). The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
@@ -275,6 +281,10 @@ if that desktop app is up and running.
   only the community's results, newest first.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
+- **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J
+  (Shift+Ctrl+J) or the mic beside Search listens through your speech
+  provider and opens the plugin page or conversation you name, listing the
+  likeliest as you talk.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
@@ -333,6 +343,45 @@ if that desktop app is up and running.
   progress, so every local agent's next message starts it with the saved list.
   A device-list `ANTHROPIC_API_KEY` doesn't replace your own Claude setup.
   On Windows, the Anthropic key is saved only as `ANTHROPIC_API_KEY`.
+- **Settings → Agent details → MCP servers** gives a local Claude Code, Codex,
+  Goose, Pi or generic ACP agent its own MCP servers: a command it runs, or an HTTP URL.
+  The list syncs with the agent's settings to your other devices, except a Pi
+  agent's, which stays on this device and isn't in History; the values of
+  its environment variables and headers stay in this computer's credential
+  store, and a server whose value isn't saved here says so. A device starts
+  the list only when you, the agent's owner, made the last change to the
+  agent's settings, so another member of its config channel, the agent
+  included, can't add a command to it. If someone else changed them last,
+  the agent's MCP servers pause until you reset them or go back to your
+  revision in History.
+  Protected agents and security reviews run no MCP servers but Buzz's own.
+- The servers in a harness's own config, such as `~/.codex/config.toml`,
+  Claude Code's `~/.claude.json` (its own servers and those it keeps for a
+  folder) and the servers of the plugins your own settings enable, or goose's
+  extensions, are listed with a switch. A project's `.mcp.json` isn't listed. They're off for an agent until you switch them on. Claude Code
+  starts only the ones you switched on, copied from its config into a file
+  only you can read. If Buzz can't read Claude Code's plugin files, it lists
+  no plugin servers, and none start. An organization's managed Claude Code
+  config controls its MCP servers itself. goose
+  always runs its developer tools and never offers its Extension Manager. A
+  goose agent whose own command server has environment variables starts
+  goose's extensions with the session and then removes the ones that are off.
+  If a server you add has the same name as one listed there, or as one
+  Codex's config turns off, Buzz asks you to rename yours.
+- Claude Code and goose read their own config when a process starts. If you
+  change it while an agent is running, the MCP servers section says so when
+  you open it and offers **Restart agent**. Codex picks up changes to its own
+  config on its next message.
+- If one of the agent's servers fails to start, its row says **Failed to
+  start** and why, and the agent is told, so it can say which tools are
+  missing. A generic ACP agent reports this only when its harness answers
+  with goose-style `_meta.extensionResults`.
+- Editing a server keeps its switch as it was. A blank value keeps the saved
+  one. If a list can't be used, **Reset MCP servers** clears it.
+- A goose agent starts a new session when its MCP servers, their values or
+  the goose extensions switched on for it change, since goose keeps a session's servers as it
+  started them. A change to only a goose extension's working folder doesn't
+  start a new session.
 - Each harness reads its own variable names: Codex uses its own sign-in, not
   `OPENAI_API_KEY`, and a credential under a different name can still outrank
   the one an agent's list sets.
@@ -368,6 +417,11 @@ if that desktop app is up and running.
   model, and a model chosen beside Send still wins.
 - **While it works**, the agent shows typing dots, and you can stop it. If it
   can't finish, it says why and offers **Retry**.
+- **Stop from another device.** Stop also works for your agent running on
+  another of your devices, while that device's desktop app is open. When only
+  its typing dots reach this device, Stop shows in threads, not in Solo chats
+  or DMs. If it doesn't answer within a few seconds, Buzz says so; the device
+  may be offline, or it or the community may need an update.
 - **If the model provider refuses a Codex agent's request**, for example with
   `invalid_request_error`, the next mention starts a fresh Codex session. The
   agent still gets the Buzz conversation but loses Codex's memory of earlier
@@ -378,7 +432,8 @@ if that desktop app is up and running.
   Set it with **Make my bestie** in an agent's menu.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
-  for them.
+  for them. Its owner's watches hear their messages the same whether or not
+  they mention it, and treat them only as the Interest says.
 
 ## Huddles
 
@@ -623,8 +678,8 @@ and a member of the huddle.
 ### Buzz is using a lot of memory
 
 Each Claude agent runs a separate process for each active conversation, and
-each process starts its own copies of the MCP servers in your Claude Code
-setup. A conversation's process stops after 15 minutes idle. To lower the
+each process starts its own copies of the MCP servers you switched on for
+the agent. A conversation's process stops after 15 minutes idle. To lower the
 cost, remove MCP servers your agents don't need.
 
 ### An agent can't find a command

@@ -3,6 +3,7 @@ import {
   type SidebarViewFilter,
   type SidebarViewSort,
 } from "./SidebarViewMenus";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import { SidebarActiveDialog } from "./SidebarActiveDialog";
 import { FadingLabel } from "./FadingLabel";
 import {
@@ -49,7 +50,6 @@ import {
   setSidebarUnreadsFirst,
   useSidebarUnreadsFirst,
 } from "./SidebarUnreadsFirst";
-import { isChannelSectionKey } from "./sidebar-sections";
 import { SidebarCardFrame } from "./SidebarCardFrame";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
@@ -69,6 +69,7 @@ export function SidebarSection({
   newMessage,
   sort,
   filter,
+  hiddenChannels,
   dropRef,
   dropTarget = false,
   dropEdge,
@@ -117,6 +118,14 @@ export function SidebarSection({
   sort?: SidebarViewSort | undefined;
   /** Showing only conversations active within a window. */
   filter?: SidebarViewFilter | undefined;
+  /** Conversations the filter hides, listed in its submenu to open. */
+  hiddenChannels?:
+    | {
+        rows: readonly ChannelSummary[];
+        selected?: string | undefined;
+        select: (id: string) => void;
+      }
+    | undefined;
   dropRef?: Ref<HTMLDivElement> | undefined;
   dropTarget?: boolean;
   /** Where a dragged group would land relative to this one. */
@@ -229,6 +238,18 @@ export function SidebarSection({
               sort={sort}
               unreadsFirst={unreadsFirstChoice}
               filter={filter}
+              hidden={
+                hiddenChannels && {
+                  rows: hiddenChannels.rows,
+                  selected: hiddenChannels.selected,
+                  session,
+                  select: (channel) => {
+                    if (channel.channelType !== "solo") onToggle(true);
+                    hiddenChannels.select(channel.id);
+                    setMenuOpen(false);
+                  },
+                }
+              }
               customFilter={() => {
                 setMenuOpen(false);
                 setCustomFilterOpen(true);
@@ -407,7 +428,7 @@ export function SidebarSection({
     >
       <NavigationSectionHeading
         disclosure
-        revealActions={isChannelSectionKey(sectionKey) ? "overlay" : true}
+        revealActions
         actions={inSubnav ? undefined : headingActions}
       >
         {nameEditor && !inSubnav ? (

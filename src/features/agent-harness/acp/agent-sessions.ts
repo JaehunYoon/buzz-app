@@ -14,6 +14,7 @@ import type { AcpProcess } from "./process";
 import type { AcpSession, Parity, Turn, TurnRoute } from "./session";
 import { AUTH_REQUIRED, codeOf, errorMessage, HintedError } from "./steps";
 import {
+  type AcpMcp,
   type ActivityReceipt,
   type BuildPrompt,
   type Choice,
@@ -234,6 +235,7 @@ export type Launch = Readonly<{
   /** The agent's working directory, absolute or `~/…`. */
   workspace: string;
   systemPrompt: string;
+  mcp?: AcpMcp;
 }>;
 
 export type SessionsOptions<S = unknown> = Readonly<{
@@ -270,6 +272,8 @@ export type SessionsOptions<S = unknown> = Readonly<{
     conversation?: string,
     wake?: string,
     resumed?: boolean,
+    /** The process it opened in. */
+    process?: AcpProcess,
   ): void;
   /** The tags a session opens with, for the conversation it opens for:
    * none for a one-off turn. */
@@ -1623,6 +1627,7 @@ export class AgentSessions<S = unknown> {
         choice: this.options.choice,
         ...(resume ? { resume } : {}),
         ...(untimed ? { untimed } : {}),
+        ...(launch.mcp ? { mcp: launch.mcp } : {}),
       });
     // A resumed session not kept: its close is retired like any other.
     const discard = () => {
@@ -1727,6 +1732,7 @@ export class AgentSessions<S = unknown> {
       this.once.has(key) ? undefined : key,
       this.onceLabels.get(key),
       session.resumed,
+      live.process,
     );
     // Removed meanwhile: the callers are gone, and `shutdown` waits for this.
     if (this.disposed) void this.close(live);

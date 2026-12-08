@@ -153,6 +153,17 @@ import {
   AgentSessions,
   localSessions,
 } from "./sessions";
+import type { AcpMcp } from "../../features/agent-harness/acp/types";
+import {
+  acpServers,
+  mcpGeneration,
+  mcpValues,
+  mcpPaused,
+  startList,
+  mcpFingerprint,
+  reportMcpFailures,
+} from "../../features/agents/mcp-servers";
+import { mcpPrint, savePrint, startedOn } from "./mcp-print";
 
 export type Config = Readonly<{
   /** A model the provider offers; empty uses the provider's default, or the
@@ -274,6 +285,20 @@ type Entry = {
     }
   >;
 };
+
+/** The MCP list the agent's sessions start on now, for fingerprints. */
+const mcpId = (entry: Readonly<{ config: unknown; handle?: unknown }>) =>
+  entry.handle ? mcpFingerprint(entry.config) : null;
+
+/** Whether the agent's sessions start only the Buzz tools: protected, or
+ * its list is paused. */
+const strictMcp = (
+  entry: Readonly<{
+    config: unknown;
+    protected?: unknown;
+    handle?: { protection?: unknown };
+  }>,
+) => !!(entry.protected || entry.handle?.protection || mcpPaused(entry.config));
 
 export class GooseRuntime {
   private readonly agents = new Map<string, Entry>();
@@ -732,6 +757,11 @@ export class GooseRuntime {
   }
 
   /** Conversations each agent has a session for, for its status view. */
+  /** What each of the agent's running processes loaded of goose's own
+   * extensions when it started. */
+  nativeMcp(agent: AgentKey) {
+    return this.agents.get(agent)?.goose.natives() ?? [];
+  }
   sessions(agent: AgentKey) {
     let view = this.views.get(agent);
     if (!view) {
@@ -1617,6 +1647,16 @@ export class GooseRuntime {
     // it, as an ordinary message is.
     let shown: number | undefined;
     let systemPrompt = "";
+    // The MCP setup this turn's goose would start a session on.
+    let printed: string | undefined;
+    const print = async (goose: GooseProcess) =>
+      (printed = await mcpPrint(
+        goose,
+        pubkeyOf(agent),
+        mcpId(entry),
+        strictMcp(entry),
+        startList(entry.config).enabledInherited,
+      ));
     const { activity } = turn;
     const done = forwardedTurn(
       {
@@ -1629,8 +1669,8 @@ export class GooseRuntime {
               ? AbortSignal.any([signal, turn.signal])
               : signal,
           ),
-        start: async (env, onProcess) =>
-          GooseProcess.start(desktop.spawn, {
+        start: async (env, onProcess) => {
+          const goose = await GooseProcess.start(desktop.spawn, {
             cwd: await workspace(),
             env,
             // Its Buzz tools' server counts in the pool sessions share.
@@ -1642,7 +1682,11 @@ export class GooseRuntime {
               agent: { pubkey: entry.handle.pubkey, relay: entry.handle.relay },
               secrets: ["agent-env"],
             }),
-          }),
+          });
+          // Unread, no session resumes and a new one keeps no print.
+          await print(goose).catch(() => undefined);
+          return goose;
+        },
         launch: async () => {
           // A conversation given its own folder runs there.
           const launched = await this.launch(
@@ -1654,6 +1698,7 @@ export class GooseRuntime {
           return {
             cwd: await absolute(desktop.resolveDirectory, launched.workspace),
             systemPrompt,
+            mcp: launched.mcp,
           };
         },
         tools: entry.tools,
@@ -1662,7 +1707,15 @@ export class GooseRuntime {
         conversation: key,
         tags: sessionTags(agent, held ? key : undefined),
         ...(turn.title ? { title: turn.title } : {}),
-        ...(held?.saved ? { load: held.saved } : {}),
+        ...(held?.saved
+          ? {
+              load: held.saved,
+              resumes: async () =>
+                !!printed &&
+                !!held.saved &&
+                startedOn(this.storage, held.saved, printed),
+            }
+          : {}),
         prompt: async (fresh) => {
           const prompt = await turn.prompt(fresh);
           shown = prompt?.shown;
@@ -1672,6 +1725,7 @@ export class GooseRuntime {
         // Kept as an ordinary new session's is, for the Prompts tab.
         started: (id) => {
           running(id);
+          if (printed) savePrint(this.storage, id, printed);
           void this.prompts(agent).save(
             id,
             [{ label: "", text: systemPrompt }],
@@ -2106,7 +2160,19 @@ export class GooseRuntime {
       tools,
       process: { get },
       store: localSessions(this.storage, agent),
-      started: (session, text, title, conversation, wake) => {
+      started: (session, text, title, conversation, wake, _resumed, goose) => {
+        // What a forwarded turn checks before it resumes this session.
+        if (goose)
+          void mcpPrint(
+            goose,
+            pubkeyOf(agent),
+            mcpId(entry),
+            strictMcp(entry),
+            startList(entry.config).enabledInherited,
+          ).then(
+            (print) => savePrint(this.storage, session, print),
+            () => undefined,
+          );
         void this.prompts(agent).save(session, [{ label: "", text }], {
           at: Date.now(),
           title: title ?? "",
@@ -2137,6 +2203,9 @@ export class GooseRuntime {
           entry.config.provider.trim() ? 0 : this.defaultsRevision,
           entry.config.workspace,
           entry.config.scope,
+          // A session starts its MCP servers once: a new list needs a new one.
+          mcpId(entry),
+          mcpGeneration(pubkeyOf(agent)),
           addedKey(this.added()),
         ]),
       launch: (conversation) => this.launch(agent, entry, conversation),
@@ -2169,6 +2238,7 @@ export class GooseRuntime {
       : workspace;
     return {
       workspace: cwd,
+      mcp: await this.mcp(entry),
       systemPrompt: systemPrompt({
         scope,
         cwd,
@@ -2185,6 +2255,25 @@ export class GooseRuntime {
         sections,
         place: placeOf(conversation),
       }),
+    };
+  }
+
+  /** The agent's MCP servers for a new session, values included. A
+   * protected agent's sessions, and those of one whose list is paused, are
+   * strict: only the Buzz tools. */
+  private async mcp(entry: Entry): Promise<AcpMcp> {
+    const handle = entry.handle;
+    if (strictMcp(entry) || !handle)
+      return { servers: [], enabledInherited: [], strict: true };
+    // goose's own extensions are known only once it runs: the session
+    // matches the names turned on against them.
+    const list = startList(entry.config);
+    const values = list.servers.length ? await mcpValues(handle.pubkey) : {};
+    return {
+      ...list,
+      servers: acpServers(list, values),
+      onFailures: (failed) =>
+        reportMcpFailures(handle.pubkey, list, failed, values),
     };
   }
 

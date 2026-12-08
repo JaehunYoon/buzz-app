@@ -113,12 +113,14 @@ export function DiffViewer({
   filePath,
   viewType = "unified",
   visible = true,
+  hideFileHeader = false,
 }: {
   content: string;
   files: FileData[] | undefined;
   filePath?: string | undefined;
   viewType?: "unified" | "split";
   visible?: boolean | undefined;
+  hideFileHeader?: boolean;
 }) {
   if (!files) return <RawDiff content={content} />;
   if (!files.length) return <p className="text-body-sm">No diff content</p>;
@@ -132,6 +134,7 @@ export function DiffViewer({
       filePath={filePath}
       viewType={viewType}
       visible={visible}
+      hideFileHeader={hideFileHeader}
     />
   );
 }
@@ -142,12 +145,14 @@ function ParsedDiff({
   filePath,
   viewType,
   visible,
+  hideFileHeader,
 }: {
   content: string;
   files: FileData[];
   filePath?: string | undefined;
   viewType: "unified" | "split";
   visible: boolean;
+  hideFileHeader: boolean;
 }) {
   const parsed = useMemo(() => {
     try {
@@ -213,9 +218,10 @@ function ParsedDiff({
           lines={files[index] as FileData}
           filePath={filePath}
           hideHeader={
-            parsed.length === 1 &&
-            filePath === file.name &&
-            file.type === "change"
+            hideFileHeader ||
+            (parsed.length === 1 &&
+              filePath === file.name &&
+              file.type === "change")
           }
           onFailure={() => setFailed(true)}
           themeType={themeType}
