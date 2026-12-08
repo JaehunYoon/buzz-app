@@ -9416,6 +9416,7 @@ it("keeps an archived DM's exact name from heading People or lifting it above a 
       ).toEqual([expect.stringMatching(/Alice.*Archived$/)]),
     );
     const alone = groups();
+    expect(alone.indexOf("Channels")).toBeGreaterThanOrEqual(0);
     expect(alone.indexOf("Channels")).toBeLessThan(alone.indexOf("People"));
   } finally {
     cleanup();
