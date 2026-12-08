@@ -1501,12 +1501,21 @@ export function SearchResults({
     conversationRanks.set(channel.id, rank);
     return rank;
   };
-  // A one-to-one DM whose person is archived or being deleted stays findable,
-  // marked and after every live person.
-  const archivedDm = (channel: ChannelSummary) =>
-    channel.channelType === "dm" &&
-    channel.participants?.length === 1 &&
-    agentUnavailable(session, channel.participants[0] ?? "");
+  // A DM shown as one person (agents beside a person go unnamed) whose person
+  // is archived or being deleted stays findable, marked and after every live
+  // person.
+  const archivedDm = (channel: ChannelSummary) => {
+    if (channel.channelType !== "dm") return false;
+    const named = dmNamedParticipants(channel.participants ?? [], profiles);
+    return named.length === 1 && agentUnavailable(session, named[0] ?? "");
+  };
+  // Until the archive list is read, an archived person looks live, so a pick
+  // of a person or DM could replace a live pick.
+  const archiveStatus = session.archives?.snapshot().status;
+  const archivesSettled =
+    !archiveStatus ||
+    archiveStatus === "ready" ||
+    archiveStatus === "unavailable";
   // What the viewer chose before for this typed text. Only candidates that
   // match count, so a stale choice cannot add a row, and an archived DM's
   // pick neither leads nor shadows an older live one.
@@ -1605,10 +1614,7 @@ export function SearchResults({
     channel.participants?.length === 1
       ? newChats.get(channel.participants[0] ?? "")
       : undefined;
-  // A DM with an archived person is never exact and never lifted by usage.
   const dmRank = (channel: ChannelSummary) => {
-    if (archivedDm(channel))
-      return (conversationRank(channel) ?? MatchRank.inOrder + 1) + 0.5;
     const agent = dmAgent(channel);
     return Math.max(
       channelRank(channel),
@@ -1773,6 +1779,9 @@ export function SearchResults({
     !channel.archived &&
     unreadDms.has(channel.id) &&
     !muted.includes(channel.id);
+  // An unread preview keeps a DM's archived mark.
+  const markArchived = (channel: ChannelSummary, preview: string) =>
+    archivedDm(channel) ? `Archived · ${preview}` : preview;
   const unreadBadge = (channel: ChannelSummary | undefined) =>
     channel && unreadDm(channel)
       ? { trailing: <Badge size="xs">Unread</Badge> }
@@ -1782,9 +1791,12 @@ export function SearchResults({
   const lastMessage = (channel: ChannelSummary) => {
     const latest = unreadDm(channel) ? latestUnread.get(channel.id) : undefined;
     if (latest?.preview.trim())
-      return (channel.members?.length ?? 0) > 2
-        ? `${authorName(latest, channel)}: ${latest.preview}`
-        : latest.preview;
+      return markArchived(
+        channel,
+        (channel.members?.length ?? 0) > 2
+          ? `${authorName(latest, channel)}: ${latest.preview}`
+          : latest.preview,
+      );
     if (archivedDm(channel)) return "Archived";
     return channel.lastActivityAt
       ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
@@ -1861,7 +1873,8 @@ export function SearchResults({
       run: choose(
         key,
         () => openConversation(channel.id),
-        !archivedDm(channel),
+        channel.channelType !== "dm" ||
+          (archivesSettled && !archivedDm(channel)),
       ),
       ...unreadBadge(channel),
     };
@@ -2009,10 +2022,13 @@ export function SearchResults({
         dm && !newSession
           ? { kind: "channel", channelId: dm.id, about: dm.description }
           : { kind: "person", pubkey: person.pubkey },
-      run: choose(key, () =>
-        newSession
-          ? openAgentSession(person.pubkey)
-          : void openPerson(person.pubkey, person.label, person.agent),
+      run: choose(
+        key,
+        () =>
+          newSession
+            ? openAgentSession(person.pubkey)
+            : void openPerson(person.pubkey, person.label, person.agent),
+        archivesSettled,
       ),
     };
   };
@@ -2092,6 +2108,7 @@ export function SearchResults({
       .map((row) => ({
         order: row.order,
         recent: recency(liveDms.get(row.person.pubkey)),
+        archived: false,
         tier: personTier(row.rank),
         row: () => personDestination(row),
       })),
@@ -2100,6 +2117,7 @@ export function SearchResults({
     ...dmResults.map((channel) => ({
       order: dmOrder(channel),
       recent: recency(channel),
+      archived: archivedDm(channel),
       tier: archivedDm(channel)
         ? MatchRank.substring
         : (conversationRank(channel) ?? MatchRank.substring),
@@ -2115,15 +2133,30 @@ export function SearchResults({
   const peopleTier = shownPeople.length
     ? Math.min(...shownPeople.map(({ tier }) => tier))
     : undefined;
+  // People of only archived DMs keep their weak grade but say how they match.
+  const peopleReason =
+    shownPeople.length && shownPeople.every(({ archived }) => archived)
+      ? personTier(
+          Math.min(
+            ...dmResults
+              .filter(archivedDm)
+              .map(
+                (channel) => conversationRank(channel) ?? MatchRank.substring,
+              ),
+          ),
+        )
+      : undefined;
   const suggestions = channels
     .filter(
       (channel) =>
         joined(channel) && !channel.archived && !sidebarHidden(channel),
     )
+    // DMs with archived people follow live conversations.
     .sort(
       (a, b) =>
+        Number(archivedDm(a)) - Number(archivedDm(b)) ||
         (b.lastActivityAt ?? b.updatedAt ?? 0) -
-        (a.lastActivityAt ?? a.updatedAt ?? 0),
+          (a.lastActivityAt ?? a.updatedAt ?? 0),
     );
   // Other unread conversations lead an empty search, so Enter opens the
   // first, unless turned off: DMs, then mentions of you, then threads you're
@@ -2228,9 +2261,12 @@ export function SearchResults({
     // Only a group conversation names who wrote it.
     const shown =
       latest?.preview.trim() &&
-      ((channel.members?.length ?? 0) > 2
-        ? `${authorName(latest, channel)}: ${latest.preview}`
-        : latest.preview);
+      markArchived(
+        channel,
+        (channel.members?.length ?? 0) > 2
+          ? `${authorName(latest, channel)}: ${latest.preview}`
+          : latest.preview,
+      );
     const tag =
       channel.channelType === "dm"
         ? "DM"
@@ -2837,19 +2873,25 @@ export function SearchResults({
       ({ best, lead, named, nameTier, index: _, tieOrder: __, ...group }) => {
         const top = group.destinations[0];
         const tier = nameTier ?? (top ? rankName(top.label) : undefined);
+        // The grade ranks the group; the reason may say more than it.
+        const reason =
+          group.tone === "person" && peopleReason !== undefined
+            ? peopleReason
+            : tier;
         const remembered =
           !!top && (top.key === picked || top.key === pickedPerson);
-        const why = named
-          ? "Exact name"
-          : lead
-            ? "Your agent"
-            : remembered
-              ? "You picked this before"
-              : tier === MatchRank.prefix
-                ? "Name starts with it"
-                : tier === MatchRank.wordStart
-                  ? "Words in the name"
-                  : "Part of a name";
+        const why =
+          named || reason === MatchRank.exact
+            ? "Exact name"
+            : lead
+              ? "Your agent"
+              : remembered
+                ? "You picked this before"
+                : reason === MatchRank.prefix
+                  ? "Name starts with it"
+                  : reason === MatchRank.wordStart
+                    ? "Words in the name"
+                    : "Part of a name";
         const strength =
           named || lead || remembered
             ? 100
