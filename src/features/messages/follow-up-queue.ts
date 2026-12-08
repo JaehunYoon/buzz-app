@@ -117,6 +117,20 @@ function createQueue(session: RelaySession) {
       ) ?? false
     );
   }
+  /** Whether this window shows it recovered and waiting for its own Send. */
+  function heldHere(entry: Entry) {
+    return !!entry.recoveredSend && !entry.interrupted && !entry.sending;
+  }
+  /** Recovered, here or in another window: only a Send pressed from now on
+   * sends it, not one deferred before, and not a later Resume. */
+  function held(entry: Entry) {
+    requested.delete(entry.id);
+    passing.delete(entry.id);
+    entry.interrupted = false;
+    if (!entry.deliveryId) entry.sending = false;
+    entry.recoveredSend = true;
+    entry.resumeCancelled = true;
+  }
   function restore() {
     if (!storage) return;
     try {
@@ -144,16 +158,20 @@ function createQueue(session: RelaySession) {
           // Keep the message object captured by the original publish guards.
           existing.text = saved.text;
           if (existing.message) existing.message.text = saved.text;
+          const unheld = !heldHere(existing);
           // Another window recovered it.
           if (existing.interrupted && !saved.sending) {
             existing.interrupted = false;
             existing.restored = true;
             delete existing.error;
           }
-          if (saved.held && !existing.recoveredSend) {
+          // A Send deferred here while it showed interrupted or sending
+          // predates the hold.
+          if (saved.held === true && unheld) held(existing);
+          else if (saved.held && !existing.recoveredSend) {
+            // Another window's Send of a recovered row is in progress.
             existing.recoveredSend = true;
             existing.resumeCancelled = true;
-            // A Send deferred here before another window recovered it.
             requested.delete(existing.id);
             passing.delete(existing.id);
           }
@@ -600,11 +618,18 @@ function createQueue(session: RelaySession) {
         entry.text = saved.text;
         entry.message.text = saved.text;
       }
-      // A window that missed the hold still sends it only on its own Send.
-      if (saved?.held && !requested.has(entry.id)) {
+      // A window that missed the hold, or whose Send was pressed before it
+      // showed the row recovered, sends it only on a new Send.
+      if (
+        saved?.held &&
+        (!requested.has(entry.id) || (saved.held === true && !heldHere(entry)))
+      ) {
+        if (saved.held === true) held(entry);
+        else {
+          entry.recoveredSend = true;
+          entry.resumeCancelled = true;
+        }
         entry.restored = true;
-        entry.recoveredSend = true;
-        entry.resumeCancelled = true;
         entries = [...entries];
         emit();
         return;
@@ -1345,13 +1370,8 @@ function createQueue(session: RelaySession) {
         );
         if (adopted) return;
         // A Send started before the interruption does not carry over.
-        requested.delete(id);
-        passing.delete(id);
-        entry.interrupted = false;
+        held(entry);
         entry.restored = true;
-        entry.recoveredSend = true;
-        // Only its own Send sends it, not a later Resume.
-        entry.resumeCancelled = true;
         delete entry.error;
         entries = [...entries];
         emit();

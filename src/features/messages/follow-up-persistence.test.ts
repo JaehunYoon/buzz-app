@@ -1005,6 +1005,68 @@ it("keeps a row held by another window from sending automatically here", async (
   expect(first.send).toHaveBeenCalledOnce();
 });
 
+/** Holds the row's lock, as a window in the middle of handling it would. */
+async function holdRow(id: string) {
+  let release = () => {};
+  await new Promise<void>((granted) => {
+    void navigator.locks.request(
+      `buzz-follow-up:${scope}:${id}`,
+      () =>
+        new Promise<void>((done) => {
+          release = done;
+          granted();
+        }),
+    );
+  });
+  return release;
+}
+
+it("drops a Send pressed before another window recovered the row", async () => {
+  const { restarted, id } = await interruptedRow();
+  const release = await holdRow(id);
+  restarted.queue.sendNow(id);
+  // Another window recovers it; this one never saw the storage event.
+  followUpStorage(scope).hold(id);
+  release();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]).toMatchObject({
+      restored: true,
+      recoveredSend: true,
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(restarted.send).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+});
+
+it("drops a Send pressed while a recovered row was interrupted again", async () => {
+  const { restarted, id } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await restarted.queue.recover(id);
+  // Another window's Send of the recovered row was cut short.
+  followUpStorage(scope).sending(id, true);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  const release = await holdRow(id);
+  restarted.queue.sendNow(id);
+  // A third window recovers it again, and this one sees that first.
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  release();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(restarted.send).not.toHaveBeenCalled();
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+});
+
 it("recovers only a send that was interrupted", async () => {
   const first = fixture();
   const id = first.enqueue();
