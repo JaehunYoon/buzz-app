@@ -238,13 +238,20 @@ function AppShellContent({
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
   const shown = useRef({ sidebarOpen, navigationOpen, narrow });
   shown.current = { sidebarOpen, navigationOpen, narrow };
+  // Counts every other change to the sidebar or drawer, so a reveal's
+  // restore can tell whether something has changed them since.
+  const sidebarChanges = useRef(0);
   const revealSidebar = useCallback(() => {
     // Only the current layout's state changes: a narrow window shows the
     // drawer, and the wide sidebar keeps its own choice.
     const before = shown.current;
     if (before.narrow) setNavigationOpen(true);
     else setSidebarOpen(true);
+    const revealed = sidebarChanges.current;
     return () => {
+      // A later change keeps its effect: New opened the sidebar, or the
+      // sidebar was hidden and shown again by hand.
+      if (sidebarChanges.current !== revealed) return;
       if (before.narrow) setNavigationOpen(before.navigationOpen);
       else setSidebarOpen(before.sidebarOpen);
     };
@@ -265,6 +272,7 @@ function AppShellContent({
           (isApplePlatform(navigator.platform) ||
             !document.activeElement?.closest(".xterm")),
         run: () => {
+          sidebarChanges.current += 1;
           setSidebarOpen(true);
           setNavigationOpen(true);
           setCreationOpen(true);
@@ -290,6 +298,7 @@ function AppShellContent({
     ) {
       document.getElementById("main-content")?.focus({ preventScroll: true });
     }
+    sidebarChanges.current += 1;
     setNavigationOpen(false);
   }, [navigationAttempt]);
   // Toggling the sidebar changes only this shell's own state. Keep the
@@ -392,6 +401,7 @@ function AppShellContent({
               aria-controls="shell-navigation"
               title={toggleLabel}
               onClick={() => {
+                sidebarChanges.current += 1;
                 if (narrow) setNavigationOpen((open) => !open);
                 else setSidebarOpen((open) => !open);
               }}
@@ -477,6 +487,7 @@ function AppShellContent({
                   ) {
                     // Closing the drawer consumes Escape, so it marks nothing read.
                     event.preventDefault();
+                    sidebarChanges.current += 1;
                     setNavigationOpen(false);
                     navigationToggle.current?.focus();
                   }

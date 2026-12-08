@@ -1118,3 +1118,133 @@ it("Go to Plugins in a narrow window opens only the drawer, so a hidden wide sid
   expect(nav).toHaveAttribute("aria-hidden", "true");
   expect(screen.getByRole("button", { name: "Show sidebar" })).toBeVisible();
 });
+
+// Go to Plugins enters over the next few frames. Holding them keeps the press
+// pending while another sidebar action runs.
+function holdFrames() {
+  const held: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    held.push(callback);
+    return held.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  return async () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(performance.now()), 0),
+    );
+    for (const callback of held.splice(0)) {
+      await act(async () => callback(performance.now()));
+    }
+  };
+}
+
+function laterSidebarShell(current: AppServices) {
+  vi.stubGlobal("isTauri", true);
+  // jsdom lays nothing out; hidden and inert elements still read as hidden.
+  vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+    this: Element,
+  ) {
+    return (this.closest("[hidden], [inert]")
+      ? []
+      : [{}]) as unknown as DOMRectList;
+  });
+  return (
+    <ToastProvider>
+      <AppShell
+        pages={[
+          { id: "channels", pluginId: "buzz.channels" },
+          { id: "main", pluginId: "example.listed" },
+        ].map((page) => ({
+          ...page,
+          key: `${page.pluginId}/${page.id}`,
+          title: page.pluginId,
+          revision: "one",
+          primary: true,
+          component: () => null,
+        }))}
+        selected="buzz.channels/channels"
+        navigationAttempt="same"
+        onSelect={() => {}}
+        tone="default"
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+        searchServices={current}
+        sidebar={(pages, action) => (
+          <aside aria-label="Sidebar">
+            {action}
+            {pages}
+          </aside>
+        )}
+        creationAction={(open, onOpenChange, container) => (
+          <MenuRoot open={open} onOpenChange={onOpenChange}>
+            {container &&
+              createPortal(
+                <MenuTrigger render={<button type="button">New</button>} />,
+                container,
+              )}
+            <MenuPopup>
+              <MenuItem>New chat</MenuItem>
+            </MenuPopup>
+          </MenuRoot>
+        )}
+      >
+        <input aria-label="Draft" />
+      </AppShell>
+    </ToastProvider>
+  );
+}
+
+it("New opened before Go to Plugins enters keeps the sidebar it showed", async () => {
+  const current = createServices();
+  services = current;
+  render(laterSidebarShell(current));
+  const nav = document.getElementById("shell-navigation");
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  const release = holdFrames();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  // New takes over before the Plugins list is entered.
+  fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+  await release();
+  expect(
+    await screen.findByRole("menuitem", { name: "New chat" }),
+  ).toBeVisible();
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  expect(screen.getByRole("button", { name: "Hide sidebar" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+});
+
+it("a sidebar hidden and shown again by hand stays shown when Escape leaves Go to Plugins", async () => {
+  const current = createServices();
+  services = current;
+  render(laterSidebarShell(current));
+  const nav = document.getElementById("shell-navigation");
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  const release = holdFrames();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  // Before the list is entered, the sidebar is hidden and shown again.
+  for (const name of ["Hide sidebar", "Show sidebar"]) {
+    const toggle = screen.getByRole("button", { name });
+    fireEvent.pointerDown(toggle);
+    fireEvent.click(toggle);
+  }
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  draft.focus();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  await release();
+  const row = screen.getByRole("button", { name: "example.listed" });
+  await waitFor(() => expect(row).toHaveFocus());
+  fireEvent.keyDown(row, { key: "Escape" });
+  await waitFor(() => expect(draft).toHaveFocus());
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  expect(screen.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+});
