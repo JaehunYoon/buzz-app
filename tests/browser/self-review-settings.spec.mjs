@@ -1,7 +1,7 @@
 import { test, expect } from "./source-fixture.mjs";
 
 // Self-review through the production Bestie switch, Self-review host and
-// Attention Interest row, each saving through the production agents service.
+// Attention tab, each saving through the production agents service.
 // Every step reads back the Interest that service saved.
 test.use({ locale: "en-US", timezoneId: "America/Los_Angeles" });
 
@@ -13,7 +13,10 @@ test("Self-review turns on, pauses in Attention and turns off through the save p
   await page.goto("/tests/fixtures/self-review-settings.html");
   const state = () => page.evaluate(() => window.selfReview());
   const bestie = page.getByRole("region", { name: "Bestie settings" });
-  const attention = page.getByRole("region", { name: "Attention settings" });
+  const attention = page.getByRole("region", {
+    name: "Attention",
+    exact: true,
+  });
   const toggle = bestie.getByRole("switch", {
     name: "Self-review",
     exact: true,

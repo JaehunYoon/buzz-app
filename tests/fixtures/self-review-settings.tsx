@@ -1,8 +1,8 @@
-// The production Bestie tab, Self-review host and Attention Interest row
+// The production Bestie tab, Self-review host and Attention tab
 // side by side, over the production agents service (./self-review-io.ts):
 // each switch and menu saves through it, and both panels read the agent back
 // from it. The model is a stand-in that is never called.
-import { useRef, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { bestieTab } from "../../src/bundled/bestie/BestieTab";
 import { memory, withFeature } from "../../src/bundled/bestie/features";
@@ -39,7 +39,7 @@ const Tab = bestieTab(
   { has: () => false, subscribe: () => () => {} },
   review,
 ).component;
-const { Interest } = createAttentionComponents({
+const { WatchingTab } = createAttentionComponents({
   relay,
   agents: attention,
   navigation,
@@ -64,28 +64,12 @@ function Settings() {
     () => service.snapshot(),
   );
   const current = agent();
-  const focus = useRef<HTMLElement>(null);
-  const interest = current.attention[SLUG];
-  const session = relay.snapshot().session;
   return (
     <main style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
       <section aria-label="Bestie settings" className="grid gap-6 p-4">
         <Tab agent={current} />
       </section>
-      <section aria-label="Attention settings" className="p-4">
-        {interest && session && (
-          <Interest
-            object={interest}
-            agent={current}
-            subscriptions={[]}
-            name={(pubkey: string) => pubkey}
-            find={() => undefined}
-            returnFocus={focus as never}
-            session={session}
-            scope={relay.snapshot().scope ?? ""}
-          />
-        )}
-      </section>
+      <WatchingTab agent={current} />
     </main>
   );
 }

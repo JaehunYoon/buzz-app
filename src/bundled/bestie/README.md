@@ -230,15 +230,16 @@ are there.
   Once the edit is signed, and right before it is sent, the app checks again
   that the owner is signed in and the DM has only the two of them; if not,
   nothing is sent and the card waits for the owner's next message there. The
-  app keeps the signed revision before sending it. A result it couldn't
-  confirm, or an Apply a closed program left mid-send, is shown as sent, is
-  never sent again, and is settled only from what the relay shows of that
-  revision: the head, applied; a later revision whose `prev` is it, in the
-  head or its history, applied and since changed again; otherwise, a head it
-  can't read included, it stays as sent. An Apply that closed before signing
-  sent nothing and waits for the owner again. An app without this card shows
-  no suggestion. Off stops reviews and removes the Interest only, so the
-  lessons stay. Its id is `review.daily`.
+  app keeps the signed revision before sending it. The card shows “Applying…”
+  while the edit is in progress. If Buzz loses the response, it says it
+  couldn't confirm whether the edit was saved. Buzz checks the recorded
+  revision after a restart and never resends an unconfirmed edit. If the relay
+  shows that revision as current, the card shows Applied. If the relay shows a
+  successor whose `prev` names it, the card says the instructions have since
+  changed. If the evidence is inconclusive, the outcome stays unconfirmed. An
+  Apply that closed before signing waits for the owner again. An app without
+  this card shows no suggestion. Off stops reviews and removes the Interest
+  only, so the lessons stay. Its id is `review.daily`.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns
