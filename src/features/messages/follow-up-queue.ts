@@ -1020,7 +1020,12 @@ function createQueue(session: RelaySession) {
           emit();
         })
         .catch(() => {})
-        .finally(() => refreshingSending.delete(entry.id));
+        .finally(() => {
+          refreshingSending.delete(entry.id);
+          // The Outbox may have reported the delivery accepted before this
+          // found its receipt; it does not report it again.
+          retireDelivered();
+        });
     }
   }
   const onStorage = () => {

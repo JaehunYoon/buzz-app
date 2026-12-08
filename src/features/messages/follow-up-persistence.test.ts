@@ -1116,6 +1116,38 @@ it("shows another window's recovery at once while this window's agent works", as
   expect(first.send).not.toHaveBeenCalled();
 });
 
+it("retires a row left sending once it finds its accepted receipt", async () => {
+  const h = fixture();
+  await h.owner.ready;
+  cleanup.push(h.queue.subscribe(() => {}));
+  const id = h.enqueue({ ...message, attachments: [upload] });
+  const remove = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(() => {
+      throw new Error("Cleanup failed");
+    });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toBe("Cleanup failed"),
+  );
+  remove.mockRestore();
+  const deliveryId = h.queue.snapshot()[0]?.deliveryId;
+  await vi.waitFor(() =>
+    expect(
+      h.owner.outbox.snapshot().find((item) => item.event.id === deliveryId)
+        ?.delivery,
+    ).toBe("accepted"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Its delivery was accepted while its Send still held it.
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  // A storage event rechecks the sending row, which finds the receipt.
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(h.queue.snapshot()).toEqual([]);
+  expect(h.send).toHaveBeenCalledOnce();
+});
+
 it("recovers only a send that was interrupted", async () => {
   const first = fixture();
   const id = first.enqueue();
