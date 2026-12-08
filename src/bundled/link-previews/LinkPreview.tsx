@@ -1,33 +1,28 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import {
-  type CSSProperties,
-  useEffect,
-  useLayoutEffect,
-  useState,
-} from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import type { DraftLinkPreviewProps } from "../../features/conversation/contracts";
-import { XIcon } from "../../shared/design-system/icons";
+import { GlobeIcon, XIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { type Loader, type Page, THUMBNAIL_REM } from "./loader";
 import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
 
+/** The card's fixed square. A globe holds it until the page's image is
+ * ready, and stays when there is none, so a card never looks unfinished.
+ * Keyed by `image`, so a cached image draws on the first frame. */
 function Media({
   loader,
   image,
-  onShown,
 }: {
   loader: Loader;
-  image: string;
-  onShown: (shown: boolean) => void;
+  image: string | undefined;
 }) {
-  const [src, setSrc] = useState(() => loader.peekImage(image));
+  const [src, setSrc] = useState(() => image && loader.peekImage(image));
   const [broken, setBroken] = useState(false);
   useEffect(() => {
+    if (!image) return;
     let live = true;
-    setBroken(false);
-    setSrc(loader.peekImage(image));
     const lease = loader.image(image);
     void lease.src.then((blob) => live && setSrc(blob));
     return () => {
@@ -35,21 +30,17 @@ function Media({
       lease.release();
     };
   }, [loader, image]);
-  const shown = src !== null && !broken;
-  useLayoutEffect(() => {
-    onShown(shown);
-    return () => onShown(false);
-  }, [shown, onShown]);
-  if (!shown) return null;
   return (
     <span className={styles.media}>
-      {src && (
+      {src && !broken ? (
         <img
           src={src}
           alt=""
           decoding="async"
           onError={() => setBroken(true)}
         />
+      ) : (
+        <GlobeIcon size={24} aria-hidden />
       )}
     </span>
   );
@@ -64,9 +55,6 @@ export function LinkPreview({
   loader,
 }: DraftLinkPreviewProps & { loader: Loader }) {
   const notify = useToastNotification();
-  // The remove control wears glass over a thumbnail and sits quiet on the
-  // card's own surface otherwise.
-  const [thumbnail, setThumbnail] = useState(false);
   const [page, setPage] = useState<Page | null | undefined>(() =>
     loader.peek(url),
   );
@@ -86,11 +74,7 @@ export function LinkPreview({
       ? page.siteName
       : undefined;
   return (
-    <span
-      className={styles.frame}
-      data-dismissible={dismiss ? "" : undefined}
-      data-thumbnail={thumbnail ? "" : undefined}
-    >
+    <span className={styles.frame}>
       <a
         className={styles.card}
         style={{ "--preview-media": `${THUMBNAIL_REM}rem` } as CSSProperties}
@@ -132,20 +116,20 @@ export function LinkPreview({
               {bareUrl(url)}
             </span>
           )}
-          {page?.description && (
+          {page?.description ? (
             <span className={styles.description}>{page.description}</span>
+          ) : (
+            page && <Path url={url} />
           )}
         </span>
-        {page?.image && (
-          <Media loader={loader} image={page.image} onShown={setThumbnail} />
-        )}
+        <Media key={page?.image} loader={loader} image={page?.image} />
       </a>
       {dismiss && (
         <span className={styles.dismiss}>
           <IconButton
             size="xs"
             shape="round"
-            variant={thumbnail ? "media" : "glyph"}
+            variant="media"
             type="button"
             aria-label={`Remove preview of ${domain}`}
             title="Remove preview"
@@ -170,6 +154,25 @@ export function LinkPreview({
 }
 
 const bareUrl = (url: string) => url.replace(/^https:\/\//i, "");
+
+/** Stands in for a missing description, so links to one site whose pages
+ * share a title, as sign-in walls do, still tell apart. */
+function Path({ url }: { url: string }) {
+  let path: string;
+  try {
+    const { pathname, search } = new URL(url);
+    path = `${pathname}${search}`.replace(/^\/+|\/+$/g, "");
+    try {
+      path = decodeURI(path);
+    } catch {}
+  } catch {
+    return null;
+  }
+  if (!path) return null;
+  return (
+    <span className={`${styles.description} ${styles.fallback}`}>{path}</span>
+  );
+}
 
 function Domain({ domain }: { domain: string }) {
   const { subdomains, name, suffix } = splitHost(domain);

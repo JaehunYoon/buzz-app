@@ -58,6 +58,7 @@ import {
   type ProtectionBinding,
 } from "../agent-protection/service";
 import { createLocalAgentActivity, type StepOrigin } from "./local-activity";
+import { remoteStop } from "./remote-stop";
 import { bindKeepAwake } from "./keep-awake";
 import {
   AgentConfigStore,
@@ -152,6 +153,7 @@ import {
   workflowMarked,
   type AgentReads,
 } from "./reads";
+import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
 import { createToolOperation, type AgentToolProvider } from "./tool-operation";
 import {
@@ -2174,10 +2176,10 @@ export type Agents = {
    * other. The agent sees the owner's request, not a plugin's data; `note`
    * is private text a plugin adds to that turn, such as why it delivered it.
    * Only for an agent this copy runs, from a plugin while it is enabled. It
-   * does nothing for an agent the message tags, one it was already
-   * delivered to, or one a watch turn was already queued for (`watched`),
-   * which then answers it; one
-   * refused as `busy` can be tried again. The event needs the owner's valid
+   * does nothing for an agent the message tags or one it was already
+   * delivered to; one refused as `busy` can be tried again. Like a tag, it
+   * keeps any later watch turn for the message from starting, but not one
+   * already queued. The event needs the owner's valid
    * signature, not a relay record: a plugin can publish as the owner
    * anyway. Feature-detect. */
   deliverMention?(
@@ -2353,8 +2355,19 @@ export type Agents = {
   /** Takes the agent out of its community, as Delete does, and keeps it in
    * its others. Refused for its last one, which only Delete leaves. */
   leave(agent: AgentKey): Promise<void>;
-  /** Whether the owner can stop a hosted agent's turns through its provider. */
-  interruptible(agent: AgentKey): boolean;
+  /** Whether the owner can stop the agent's turns from here: a hosted
+   * agent's through its provider, or one on another of the owner's devices
+   * with a NIP-AO stop frame. That one is asked through `conversation`,
+   * the agent activity of the conversation's own session, and must be proven
+   * the owner's there: its telemetry reached that session, or the owner's
+   * agent list in that community has it elsewhere. A turn confirmed at the
+   * top level of the `channelLevel` channel stops only the second way, and
+   * only in a DM: elsewhere a rootless stop reaches every thread. */
+  interruptible(
+    agent: AgentKey,
+    conversation?: RelaySession["agentActivity"],
+    channelLevel?: string,
+  ): boolean;
   /** A hosted agent's instructions, through its provider; undefined unless
    * the agent is hosted here and its provider offers them. Each call stops
    * with the agent's community connection. */
@@ -2434,11 +2447,15 @@ export type Agents = {
     agent: AgentKey,
     place: SessionPlace,
   ): Promise<Readonly<Record<string, ConversationSection>> | undefined>;
-  /** Has a hosted agent's provider stop its turn in one conversation. False
-   * when nothing there was running. */
+  /** Stops the agent's turn in one conversation: through a hosted agent's
+   * provider, or by asking the device running it. True once the turn was
+   * told to stop, which may end a little later; false when nothing there was
+   * running. Rejects when the agent's device doesn't answer. A null
+   * `threadRootId` is a turn confirmed at a DM's top level. */
   interrupt(
     agent: AgentKey,
-    place: Readonly<{ channelId: string; threadRootId: string }>,
+    place: Readonly<{ channelId: string; threadRootId: string | null }>,
+    conversation?: RelaySession["agentActivity"],
   ): Promise<boolean>;
   /** Leaves private context for the agent's next turn in a conversation: text at
    * the end of that turn's prompt that nobody else sees, such as what the
@@ -2706,6 +2723,8 @@ type Binding = {
   connection: Connection;
   /** The channels its agents' watches name that it keeps live, and its stop. */
   attending?: Readonly<{ key: string; stop: () => void }>;
+  /** The agents it hears the owner's control frames for, and its stop. */
+  controlling?: Readonly<{ key: string; stop: () => void }>;
   /** Its config support while no config channels are up: being checked, the
    * check failed (and when), or the relay has none. */
   support?: "checking" | "unsupported" | Readonly<{ failed: number }>;
@@ -3311,6 +3330,7 @@ export class AgentsService extends Service implements Agents {
       // Only the copy that runs an agent keeps its watched channels live.
       ownershipChanged: () => {
         this.attend(this.state.running);
+        this.control(this.state.running);
         this.notify();
         // An agent this copy has just claimed may follow its recommendation.
         for (const identity of this.identities)
@@ -3355,6 +3375,8 @@ export class AgentsService extends Service implements Agents {
         if (!inbox) throw new Error("The agent has no reads of its own here");
         return inbox.mentions(filter, signal);
       },
+      profile: (agent, pubkey) =>
+        ownerReads(this.relay(agent.key), agent.pubkey)?.profile(pubkey),
       ownerHidden: (agent, event) => {
         const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
         const channels = this.bindingOf(agent)?.session.channels;
@@ -7601,15 +7623,55 @@ export class AgentsService extends Service implements Agents {
 
   /** Whether the owner can stop a hosted agent's turn: its provider can. A
    * hosted agent's key is its pubkey. */
-  interruptible(pubkey: AgentKey) {
+  interruptible(
+    pubkey: AgentKey,
+    conversation?: RelaySession["agentActivity"],
+    channelLevel?: string,
+  ) {
+    if (channelLevel !== undefined) {
+      const binding = this.remoteStop(pubkey, conversation);
+      const channels = binding?.session.channels;
+      const summary =
+        channels?.list().channels.find((item) => item.id === channelLevel) ??
+        channels?.get?.(channelLevel);
+      return summary?.channelType === "dm";
+    }
     const agent = this.state.agents.find(
       (entry) =>
         entry.pubkey === pubkey &&
         entry.place === "hosted" &&
         !entry.unfinished,
     );
-    return !!this.types().find((entry) => entry.key === agent?.type)?.remote
-      ?.interrupt;
+    return (
+      !!this.types().find((entry) => entry.key === agent?.type)?.remote
+        ?.interrupt || !!this.remoteStop(pubkey, conversation)
+    );
+  }
+  /** The live session through which the owner can ask the device running
+   * `pubkey` to stop it: the conversation's own, when it sends control
+   * frames and the agent is the owner's there, listed elsewhere in its
+   * community or proven by its telemetry. Never for an agent here or hosted,
+   * which stop their own way. */
+  private remoteStop(
+    pubkey: string,
+    conversation: RelaySession["agentActivity"] | undefined,
+  ) {
+    if (!conversation) return undefined;
+    const listed = this.state.agents.filter((entry) => entry.pubkey === pubkey);
+    if (listed.some((entry) => entry.place !== "elsewhere")) return undefined;
+    const viewer = this.communities.snapshot().viewer;
+    const binding = [...this.bound.values()].find(
+      (entry) => entry.binding?.session.agentActivity === conversation,
+    )?.binding;
+    if (!binding?.session.agentControl || binding.viewer !== viewer)
+      return undefined;
+    const owned = listed.some(
+      (entry) =>
+        entry.owner === viewer &&
+        !entry.unfinished &&
+        this.bindingOf(entry) === binding,
+    );
+    return owned || conversation.reports(pubkey) ? binding : undefined;
   }
   hostedInstructions(pubkey: AgentKey): HostedInstructions | undefined {
     const agent = this.state.agents.find(
@@ -7643,16 +7705,66 @@ export class AgentsService extends Service implements Agents {
   /** Stops the hosted agent's turn in `place`; false when none was running. */
   async interrupt(
     pubkey: AgentKey,
-    place: Readonly<{ channelId: string; threadRootId: string }>,
+    place: Readonly<{ channelId: string; threadRootId: string | null }>,
+    conversation?: RelaySession["agentActivity"],
   ) {
+    const elsewhere = this.remoteStop(pubkey, conversation);
+    if (elsewhere) return this.interruptElsewhere(pubkey, elsewhere, place);
     const { agent, remote, binding } = this.hosted(pubkey);
-    if (!remote.interrupt) throw new Error("This agent can't be stopped here");
+    const { channelId, threadRootId } = place;
+    if (!remote.interrupt || threadRootId === null)
+      throw new Error("This agent can't be stopped here");
     return remote.interrupt({
       pubkey,
       community: agent.relay,
-      ...place,
+      channelId,
+      threadRootId,
       signal: binding.controller.signal,
     });
+  }
+
+  /** Asks the device running the owner's agent to stop its turn in `place`.
+   * A DM is one conversation on every host, so it names no thread. Anywhere
+   * else a stop with no thread would reach the agent's turns in every
+   * thread, so a top-level turn there isn't stopped. A Solo
+   * chat keeps its thread: a host may run its threads as separate sessions,
+   * and maps the thread to its one conversation when it doesn't. */
+  private async interruptElsewhere(
+    pubkey: string,
+    binding: Binding,
+    place: Readonly<{ channelId: string; threadRootId: string | null }>,
+  ) {
+    const control = binding.session.agentControl;
+    if (!control) throw new Error("This agent can't be stopped here");
+    const { signal } = binding.controller;
+    const relay = this.bound.get(binding.origin)?.relay;
+    const { channelId, threadRootId: root } = place;
+    const dm = !!(await ownerReads(relay, pubkey)?.channel(channelId))?.dm;
+    if (root === null && !dm)
+      throw new Error("This agent can't be stopped here");
+    const name =
+      this.state.agents.find((entry) => entry.pubkey === pubkey)?.name ??
+      binding.session.profiles.snapshot().get(pubkey)?.name ??
+      "The agent";
+    let status: CancelTurnStatus;
+    try {
+      status = await control.cancelTurn(
+        pubkey,
+        root === null || dm ? { channelId } : { channelId, threadRootId: root },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof ControlUnanswered)
+        throw new Error(
+          `${name} didn't respond. Its device may be offline or need an update.`,
+        );
+      throw error;
+    }
+    if (status === "ambiguous_target")
+      throw new Error(
+        "Its device runs a version too old to stop one thread. Update it there.",
+      );
+    return status === "sent";
   }
 
   /** A hosted agent shown now, its provider, and its community's live session. */
@@ -10339,6 +10451,7 @@ export class AgentsService extends Service implements Agents {
     entry?.stop();
     entry?.binding?.stopLive();
     entry?.binding?.attending?.stop();
+    entry?.binding?.controlling?.stop();
     entry?.binding?.controller.abort();
     this.communityConfigs.get(origin)?.dispose();
     this.communityConfigs.delete(origin);
@@ -10370,6 +10483,7 @@ export class AgentsService extends Service implements Agents {
       if (entry.binding) this.stranded.delete(entry.binding.scope);
       entry.binding?.stopLive();
       entry.binding?.attending?.stop();
+      entry.binding?.controlling?.stop();
       entry.binding?.controller.abort();
       this.listings.delete(origin);
       this.edits.delete(origin);
@@ -10630,6 +10744,7 @@ export class AgentsService extends Service implements Agents {
     this.announce();
     runnersOf(this).catchUp(false);
     this.attend(running);
+    this.control(running);
     for (const [origin, config] of this.communityConfigs)
       void config.attach(
         running
@@ -10676,6 +10791,49 @@ export class AgentsService extends Service implements Agents {
       if (ids.size)
         binding.attending = { key, stop: binding.session.attend([...ids]) };
       else delete binding.attending;
+      previous?.stop();
+    }
+  }
+
+  /** Hears, in each community, the owner's control frames to the agents this
+   * copy runs there, so Stop on the owner's other devices reaches their turns.
+   * A copy that does not hold an agent leaves it out, and stays silent. */
+  private control(running: readonly Agent[]) {
+    const native = this.native;
+    const wanted = new Map<Binding, Map<string, Agent>>();
+    for (const { binding } of this.bound.values())
+      if (binding) wanted.set(binding, new Map());
+    for (const agent of running) {
+      const binding = this.bindingOf(agent);
+      const agents = binding && wanted.get(binding);
+      if (agents && runnersOf(this).runs(agent.key))
+        agents.set(agent.pubkey, agent);
+    }
+    for (const [binding, agents] of wanted) {
+      const key = JSON.stringify([...agents.keys()].sort());
+      if (binding.controlling?.key === key) continue;
+      const previous = binding.controlling;
+      const listen = binding.session.controlAgents;
+      const { decodeControl: decode, answerControl: answer } = native ?? {};
+      const { work, interrupt } = this.localActivity.reader;
+      if (agents.size && listen && decode && answer && interrupt)
+        binding.controlling = {
+          key,
+          stop: listen([...agents.keys()], (event) => {
+            const to = event.tags.find(([name]) => name === "p")?.[1];
+            const member = to === undefined ? undefined : agents.get(to);
+            if (!member) return;
+            remoteStop(event, binding.scope, {
+              decode: (frame) => decode(member, frame),
+              work,
+              interrupt,
+              answer: (result) => answer(member, result),
+            }).catch((error: unknown) =>
+              console.warn("Stop from another device was not answered", error),
+            );
+          }),
+        };
+      else delete binding.controlling;
       previous?.stop();
     }
   }

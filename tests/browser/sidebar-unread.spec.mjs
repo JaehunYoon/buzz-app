@@ -258,7 +258,9 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
   app.relay.holdUnread();
   const opening = open(page, app);
   try {
-    await expect.poll(() => holds().length).toBe(1);
+    // A startup barrier, not a claim about speed: the unread batch follows most
+    // of the cold start, which a slow runner takes past one assertion's 10 s.
+    await expect.poll(() => holds().length, { timeout: 60_000 }).toBe(1);
     expect(evidence()[0].filter["#h"]).toContain("alpha");
     expect(evidence()[0].filter["#h"]).toContain("dm-090");
     await expect.poll(() => alphaHeads().length).toBe(1);
@@ -325,7 +327,9 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
     );
   const opening = open(page, app);
   try {
-    await expect.poll(() => alphaHeads().length).toBe(1);
+    // A startup barrier, not a claim about speed: the first head follows the
+    // whole cold start, which a slow runner takes past one assertion's 10 s.
+    await expect.poll(() => alphaHeads().length, { timeout: 60_000 }).toBe(1);
     app.relay.releaseEose("alpha");
     await expect.poll(() => alphaHeads().length).toBe(2);
   } finally {

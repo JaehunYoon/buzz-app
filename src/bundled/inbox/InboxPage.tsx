@@ -53,14 +53,12 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import {
-  ArrowClockwiseIcon,
   BellIcon,
   CheckIcon,
-  CircleNotchIcon,
   EnvelopeIcon,
   EnvelopeOpenIcon,
-  WarningCircleIcon,
 } from "../../shared/design-system/icons";
+import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   ContextMenuRoot,
@@ -1023,28 +1021,16 @@ function InboxList({
         status={
           <div className={styles.refreshSlot}>
             {failure ? (
-              <span
+              <LoadStatusIndicator
                 key="failure"
                 className={styles.refreshIndicator}
-                role="alert"
-              >
-                {/* Without hover there is no tooltip: the reason shows. */}
-                <span
-                  className={`sr-only ${styles.failureText} text-caption text-subtle`}
-                >
-                  {failure}
-                </span>
-                <IconButton
-                  ref={retryButton}
-                  size="xs"
-                  variant="destructive"
-                  aria-label="Retry activity"
-                  title={failure}
-                  loading={pending}
-                  icon={<WarningCircleIcon aria-hidden="true" />}
-                  onClick={retry}
-                />
-              </span>
+                state="error"
+                label="Retry activity"
+                reason={failure}
+                pending={pending}
+                buttonRef={retryButton}
+                onRetry={retry}
+              />
             ) : loading ? (
               <span
                 className={`${styles.refreshStatus} text-caption text-subtle`}
@@ -1054,40 +1040,20 @@ function InboxList({
               </span>
             ) : (
               (stale || inbox.status === "idle" || feed.status === "idle") && (
-                <span
+                <LoadStatusIndicator
                   key="refresh"
                   className={styles.refreshIndicator}
-                  {...(stale && { role: "status" })}
-                >
-                  {stale && (
-                    <span className="sr-only">
-                      Reconnecting. Activity refreshes when the connection is
-                      back.
-                    </span>
-                  )}
-                  <IconButton
-                    ref={retryButton}
-                    size="xs"
-                    aria-label="Refresh"
-                    title={
-                      stale
-                        ? "Reconnecting. Activity refreshes when the connection is back."
-                        : "Check recent activity"
-                    }
-                    loading={pending}
-                    icon={
-                      stale ? (
-                        <CircleNotchIcon
-                          aria-hidden="true"
-                          className="motion-safe:animate-spin"
-                        />
-                      ) : (
-                        <ArrowClockwiseIcon aria-hidden="true" />
-                      )
-                    }
-                    onClick={() => refresh()}
-                  />
-                </span>
+                  state={stale ? "reconnecting" : "idle"}
+                  label="Refresh"
+                  reason={
+                    stale
+                      ? "Reconnecting. Activity refreshes when the connection is back."
+                      : "Check recent activity"
+                  }
+                  pending={pending}
+                  buttonRef={retryButton}
+                  onRetry={() => refresh()}
+                />
               )
             )}
           </div>

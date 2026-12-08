@@ -73,6 +73,16 @@ export const nothingNeedsYou: NeedsYou = Object.freeze({
   count: 0,
 });
 
+const waitingByCount = new Map<number, NeedsYou>();
+function waitingNeedsYou(count: number): NeedsYou {
+  let entry = waitingByCount.get(count);
+  if (!entry) {
+    entry = Object.freeze({ waiting: true, count });
+    waitingByCount.set(count, entry);
+  }
+  return entry;
+}
+
 const needsYouCache = new WeakMap<
   InboxSnapshot,
   ReadonlyMap<string, NeedsYou>
@@ -93,7 +103,7 @@ function needsYouByChannel(inbox: InboxSnapshot) {
     channels = new Map(
       [...counts].map(([channelId, count]) => [
         channelId,
-        Object.freeze({ waiting: true, count }),
+        waitingNeedsYou(count),
       ]),
     );
     needsYouCache.set(inbox, channels);

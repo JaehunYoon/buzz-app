@@ -1922,6 +1922,156 @@ it("renderer disposal suppresses an opted-in acknowledgement without claiming na
   );
 });
 
+function gatewayContext(
+  webhookGateway: boolean,
+  memberships = ["https://relay.example.com"],
+) {
+  const root = new Context();
+  new HostService(root);
+  root.provide("communityReader", {
+    snapshot: () => ({ memberships: memberships.map((id) => ({ id })) }),
+  } as unknown as Context["communityReader"]);
+  return root.extend({
+    pluginOwner: { id: "example.plugin", revision: "abc", webhookGateway },
+  });
+}
+
+function grantedGateway() {
+  const gateway = gatewayContext(true).host.webhookGateway;
+  if (!gateway) throw new Error("Expected the webhook gateway");
+  return gateway;
+}
+
+it("offers the webhook gateway only to a granted plugin on desktop", () => {
+  expect(gatewayContext(true).host.webhookGateway).toBeDefined();
+  expect(gatewayContext(false).host.webhookGateway).toBeUndefined();
+  expect(pluginContext().plugin.host.webhookGateway).toBeUndefined();
+  vi.mocked(isTauri).mockReturnValue(false);
+  expect(gatewayContext(true).host.webhookGateway).toBeUndefined();
+});
+
+it("calls the native webhook gateway with the plugin's identity and no URL", async () => {
+  const gateway = grantedGateway();
+  vi.mocked(invoke)
+    .mockResolvedValueOnce("https://hooks.example.com")
+    .mockResolvedValueOnce({
+      id: "assigned",
+      delivery_url: "https://hooks.example.com/webhooks/assigned",
+    })
+    .mockResolvedValueOnce({
+      delivery_url: "https://hooks.example.com/webhooks/x",
+    });
+  expect(await gateway.discover("https://relay.example.com")).toBe(
+    "https://hooks.example.com",
+  );
+  const body = { provider: "pagerduty", revision: 1 };
+  expect(
+    await gateway.createIntegration("https://relay.example.com", body),
+  ).toEqual({
+    id: "assigned",
+    delivery_url: "https://hooks.example.com/webhooks/assigned",
+  });
+  expect(
+    await gateway.putIntegration("https://relay.example.com", "an-id", body),
+  ).toEqual({ delivery_url: "https://hooks.example.com/webhooks/x" });
+  const grant = { id: "example.plugin", revision: "abc" };
+  expect(invoke).toHaveBeenNthCalledWith(1, "webhook_gateway_discover", {
+    ...grant,
+    relay: "https://relay.example.com",
+  });
+  expect(invoke).toHaveBeenNthCalledWith(
+    2,
+    "webhook_gateway_create_integration",
+    {
+      ...grant,
+      relay: "https://relay.example.com",
+      body,
+    },
+  );
+  expect(invoke).toHaveBeenNthCalledWith(3, "webhook_gateway_put_integration", {
+    ...grant,
+    relay: "https://relay.example.com",
+    integrationId: "an-id",
+    body,
+  });
+});
+
+it("rejects a webhook gateway failure with its status and error code", async () => {
+  const gateway = grantedGateway();
+  vi.mocked(invoke)
+    .mockRejectedValueOnce({
+      status: 403,
+      code: "not_owner",
+      message: "The webhook gateway rejected the request",
+    })
+    .mockRejectedValueOnce({
+      status: 409,
+      code: "stale_revision",
+      current: 4,
+      message: "The webhook gateway rejected the request",
+    })
+    .mockRejectedValueOnce({ status: null, code: null, message: "No gateway" })
+    .mockRejectedValueOnce("Plugin was disabled");
+  await expect(
+    gateway.putIntegration("https://relay.example.com", "an-id", {}),
+  ).rejects.toMatchObject({
+    message: "The webhook gateway rejected the request",
+    status: 403,
+    code: "not_owner",
+    current: null,
+  });
+  await expect(
+    gateway.putIntegration("https://relay.example.com", "an-id", {}),
+  ).rejects.toMatchObject({ status: 409, code: "stale_revision", current: 4 });
+  await expect(
+    gateway.putIntegration("https://relay.example.com", "an-id", {}),
+  ).rejects.toMatchObject({
+    message: "No gateway",
+    status: null,
+    code: null,
+    current: null,
+  });
+  await expect(
+    gateway.putIntegration("https://relay.example.com", "an-id", {}),
+  ).rejects.toMatchObject({
+    message: "Plugin was disabled",
+    status: null,
+    code: null,
+  });
+});
+
+it("refuses a relay that isn't one of the user's communities before any native call", async () => {
+  const gateway = gatewayContext(true, [
+    "wss://relay.example.com",
+    "https://other.example.com",
+  ]).host.webhookGateway;
+  if (!gateway) throw new Error("Expected the webhook gateway");
+  vi.mocked(invoke).mockResolvedValue(null);
+  for (const relay of [
+    "https://attacker.example",
+    "https://relay.example.com/path",
+    "https://user@relay.example.com",
+    "http://relay.example.com",
+    "relay.example.com",
+  ]) {
+    await expect(gateway.discover(relay)).rejects.toMatchObject({
+      status: null,
+      code: null,
+      current: null,
+    });
+    await expect(
+      gateway.putIntegration(relay, "an-id", {}),
+    ).rejects.toMatchObject({ status: null, code: null });
+  }
+  expect(invoke).not.toHaveBeenCalled();
+  await gateway.discover("wss://RELAY.example.com/");
+  expect(invoke).toHaveBeenCalledWith("webhook_gateway_discover", {
+    id: "example.plugin",
+    revision: "abc",
+    relay: "https://relay.example.com",
+  });
+});
+
 it("posts an immutable raw byte snapshot and decodes the binary response frame", async () => {
   const { fiber, host } = await oncePlugin();
   const payload = new Uint8Array([0x00, 0x0a, 0xff, 0xfe]);

@@ -105,13 +105,18 @@ html[data-keyboard-navigation] .card:focus-visible {
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
 }
-.title.fallback {
+.fallback {
   color: var(--text-subtle);
+}
+.title.fallback {
   font-weight: normal;
 }
 .media {
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
   overflow: hidden;
+  color: var(--text-subtle);
   width: var(--preview-media);
   height: var(--preview-media);
   border-radius: var(--radius-control);
@@ -139,9 +144,4 @@ html[data-keyboard-navigation] .card:focus-visible {
   .frame:not(:hover, :focus-within) .dismiss {
     opacity: 0;
   }
-}
-/* Over a card with no thumbnail the control reaches into the first line, which
- * holds the real domain, so that line stops short of it. */
-.frame[data-dismissible]:not([data-thumbnail]) .site {
-  padding-right: var(--space-4);
 }

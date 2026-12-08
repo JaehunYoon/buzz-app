@@ -1270,12 +1270,26 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   }
 }
 .threadHistoryPageStatus {
+  display: flex;
+  align-items: center;
   padding: var(--space-2);
   color: var(--text-subtle);
-  font-size: var(--text-caption);
 }
-.threadHistoryPageStatus p {
-  margin: 0;
+.threadStatus {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  width: min(100%, var(--timeline-measure, 52rem));
+  margin-inline: auto;
+  padding: var(--space-2) var(--space-4);
+}
+.threadHistory > .threadStatus {
+  padding-inline: 0;
+}
+/* Allocation-error status sits directly under .thread without .threadHistory's
+   --thread-reader-top padding; clear the sheet's fixed header. */
+[data-details-sheet-surface][data-contained-composer] .thread > .threadStatus {
+  padding-top: calc(var(--sheet-header-height) + var(--space-3));
 }
 /* Reset only the thread's own reply lists, never lists inside message text. */
 .threadList {

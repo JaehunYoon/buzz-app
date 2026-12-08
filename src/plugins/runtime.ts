@@ -179,6 +179,7 @@ export class PluginRuntime {
           agentPromptSections: Object.freeze([
             ...(entry.plugin.manifest.host?.agentPromptSections ?? []),
           ]),
+          webhookGateway: entry.plugin.manifest.host?.webhookGateway === true,
           deviceSettingWrites:
             entry.plugin.manifest.host?.deviceSettingWrites === true,
         }),

@@ -176,16 +176,25 @@ it("sorts from the card's Sort submenu and turns unreads first off", async () =>
   expect(first).not.toBeChecked();
 });
 
-it("filters from the card's Filter submenu and applies a custom window", async () => {
+it("filters from the card's Filter submenu, applies a custom window and opens what it hides", async () => {
   const user = userEvent.setup();
   const change = vi.fn();
+  const select = vi.fn();
+  const toggle = vi.fn();
   const card = (days: number | undefined, unreads = false) => (
     <SidebarSection
       sectionKey="channels"
       title="Channels"
-      open
-      onToggle={() => {}}
+      open={false}
+      onToggle={toggle}
       filter={{ days, unreads, change }}
+      hiddenChannels={{
+        rows: [
+          { id: "quiet", name: "Quiet channel" },
+          { id: "chat", name: "Quiet chat", channelType: "solo" },
+        ],
+        select,
+      }}
     >
       <p>Rows</p>
     </SidebarSection>
@@ -215,6 +224,9 @@ it("filters from the card's Filter submenu and applies a custom window", async (
   expect(
     within(filter).getByRole("menuitemradio", { name: "All" }),
   ).toBeChecked();
+  expect(
+    within(filter).queryByRole("menuitem", { name: "Quiet channel" }),
+  ).toBeNull();
   // The open submenu ignores pointer input until the pointer moves into it.
   fireEvent.click(
     within(filter).getByRole("menuitemradio", { name: "7 days" }),
@@ -252,7 +264,16 @@ it("filters from the card's Filter submenu and applies a custom window", async (
     within(filter).getByRole("menuitemradio", { name: "Unreads" }),
   );
   expect(change).toHaveBeenLastCalledWith("unreads");
-  await user.keyboard("{Escape}{Escape}");
+  // A Solo chat the filter hides opens without expanding the card.
+  fireEvent.click(
+    within(
+      within(filter).getByRole("group", {
+        name: "No activity in the last 30 days",
+      }),
+    ).getByRole("menuitem", { name: "Quiet chat" }),
+  );
+  expect(select).toHaveBeenLastCalledWith("chat");
+  expect(toggle).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   rerender(card(undefined, true));
   filter = await openFilter();
@@ -262,6 +283,14 @@ it("filters from the card's Filter submenu and applies a custom window", async (
   expect(
     within(filter).getByRole("menuitemradio", { name: "All" }),
   ).not.toBeChecked();
+  fireEvent.click(
+    within(
+      within(filter).getByRole("group", { name: "No unread messages" }),
+    ).getByRole("menuitem", { name: "Quiet channel" }),
+  );
+  expect(select).toHaveBeenLastCalledWith("quiet");
+  expect(toggle).toHaveBeenCalledExactlyOnceWith(true);
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 });
 
 it("opens Custom from the keyboard and keeps a failed save's error in the dialog", async () => {

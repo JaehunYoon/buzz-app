@@ -347,7 +347,6 @@ async fn upgrade(
     let config = WebSocketConfig::default()
         .max_message_size(Some(1024 * 1024))
         .max_frame_size(Some(1024 * 1024));
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let (socket, _) = tokio::select! {
         _ = cancel.cancelled() => return Err("Federated session changed".into()),
         result = tokio::time::timeout(Duration::from_secs(30), tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, connector())) => match result.map_err(|_| "Native socket timed out")? {

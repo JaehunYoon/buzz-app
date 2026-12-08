@@ -3,6 +3,7 @@ import {
   parseEntityLink,
   type EntityRoute,
 } from "../repos/routes";
+import orgListed from "../../bundled/org.json";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import {
   parseGitPluginSource,
@@ -47,9 +48,24 @@ export function isBuzzLink(href: string): boolean {
   }
 }
 
-/** Installed plugin ids that a bundled plugin replaced; mirrors `RETIRED_INSTALLS` in the plugin manager. */
+type OrgListed = Readonly<{
+  manifest: Readonly<{ id: string }>;
+  replaces?: readonly string[];
+}>;
+
+/** Installed plugin ids that a bundled plugin replaced; mirrors `RETIRED_INSTALLS`
+ * and org.json's `replaces` in the plugin manager. Reads org.json itself because
+ * packagers may replace org.ts. */
 const RETIRED_PLUGIN_IDS: Readonly<Record<string, string>> = {
   "xyz.block.community-marketplace": "buzz.community-marketplace",
+  ...Object.fromEntries(
+    (orgListed as unknown as readonly OrgListed[]).flatMap(
+      ({ manifest, replaces = [] }) =>
+        replaces
+          .filter((oldId) => oldId !== manifest.id)
+          .map((oldId) => [oldId, manifest.id]),
+    ),
+  ),
 };
 
 /** `buzz://plugin?id=<plugin>[&page=<page>][&route.<key>=<value>...]`. Ids and route

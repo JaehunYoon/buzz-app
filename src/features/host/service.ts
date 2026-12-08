@@ -7,6 +7,8 @@ import { writeClipboardText } from "../../shared/clipboard";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { SoloRegionBinding } from "../channel-navigation/solo-navigation-contract";
 import { repositoryFolders } from "../communities/repositories";
+import { communityDestination } from "../communities/destination";
+import type { CommunityReader } from "../communities/service";
 import { isBundledOwner } from "../../plugins/provenance";
 
 export type HostListedFile = Readonly<{ path: string; mtimeMs: number }>;
@@ -266,6 +268,45 @@ type McpEvent =
  * This permits token reuse after initialization. The handler must bind identity
  * itself and grant every client the same authority. Defaults to false. */
 export type HostMcpOptions = Readonly<{ sharedSession?: boolean }>;
+/** What a rejected gateway call carries. A call rejects on a non-2xx answer,
+ * a 2xx that isn't a JSON object, a redirect, a sign-in or proxy page, or a
+ * local failure. `status` and the gateway's `error` code are `null` when the
+ * gateway never answered with one. `current` is the gateway's revision when it
+ * reports one, as a `stale_revision` conflict does. A write was refused only
+ * when `status` is a 4xx and `code` is set. Any other rejection may have been
+ * applied, so retry it with the same `operation_id` and revision. A delete has
+ * no `operation_id` and a repeat delete returns 404, so after an uncertain
+ * delete, a 404 or the webhook's absence from `listIntegrations` means it's
+ * gone. */
+export type WebhookGatewayError = Error &
+  Readonly<{
+    status: number | null;
+    code: string | null;
+    current: number | null;
+  }>;
+export interface WebhookGatewayHost {
+  /** Gateway management origin from `relay`'s NIP-11 `webhook_gateway_api`, or null. */
+  discover(relay: string): Promise<string | null>;
+  /** Create a webhook and return its gateway-assigned ID and delivery URL. */
+  createIntegration(
+    relay: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  /** Update the integration at the given ID. */
+  putIntegration(
+    relay: string,
+    integrationId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  listIntegrations(
+    relay: string,
+    after?: string,
+  ): Promise<Record<string, unknown>>;
+  deleteIntegration(
+    relay: string,
+    integrationId: string,
+  ): Promise<Record<string, unknown>>;
+}
 export type HostRepositoryFolder = Readonly<{
   name: string;
   path: string;
@@ -413,6 +454,13 @@ export interface Host {
   /** Copies plain text as Buzz itself does: natively on macOS, where WebKit
    * often rejects `navigator.clipboard` writes. Needs no manifest grant. */
   writeClipboardText?: (text: string) => Promise<void>;
+  /** Present only on desktop, for a plugin whose manifest declares
+   * `host.webhookGateway`. `relay` names one of the user's communities by its
+   * `wss://` or `https://` origin; any other is refused here before a
+   * request, though the native command itself accepts any relay.
+   * Every call re-reads the gateway from its relay info and signs as the
+   * signed-in user. */
+  readonly webhookGateway?: WebhookGatewayHost | undefined;
 }
 
 /** File writes only bundled plugins get, through {@link bundledFileWrites};
@@ -534,6 +582,57 @@ export class HostService extends Service implements Host, HostFileWrites {
 
   writeClipboardText(text: string) {
     return writeClipboardText(text);
+  }
+
+  get webhookGateway(): WebhookGatewayHost | undefined {
+    const owner = this.ctx.pluginOwner;
+    if (!owner?.webhookGateway || !isTauri()) return undefined;
+    const reader = this.ctx.communityReader;
+    const call = <T>(
+      command: string,
+      { relay, ...args }: { relay: string } & Record<string, unknown>,
+    ) => {
+      const community = joinedCommunity(reader, relay);
+      if (!community)
+        return Promise.reject(
+          Object.assign(new Error("Not one of your communities"), {
+            status: null,
+            code: null,
+            current: null,
+          }),
+        );
+      return invoke<T>(command, {
+        id: owner.id,
+        revision: owner.revision,
+        relay: community,
+        ...args,
+      }).catch(gatewayFailure);
+    };
+    return {
+      discover: (relay) =>
+        call<string | null>("webhook_gateway_discover", { relay }),
+      createIntegration: (relay, body) =>
+        call<Record<string, unknown>>("webhook_gateway_create_integration", {
+          relay,
+          body,
+        }),
+      putIntegration: (relay, integrationId, body) =>
+        call<Record<string, unknown>>("webhook_gateway_put_integration", {
+          relay,
+          integrationId,
+          body,
+        }),
+      listIntegrations: (relay, after) =>
+        call<Record<string, unknown>>("webhook_gateway_list_integrations", {
+          relay,
+          after,
+        }),
+      deleteIntegration: (relay, integrationId) =>
+        call<Record<string, unknown>>("webhook_gateway_delete_integration", {
+          relay,
+          integrationId,
+        }),
+    };
   }
 
   async runCommand(id: string, input?: string): Promise<string | null> {
@@ -1434,6 +1533,53 @@ function decodeByteFrame(frame: unknown, maxBytes: number): HostByteResponse {
 /** A native command's failure, which arrives as its message, as an Error. */
 function rethrow(error: unknown): never {
   throw typeof error === "string" ? new Error(error) : error;
+}
+
+function joinedCommunity(
+  reader: CommunityReader | undefined,
+  relay: string,
+): string | undefined {
+  const url = destinationUrl(relay);
+  if (!url || !reader) return undefined;
+  return reader
+    .snapshot()
+    .memberships.some((membership) => destinationUrl(membership.id) === url)
+    ? url
+    : undefined;
+}
+
+function destinationUrl(value: string): string | undefined {
+  try {
+    return communityDestination(value).url;
+  } catch {
+    return undefined;
+  }
+}
+
+function gatewayFailure(error: unknown): never {
+  if (typeof error !== "object" || error === null || error instanceof Error) {
+    const failure =
+      error instanceof Error
+        ? error
+        : new Error(
+            typeof error === "string" ? error : "Webhook gateway failed",
+          );
+    throw Object.assign(failure, { status: null, code: null, current: null });
+  }
+  const { status, code, current, message } = error as Record<string, unknown>;
+  throw Object.assign(
+    new Error(typeof message === "string" ? message : "Webhook gateway failed"),
+    {
+      status: typeof status === "number" ? status : null,
+      code: typeof code === "string" ? code : null,
+      current:
+        typeof current === "number" &&
+        Number.isSafeInteger(current) &&
+        current >= 0
+          ? current
+          : null,
+    },
+  );
 }
 
 /** The reply to one HTTP body, which carries one message: MCP has no batches

@@ -193,6 +193,10 @@ test("expired QR refreshes automatically and leaving stops it", async ({
 
 test("pairing positions stay fixed across states", async ({ page, app }) => {
   await settings(page, app);
+  // Let the fixture's start() write its own QR before replacing it.
+  await expect(
+    page.getByAltText("Scan this QR code with Buzz on your phone"),
+  ).toBeVisible();
   for (const width of [1440, 800]) {
     await page.setViewportSize({ width, height: 1000 });
     await phone(page, { phase: "connecting" });

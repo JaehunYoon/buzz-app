@@ -86,6 +86,8 @@ async function readPermalink(page, app, messageId, joined = false) {
     await expect(followAction).toHaveCount(0);
   }
   await page.keyboard.press("Escape");
+  // Let the message menu close before the next one opens, so only one is up.
+  await expect(page.getByRole("menu")).toHaveCount(0);
   if (!joined) {
     await page
       .getByRole("button", { name: "Channel actions", exact: true })
@@ -95,6 +97,7 @@ async function readPermalink(page, app, messageId, joined = false) {
       page.getByRole("menuitem", { name: "View pinned messages", exact: true }),
     ).toHaveCount(0);
     await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
   }
 }
 
