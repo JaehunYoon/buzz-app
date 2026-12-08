@@ -25,6 +25,7 @@ import { localAgentsFixture } from "../../features/agents/local-testing";
 import { BestieConversationContext } from "./bestie-context";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "../../features/relay/session";
+import { personKey } from "../../features/search/people-rank";
 import type { ChannelList } from "../../features/relay/contracts";
 import { eventDto, type RelayEvent } from "../../features/relay/events";
 import type { VerifiedProfileSink } from "../../features/relay/verified-profile";
@@ -9195,7 +9196,7 @@ it("lists people and your DMs with them as one People list, closest and most rec
   }
 });
 
-it("keeps a DM with an archived person findable, marked Archived, after live people and never a remembered pick", async () => {
+it("keeps a DM with an archived person findable, marked Archived, after live people and never a remembered pick, offline or not", async () => {
   const relay = keypair(),
     viewer = keypair(),
     live = keypair(),
@@ -9227,10 +9228,11 @@ it("keeps a DM with an archived person findable, marked Archived, after live peo
   const base = t.session.channels.list();
   const list = { ...base, channels: [...base.channels, goneDm] };
   const known = { status: "ready" as const, archived: [gone.pubkey] };
+  const ensure = vi.fn(async () => {});
   const session = {
     ...t.session,
     channels: { ...t.session.channels, list: () => list },
-    archives: { ...t.session.archives, snapshot: () => known },
+    archives: { ...t.session.archives, snapshot: () => known, ensure },
   } as typeof t.session;
   const open = vi.fn();
   const props = {
@@ -9247,18 +9249,61 @@ it("keeps a DM with an archived person findable, marked Archived, after live peo
     );
   try {
     await owner.session.profiles.ensure([live.pubkey, gone.pubkey]);
-    // A pick of the archived DM neither leads nor earns "You picked this before".
-    recordChoice("people-picks", "sam", "channel:dm-gone");
-    render(<SearchResults {...props} usageScope="people-picks" query="sam" />);
-    await waitFor(() =>
-      expect(rows().map((row) => row.textContent)).toEqual([
-        expect.stringMatching(/Sam Live.*Start a direct message$/),
-        expect.stringMatching(/Sam Gone.*Archived$/),
-      ]),
+    // A newer pick of the archived DM neither leads nor shadows an older
+    // live pick, and opening the archived DM records no pick.
+    recordChoice("people-picks", "sa", personKey(live.pubkey));
+    recordChoice("people-picks", "s", "channel:dm-gone");
+    const search = (query: string) => (
+      <SearchResults {...props} usageScope="people-picks" query={query} />
     );
-    expect(screen.queryByText(/You picked this before/)).toBeNull();
+    const expectLiveFirst = () =>
+      waitFor(() => {
+        expect(rows().map((row) => row.textContent)).toEqual([
+          expect.stringMatching(/Sam Live.*Start a direct message$/),
+          expect.stringMatching(/Sam Gone.*Archived$/),
+        ]);
+        // The group's reason describes its first row, the live pick.
+        expect(
+          within(screen.getByRole("group", { name: "People" })).getByText(
+            /You picked this before/,
+          ),
+        ).toBeInTheDocument();
+      });
+    const mounted = render(search("sam"));
+    await expectLiveFirst();
+    // Opened under the live pick's text, it would replace that pick.
+    mounted.rerender(search("sa"));
+    await expectLiveFirst();
     fireEvent.click(rows()[1] as HTMLElement);
     expect(open).toHaveBeenCalledWith("dm-gone");
+    mounted.unmount();
+    render(search("sam"));
+    await expectLiveFirst();
+    cleanup();
+    // Blank suggestions read the archive list and mark the DM too.
+    ensure.mockClear();
+    render(search(""));
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole("option", { name: /Sam Gone/ })
+          .map((row) => row.textContent),
+      ).not.toHaveLength(0),
+    );
+    for (const row of screen.getAllByRole("option", { name: /Sam Gone/ }))
+      expect(row).toHaveTextContent(/Archived$/);
+    expect(ensure).toHaveBeenCalled();
+    cleanup();
+    // Offline, nothing reads the archive list.
+    ensure.mockClear();
+    render(
+      <SearchResults
+        {...props}
+        query=""
+        offline={<p>Only saved conversations are searched.</p>}
+      />,
+    );
+    expect(ensure).not.toHaveBeenCalled();
   } finally {
     localStorage.clear();
     cleanup();

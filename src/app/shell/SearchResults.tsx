@@ -1012,7 +1012,9 @@ export function SearchResults({
   // Blank suggestions label DMs with archived people too.
   useMentionArchives(
     session,
-    (showAuthorPicker && !offline) || peopleActive || !query.trim(),
+    open !== false &&
+      !offline &&
+      (showAuthorPicker || peopleActive || (!scopedChannelId && !query.trim())),
   );
   // People labels come from one names scope built each render.
   useNamesRevision(session.names, peopleActive || showAuthorPicker);
@@ -1325,12 +1327,14 @@ export function SearchResults({
   const remember = () => {
     if (usageScope && query.trim()) recordRecentSearch(usageScope, query);
   };
-  const choose = (key: string, run: () => void) => () => {
-    if (usageScope) recordChoice(usageScope, needle, key);
-    remember();
-    cancelPersonOpen(key);
-    run();
-  };
+  const choose =
+    (key: string, run: () => void, record = true) =>
+    () => {
+      if (usageScope && record) recordChoice(usageScope, needle, key);
+      remember();
+      cancelPersonOpen(key);
+      run();
+    };
   const messageableAgents = new Map(
     agents.identities
       .filter(canMessageAgent)
@@ -1601,7 +1605,10 @@ export function SearchResults({
     channel.participants?.length === 1
       ? newChats.get(channel.participants[0] ?? "")
       : undefined;
+  // A DM with an archived person is never exact and never lifted by usage.
   const dmRank = (channel: ChannelSummary) => {
+    if (archivedDm(channel))
+      return (conversationRank(channel) ?? MatchRank.inOrder + 1) + 0.5;
     const agent = dmAgent(channel);
     return Math.max(
       channelRank(channel),
@@ -1850,7 +1857,12 @@ export function SearchResults({
         channelId: channel.id,
         about: channel.description,
       },
-      run: choose(key, () => openConversation(channel.id)),
+      // A pick of an archived DM would replace a live pick for this text.
+      run: choose(
+        key,
+        () => openConversation(channel.id),
+        !archivedDm(channel),
+      ),
       ...unreadBadge(channel),
     };
   };
