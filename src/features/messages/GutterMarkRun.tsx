@@ -91,6 +91,7 @@ export function GutterMarkRun({
   const trayId = useId();
   const previewAction = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
+  const focusAfterCollapse = useRef(false);
   const name = (row: ChannelMessage) =>
     resolveName(
       row.authorId,
@@ -206,13 +207,34 @@ export function GutterMarkRun({
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [compact, sides, previousId, nextId, expanded]);
+  useLayoutEffect(() => {
+    if (expanded || !focusAfterCollapse.current) return;
+    // Closing remeasures the seam's gap. Restore against its committed place,
+    // after that layout update, so a later gap change cannot clip the mark.
+    const frame = requestAnimationFrame(() => {
+      focusAfterCollapse.current = false;
+      const target = opener.current?.isConnected
+        ? opener.current
+        : root.current?.querySelector<HTMLButtonElement>("[data-gutter-side]");
+      target?.focus({ preventScroll: true });
+      const viewport = target
+        ?.closest("[data-message-scroller]")
+        ?.getBoundingClientRect();
+      const bounds = target?.getBoundingClientRect();
+      if (
+        target &&
+        viewport &&
+        bounds &&
+        (bounds.top < viewport.top || bounds.bottom > viewport.bottom)
+      )
+        target.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   const collapse = () => {
+    focusAfterCollapse.current = true;
     setPreview(undefined);
     onToggle();
-    const target = opener.current?.isConnected
-      ? opener.current
-      : root.current?.querySelector<HTMLButtonElement>("[data-gutter-side]");
-    target?.focus({ preventScroll: true });
   };
   const first = rows[0],
     last = rows.at(-1);

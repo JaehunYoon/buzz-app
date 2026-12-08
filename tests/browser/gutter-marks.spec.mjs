@@ -148,6 +148,8 @@ for (const density of ["default", "compact"]) {
         await expect(
           history.getByRole("button", { name: /^Thread by/ }),
         ).toHaveCount(0);
+        await expect(mark).toBeFocused();
+        await expect(mark).toBeInViewport({ ratio: 1 });
         await page.screenshot({
           path: testInfo.outputPath(`gutter-${density}-${width}.png`),
         });
@@ -169,10 +171,8 @@ for (const density of ["default", "compact"]) {
       await second.press("Escape");
       await expect(second).toHaveCount(0);
       await virtuaIdle(page, history);
-      // The jump targeted an inner row. Return to the collapsed run's mark
-      // before hovering; hoverRow deliberately never scrolls its target.
-      await marks.first().scrollIntoViewIfNeeded();
-      await virtuaIdle(page, history);
+      await expect(marks.first()).toBeFocused();
+      await expect(marks.first()).toBeInViewport({ ratio: 1 });
       await hoverRow(page, marks.first(), history);
       await marks.first().click();
       await history
