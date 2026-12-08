@@ -47,6 +47,10 @@ export type PluginManifest = Readonly<{
       }>;
     }>[];
     networkOrigins?: readonly string[];
+    /** Sign explicitly opted-in HTTP requests as the user (desktop only).
+     * Exact canonical HTTPS origins, each also declared in networkOrigins.
+     * Ordinary network access never grants signing authority. */
+    nip98Origins?: readonly string[];
     /** Separate authority access; ordinary HTTPS grants never authorize a session. */
     federatedIdentity?: Readonly<{
       authority: string;

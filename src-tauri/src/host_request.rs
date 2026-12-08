@@ -134,7 +134,7 @@ pub(crate) fn plugin_host_call_context<R: tauri::Runtime>(
     calls.context(webview.label())
 }
 
-use crate::{with_manager, PluginManager};
+use crate::{identity::IdentityHost, with_manager, PluginManager};
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -159,6 +159,13 @@ pub(crate) struct HostRequest {
     headers: BTreeMap<String, String>,
     body: Option<String>,
     timeout_ms: Option<u64>,
+    auth: Option<HostAuth>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HostAuth {
+    Nip98,
 }
 
 impl HostRequest {
@@ -175,6 +182,10 @@ impl HostRequest {
                 },
                 self.body.as_deref().unwrap_or_default().as_bytes(),
                 timeout.as_bytes(),
+                match self.auth {
+                    None => b"none".as_slice(),
+                    Some(HostAuth::Nip98) => b"nip98".as_slice(),
+                },
             ]
             .into_iter()
             .chain(
@@ -230,10 +241,12 @@ pub(crate) struct HostResponse {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn plugin_host_request<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     calls: tauri::State<'_, HostCalls>,
     manager: tauri::State<'_, PluginManager>,
+    identity: tauri::State<'_, IdentityHost>,
     id: String,
     revision: String,
     request: HostRequest,
@@ -251,6 +264,13 @@ pub(crate) async fn plugin_host_request<R: tauri::Runtime>(
         if !allows_origin(&grants, &url) {
             return Err("Host request origin is not declared".into());
         }
+        if request.auth.is_some()
+            && !grants
+                .nip98_origins
+                .contains(&url.origin().ascii_serialization())
+        {
+            return Err("NIP-98 signing origin is not declared".into());
+        }
         if let Some(once) = &once {
             if request.method != "POST" {
                 return Err("Protected requests require POST".into());
@@ -264,7 +284,15 @@ pub(crate) async fn plugin_host_request<R: tauri::Runtime>(
                 request.fingerprint(),
             )?;
         }
-        send_request_with_policy(url, method, headers, request.body, deadline, once.is_some()).await
+        let outgoing = plugin_request_builder(
+            &identity,
+            request,
+            (url, method, headers),
+            deadline,
+            once.is_some(),
+        )
+        .await?;
+        read_response(outgoing).await
     };
     tokio::time::timeout(deadline, operation)
         .await
@@ -337,6 +365,7 @@ fn validate_byte_upload(upload: &ByteUpload, bytes: &[u8]) -> Result<reqwest::Ur
         headers: BTreeMap::new(),
         body: None,
         timeout_ms: None,
+        auth: None,
     })?;
     Ok(url)
 }
@@ -470,6 +499,7 @@ pub(crate) async fn plugin_host_post_bytes(
         headers: post.headers,
         body: None,
         timeout_ms: post.timeout_ms,
+        auth: None,
     })?;
     let end = entered + deadline;
     let operation = async {
@@ -535,6 +565,7 @@ pub(crate) async fn plugin_host_request_bytes(
         headers: BTreeMap::new(),
         body: None,
         timeout_ms: Some(timeout),
+        auth: None,
     })?;
     let end = entered + Duration::from_millis(timeout);
     let operation = async {
@@ -588,6 +619,7 @@ pub(crate) async fn plugin_host_read_page(
         headers: BTreeMap::new(),
         body: None,
         timeout_ms: Some(timeout),
+        auth: None,
     })?;
     let end = tokio::time::Instant::now() + Duration::from_millis(timeout);
     let operation = async {
@@ -690,6 +722,7 @@ pub(crate) async fn plugin_host_upload(
         headers: upload.headers.clone(),
         body: None,
         timeout_ms: None,
+        auth: None,
     })?;
     let operation = async {
         let grants = with_manager(manager, move |manager| manager.host_grants(&id, &revision))
@@ -873,6 +906,9 @@ fn validate_request(
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return Err("Host requests require HTTPS without URL credentials".into());
     }
+    if request.auth.is_some() && url.fragment().is_some() {
+        return Err("NIP-98 request URLs must not contain a fragment".into());
+    }
     let method = match request.method.as_str() {
         "GET" => reqwest::Method::GET,
         "HEAD" => reqwest::Method::HEAD,
@@ -923,7 +959,45 @@ fn validate_request(
         let value = HeaderValue::from_str(value).map_err(|_| "Invalid host request header")?;
         headers.insert(name, value);
     }
+    if request.auth.is_some() && headers.contains_key(reqwest::header::AUTHORIZATION) {
+        return Err("NIP-98 requests must not supply an Authorization header".into());
+    }
     Ok((url, method, headers))
+}
+
+/// The final native HTTP request. Authentication is never returned across IPC.
+async fn plugin_request_builder(
+    identity: &IdentityHost,
+    input: HostRequest,
+    (url, method, mut headers): (reqwest::Url, reqwest::Method, HeaderMap),
+    deadline: Duration,
+    protected: bool,
+) -> Result<reqwest::RequestBuilder, String> {
+    let signed = input.auth.is_some();
+    if signed {
+        let signer = identity.viewer().await?;
+        let auth = crate::relay_admin::sign_nip98(
+            identity,
+            &signer,
+            method.as_str(),
+            &url,
+            input.body.as_deref().unwrap_or_default().as_bytes(),
+        )
+        .await?;
+        let mut auth =
+            HeaderValue::from_str(&auth).map_err(|_| "Could not encode authentication")?;
+        auth.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, auth);
+    }
+    // Signed calls are not transparently retried, even outside requestOnce.
+    let mut request = client(protected || signed)?
+        .request(method, url)
+        .headers(headers)
+        .timeout(deadline);
+    if let Some(body) = input.body {
+        request = request.body(body);
+    }
+    Ok(request)
 }
 
 pub(crate) async fn send_request(
@@ -1105,6 +1179,7 @@ mod tests {
             headers: BTreeMap::new(),
             body: Some("{}".into()),
             timeout_ms: None,
+            auth: None,
         }
     }
 
@@ -1415,6 +1490,10 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "host_request/nip98_tests.rs"]
+mod nip98_tests;
 
 #[cfg(test)]
 mod replay_tests;

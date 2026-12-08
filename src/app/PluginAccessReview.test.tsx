@@ -392,6 +392,32 @@ it("shows no webhook gateway access when it isn't declared", () => {
   ).toBeNull();
 });
 
+it("reviews NIP-98 signing separately from network access and detects added signing", async () => {
+  const origin = "https://api.example.com";
+  const unsigned: PluginManifest = {
+    ...manifest(false),
+    host: { networkOrigins: [origin] },
+  };
+  const signed: PluginManifest = {
+    ...unsigned,
+    host: { ...unsigned.host, nip98Origins: [origin] },
+  };
+  expect(pluginAccessIncreases(signed, unsigned)).toBe(true);
+  expect(pluginAccessIncreases(unsigned, signed)).toBe(false);
+  render(<PluginAccessReview manifest={signed} previousManifest={unsigned} />);
+  const added = screen.getByRole("region", { name: "Added declarations" });
+  fireEvent.click(
+    within(added).getByRole("button", { name: /Sign requests as you/ }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", {
+        name: `NIP-98 signing ${origin} details`,
+      }),
+    ).toBeVisible(),
+  );
+});
+
 const copy = (
   managed?: NonNullable<
     NonNullable<

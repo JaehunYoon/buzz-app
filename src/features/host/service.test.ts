@@ -798,6 +798,48 @@ async function oncePlugin() {
   return { root, host, fiber };
 }
 
+it("passes explicit NIP-98 mode only to native IPC and refuses web dispatch without fallback", async () => {
+  const { fiber, host } = await oncePlugin();
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "plugin_host_call_context" ? onceContext : onceReply,
+  );
+  const signed = { ...onceInput, auth: "nip98" as const };
+  try {
+    await host.request(signed);
+    await host.requestOnce?.(signed, { callId });
+    const requests = vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "plugin_host_request");
+    expect(requests.map(([, body]) => body)).toEqual([
+      { id: "example.plugin", revision: "abc", request: signed },
+      {
+        id: "example.plugin",
+        revision: "abc",
+        request: signed,
+        once: {
+          ...onceContext,
+          activation: expect.any(String),
+          callId,
+        },
+      },
+    ]);
+    vi.mocked(isTauri).mockReturnValue(false);
+    await expect(host.request(signed)).rejects.toThrow(
+      "installed desktop plugin",
+    );
+    await expect(host.requestOnce?.(signed, { callId })).rejects.toThrow(
+      "installed desktop plugin",
+    );
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([name]) => name === "plugin_host_request"),
+    ).toHaveLength(2);
+  } finally {
+    await fiber.dispose();
+  }
+});
+
 it("passes recorded POST identity unchanged, shares context only within its calling fiber and never retries", async () => {
   const first = await oncePlugin();
   const second = await oncePlugin();

@@ -100,6 +100,9 @@ pub struct HostGrants {
     pub commands: Vec<HostCommand>,
     #[serde(default)]
     pub network_origins: Vec<String>,
+    /// Separate permission to sign HTTP requests as the user, at exact network origins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nip98_origins: Vec<String>,
     /// Programs the plugin may start as long-lived processes. Unlike a command,
     /// a process takes stdin and the caller appends its own arguments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -413,6 +416,7 @@ impl Manifest {
                 || host.agent_prompt_sections.len() > 16
                 || host.commands.len() > 16
                 || host.network_origins.len() > 16
+                || host.nip98_origins.len() > 16
                 || host.processes.len() > 16
                 || host.private_folders.len() > 16
             {
@@ -552,6 +556,16 @@ impl Manifest {
                     || !origins.insert(origin)
                 {
                     return Err("Invalid HTTPS origin declaration".into());
+                }
+            }
+            let mut signing_origins = std::collections::HashSet::new();
+            for origin in &host.nip98_origins {
+                // Membership also requires the canonical HTTPS origin validation above.
+                if !origins.contains(origin)
+                    || origin.contains('*')
+                    || !signing_origins.insert(origin)
+                {
+                    return Err("NIP-98 signing requires distinct exact HTTPS origins also declared in networkOrigins".into());
                 }
             }
         }
@@ -911,22 +925,24 @@ fn is_reserved(id: &str) -> bool {
         || is_org_bundled(id)
 }
 
-fn manifest_without_min_buzz_version<S: serde::Serializer>(
+fn registry_manifest<S: serde::Serializer>(
     manifest: &Manifest,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    Manifest {
-        min_buzz_version: None,
-        ..manifest.clone()
+    let mut cached = manifest.clone();
+    cached.min_buzz_version = None;
+    if let Some(host) = &mut cached.host {
+        host.nip98_origins.clear();
     }
-    .serialize(serializer)
+    cached.serialize(serializer)
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
-    /// Saved without `minBuzzVersion`: a Buzz from before the field rejects the
-    /// whole registry over an unknown key, and the gate reads it from the artifact.
-    #[serde(serialize_with = "manifest_without_min_buzz_version")]
+    /// Older strict readers must still open this shared registry. New manifest
+    /// fields live in the artifact and revision-scoped display metadata instead.
+    /// Signing authority is always read from the verified artifact, never this cache.
+    #[serde(serialize_with = "registry_manifest")]
     manifest: Manifest,
     current: String,
     #[serde(default)]
@@ -1581,7 +1597,7 @@ impl Manager {
             .join(id)
             .join(format!("{revision}.min-buzz-version"))
     }
-    fn save_min_buzz_version(&self, manifest: &Manifest, revision: &str) -> Result<()> {
+    fn save_manifest_metadata(&self, manifest: &Manifest, revision: &str) -> Result<()> {
         // An artifact's revision is its hash, so an existing file is already right.
         match &manifest.min_buzz_version {
             Some(version) => atomic_write(
@@ -1589,7 +1605,65 @@ impl Manager {
                 version.as_bytes(),
             ),
             None => Ok(()),
+        }?;
+        self.save_nip98_origins(manifest, revision)
+    }
+    fn nip98_origins_path(&self, id: &str, revision: &str) -> PathBuf {
+        self.root
+            .join("artifacts")
+            .join(id)
+            .join(format!("{revision}.nip98-origins"))
+    }
+    fn save_nip98_origins(&self, manifest: &Manifest, revision: &str) -> Result<()> {
+        let origins = manifest
+            .host
+            .as_ref()
+            .map(|host| host.nip98_origins.as_slice())
+            .unwrap_or_default();
+        // Write even an empty list: absence means unknown, not absence of authority.
+        atomic_write(
+            &self.nip98_origins_path(&manifest.id, revision),
+            &serde_json::to_vec(origins).map_err(err)?,
+        )
+    }
+    fn restore_nip98_origins(
+        &self,
+        manifest: &mut Manifest,
+        revision: &str,
+        signature: Option<&Event>,
+    ) -> Result<()> {
+        let cached = read_limited(&self.nip98_origins_path(&manifest.id, revision))
+            .and_then(|text| serde_json::from_str::<Vec<String>>(&text).map_err(err))
+            .and_then(|origins| {
+                let mut candidate = manifest.clone();
+                candidate
+                    .host
+                    .get_or_insert_with(HostGrants::default)
+                    .nip98_origins = origins.clone();
+                candidate.validate()?;
+                Ok(origins)
+            });
+        let origins = match cached {
+            Ok(origins) => origins,
+            Err(_) => {
+                // A missing/corrupt cache must not hide a grant. Verify the artifact
+                // and repair metadata best-effort; metadata never authorizes signing.
+                let artifact = self.artifact(&manifest.id, revision, signature)?;
+                let _ = self.save_nip98_origins(&artifact.manifest, revision);
+                artifact
+                    .manifest
+                    .host
+                    .map(|host| host.nip98_origins)
+                    .unwrap_or_default()
+            }
+        };
+        if !origins.is_empty() || manifest.host.is_some() {
+            manifest
+                .host
+                .get_or_insert_with(HostGrants::default)
+                .nip98_origins = origins;
         }
+        Ok(())
     }
     fn saved_min_buzz_version(&self, id: &str, revision: &str) -> Option<String> {
         fs::read_to_string(self.min_buzz_version_path(id, revision))
@@ -1682,10 +1756,19 @@ impl Manager {
             } else {
                 None
             };
-            let manifest = Manifest {
+            let mut manifest = Manifest {
                 min_buzz_version: self.saved_min_buzz_version(&id, &p.current),
                 ..p.manifest
             };
+            if error.is_none() {
+                if let Err(reason) = self.restore_nip98_origins(
+                    &mut manifest,
+                    &p.current,
+                    p.current_signature.as_ref(),
+                ) {
+                    error = Some(reason);
+                }
+            }
             plugins.push(PluginInfo {
                 manifest,
                 source: "external",
@@ -1777,7 +1860,7 @@ impl Manager {
             }
         });
         atomic_write(&self.artifact_path(&manifest.id, &revision), bytes)?;
-        self.save_min_buzz_version(&manifest, &revision)?;
+        self.save_manifest_metadata(&manifest, &revision)?;
         registry.installed.insert(
             manifest.id.clone(),
             Installed {
@@ -1920,7 +2003,10 @@ impl Manager {
                 plugin.current.clone(),
                 source,
                 plugin.manifest.id.clone(),
-                plugin.manifest.host.clone().unwrap_or_default(),
+                self.artifact(id, &plugin.current, plugin.current_signature.as_ref())?
+                    .manifest
+                    .host
+                    .unwrap_or_default(),
             )
         };
         let release = prepare_reload_artifact(&snapshot.1)?;
@@ -1974,7 +2060,7 @@ impl Manager {
                 plugin.current_signature.clone()
             };
             atomic_write(&self.artifact_path(&manifest.id, &revision), &release.bytes)?;
-            self.save_min_buzz_version(&manifest, &revision)?;
+            self.save_manifest_metadata(&manifest, &revision)?;
             plugin.manifest = manifest;
             plugin.current = revision;
             plugin.current_signature = release.signature;
@@ -3167,6 +3253,153 @@ mod tests {
                 "Only a bundled plugin can write files or name private folders"
             );
         }
+    }
+
+    #[test]
+    fn nip98_origins_are_separate_exact_network_origin_grants() {
+        let check = |host: serde_json::Value| {
+            serde_json::from_value::<Manifest>(serde_json::json!({
+                "id": "example.metrics", "name": "Metrics", "apiVersion": 1,
+                "host": host
+            }))
+            .unwrap()
+            .validate()
+        };
+        let origin = "https://api.example.com";
+        assert!(check(serde_json::json!({"networkOrigins": [origin]})).is_ok());
+        assert!(
+            check(serde_json::json!({"networkOrigins": [origin], "nip98Origins": [origin]}))
+                .is_ok()
+        );
+        for invalid in [
+            "http://api.example.com",
+            "https://other.example.com",
+            "https://*.example.com",
+            "https://api.example.com/path",
+            "https://user@api.example.com",
+            "https://api.example.com#fragment",
+            "https://api.example.com?query",
+            "https://api.example.com:443",
+        ] {
+            assert!(
+                check(serde_json::json!({
+                    "networkOrigins": [origin], "nip98Origins": [invalid]
+                }))
+                .is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(check(serde_json::json!({"nip98Origins": [origin]})).is_err());
+        assert!(check(serde_json::json!({
+            "networkOrigins": [origin], "nip98Origins": [origin, origin]
+        }))
+        .is_err());
+        assert!(check(serde_json::json!({
+            "networkOrigins": ["https://*.example.com"],
+            "nip98Origins": ["https://*.example.com"]
+        }))
+        .is_err());
+        let legacy: super::HostGrants = serde_json::from_value(serde_json::json!({
+            "networkOrigins": [origin]
+        }))
+        .unwrap();
+        assert!(legacy.nip98_origins.is_empty());
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("nip98Origins")
+            .is_none());
+    }
+
+    #[test]
+    fn nip98_grants_survive_restart_and_legacy_registry_writes_without_poisoning_the_cache() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct LegacyHost {
+            commands: Vec<serde_json::Value>,
+            network_origins: Vec<String>,
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().join("data")), "test", false).unwrap();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        let origin = "https://api.example.com";
+        let write = |signed: bool| {
+            let mut host = serde_json::json!({"networkOrigins": [origin]});
+            if signed {
+                host["nip98Origins"] = serde_json::json!([origin]);
+            }
+            fs::write(
+                source.join("manifest.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "id": "example.page", "name": "Example", "apiVersion": 1, "host": host
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            sign_source(&source);
+        };
+        write(false);
+        manager.install(&source).unwrap();
+        manager.change("enable", "example.page").unwrap();
+        write(true);
+        manager.install(&source).unwrap();
+        let registry_path = manager.storage_root().join("registry.json");
+        let mut registry: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+        // This is the old reader's strict HostGrants shape for this fixture's grants.
+        let legacy: LegacyHost = serde_json::from_value(
+            registry["installed"]["example.page"]["manifest"]["host"].clone(),
+        )
+        .expect("a new signing grant must not make an older app reject the registry");
+        assert!(legacy.commands.is_empty());
+        assert_eq!(legacy.network_origins, [origin]);
+        let revision = plugin_info(&manager).revision;
+        let metadata = manager.nip98_origins_path("example.page", &revision);
+        fs::remove_file(&metadata).unwrap();
+        assert_eq!(
+            plugin_info(&manager).manifest.host.unwrap().nip98_origins,
+            [origin]
+        );
+        assert!(metadata.exists());
+        fs::write(&metadata, b"not JSON").unwrap();
+        assert_eq!(
+            plugin_info(&manager).manifest.host.unwrap().nip98_origins,
+            [origin]
+        );
+        // An older app's ordinary write preserves the artifact and its separate metadata.
+        registry["installed"]["example.page"]["enabled"] = false.into();
+        fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+        // Unchanged grants are compared with the artifact, not the stripped registry.
+        manager.reload("example.page").unwrap();
+        fs::remove_dir_all(&source).unwrap();
+        let reopened = Manager::open(Some(temp.path().join("data")), "test", false).unwrap();
+        let info = plugin_info(&reopened);
+        assert!(!info.enabled);
+        assert_eq!(info.manifest.host.unwrap().nip98_origins, [origin]);
+        reopened.change("enable", "example.page").unwrap();
+        let info = plugin_info(&reopened);
+        assert_eq!(
+            reopened
+                .host_grants("example.page", &info.revision)
+                .unwrap()
+                .nip98_origins,
+            [origin]
+        );
+        reopened.change("rollback", "example.page").unwrap();
+        let info = plugin_info(&reopened);
+        assert!(info
+            .manifest
+            .host
+            .as_ref()
+            .unwrap()
+            .nip98_origins
+            .is_empty());
+        assert!(reopened
+            .host_grants("example.page", &info.revision)
+            .unwrap()
+            .nip98_origins
+            .is_empty());
     }
 
     #[test]

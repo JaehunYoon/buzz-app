@@ -549,40 +549,44 @@ mod tests {
 
     #[test]
     fn updates_to_the_pin_only_while_access_and_publisher_stay_the_same() {
-        let fixture = Fixture::new();
-        let v1 = fixture.artifact("example.one", "export function apply() {} // 1", "");
-        fixture.policy(&[("example.one", &v1, AUTO)]);
-        fixture.apply(&fixture.manager());
-        let manager = fixture.manager();
-        manager.change("disable", "example.one").unwrap();
+        for (access, changed) in [
+            ("", r#","host":{"files":true}"#),
+            (
+                r#","host":{"networkOrigins":["https://one.test","https://two.test"],"nip98Origins":["https://one.test"]}"#,
+                r#","host":{"networkOrigins":["https://one.test","https://two.test"],"nip98Origins":["https://two.test"]}"#,
+            ),
+        ] {
+            let fixture = Fixture::new();
+            let v1 = fixture.artifact("example.one", "export function apply() {} // 1", access);
+            fixture.policy(&[("example.one", &v1, AUTO)]);
+            fixture.apply(&fixture.manager());
+            let manager = fixture.manager();
+            manager.change("disable", "example.one").unwrap();
 
-        let v2 = fixture.artifact("example.one", "export function apply() {} // 2", "");
-        fixture.policy(&[("example.one", &v2, AUTO)]);
-        let changes = fixture.apply(&manager);
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].action, Action::Updated);
-        let updated = info(&manager, "example.one").unwrap();
-        assert_eq!(updated.revision, v2.1);
-        assert!(!updated.enabled, "an update keeps the enabled state");
+            let v2 = fixture.artifact("example.one", "export function apply() {} // 2", access);
+            fixture.policy(&[("example.one", &v2, AUTO)]);
+            let changes = fixture.apply(&manager);
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].action, Action::Updated);
+            let updated = info(&manager, "example.one").unwrap();
+            assert_eq!(updated.revision, v2.1);
+            assert!(!updated.enabled, "an update keeps the enabled state");
 
-        let wider = fixture.artifact(
-            "example.one",
-            "export function apply() {} // 3",
-            r#","host":{"files":true}"#,
-        );
-        fixture.policy(&[("example.one", &wider, AUTO)]);
-        assert!(fixture.apply(&manager).is_empty());
-        assert_eq!(info(&manager, "example.one").unwrap().revision, v2.1);
-        let catalog = manager.catalog().unwrap();
-        let Managed::Ready { plugins, .. } = manager.managed(&catalog) else {
-            panic!("expected a usable policy");
-        };
-        assert_eq!(plugins[0].state, ManagedState::Outdated, "left for review");
-        assert!(!due(
-            &manager.automatic,
-            &manager.managed(&catalog),
-            &catalog
-        ));
+            let wider = fixture.artifact("example.one", "export function apply() {} // 3", changed);
+            fixture.policy(&[("example.one", &wider, AUTO)]);
+            assert!(fixture.apply(&manager).is_empty());
+            assert_eq!(info(&manager, "example.one").unwrap().revision, v2.1);
+            let catalog = manager.catalog().unwrap();
+            let Managed::Ready { plugins, .. } = manager.managed(&catalog) else {
+                panic!("expected a usable policy");
+            };
+            assert_eq!(plugins[0].state, ManagedState::Outdated, "left for review");
+            assert!(!due(
+                &manager.automatic,
+                &manager.managed(&catalog),
+                &catalog
+            ));
+        }
     }
 
     #[test]

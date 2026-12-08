@@ -131,6 +131,16 @@ function hostDeclarations(
       icon: GlobeIcon,
       details: <code className={styles.sourcePath}>{origin}</code>,
     })),
+    ...(manifest.host?.nip98Origins ?? []).map((origin) => ({
+      key: `nip98:${origin}`,
+      signature: `NIP-98 signing: ${origin}`,
+      title: "NIP-98 signing:",
+      name: `NIP-98 signing ${origin}`,
+      label: `Sign requests as you to ${origin}`,
+      hint: "The plugin can ask Buzz to prove your Nostr identity to this server. Ordinary network access does not include signing.",
+      icon: GlobeIcon,
+      details: <code className={styles.sourcePath}>{origin}</code>,
+    })),
     ...(manifest.host?.publicImages
       ? [
           {

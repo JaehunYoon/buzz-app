@@ -61,6 +61,9 @@ export type HostRequest = Readonly<{
   body?: string;
   /** Native deadline in milliseconds, 1–180000. Defaults to 30000. */
   timeoutMs?: number;
+  /** Explicit native NIP-98 signing as the user; requires host.nip98Origins
+   * as well as networkOrigins. Never falls back to unsigned. */
+  auth?: "nip98";
 }>;
 /** A multipart POST of one local `.tar.gz` file in the home directory, with
  * text fields beside it, to an origin the plugin declares. */

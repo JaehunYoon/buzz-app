@@ -25,6 +25,7 @@ fn input() -> HostRequest {
         headers: BTreeMap::new(),
         body: Some("{}".into()),
         timeout_ms: Some(1000),
+        auth: None,
     }
 }
 fn ipc(
@@ -58,6 +59,9 @@ impl App {
         Self::with_host(serde_json::json!({"networkOrigins":[origin]}))
     }
     fn with_host(host: serde_json::Value) -> Self {
+        Self::with_identity(host, IdentityHost::fixture())
+    }
+    fn with_identity(host: serde_json::Value, identity: IdentityHost) -> Self {
         let root = tempfile::tempdir().unwrap();
         let manager =
             buzzodz_plugins::Manager::open(Some(root.path().join("data")), "test", false).unwrap();
@@ -87,6 +91,7 @@ impl App {
         let app = mock_builder()
             .manage(PluginManager(Ok(manager)))
             .manage(HostCalls::default())
+            .manage(identity)
             .manage(crate::agent_env::AgentEnvs::new())
             .manage(crate::claude_key::ClaudeKey::new())
             .invoke_handler(crate::commands())
@@ -110,6 +115,86 @@ impl App {
         }
         body
     }
+}
+
+#[test]
+fn nip98_ipc_requires_its_own_current_origin_grant_and_rejects_caller_auth() {
+    for signing in [
+        serde_json::json!([]),
+        serde_json::json!(["https://other.test"]),
+    ] {
+        let fixture = App::with_host(serde_json::json!({
+            "networkOrigins": ["https://example.test", "https://other.test"],
+            "nip98Origins": signing
+        }));
+        let mut body = fixture.body("https://example.test/submit", None);
+        body["request"]["auth"] = "nip98".into();
+        assert!(ipc(&fixture.view, "plugin_host_request", body)
+            .unwrap_err()
+            .contains("NIP-98 signing origin is not declared"));
+    }
+    let fixture = App::with_host(serde_json::json!({
+        "networkOrigins": ["https://example.test"],
+        "nip98Origins": ["https://example.test"]
+    }));
+    for name in ["Authorization", "aUtHoRiZaTiOn"] {
+        let mut body = fixture.body("https://example.test/submit", None);
+        body["request"]["auth"] = "nip98".into();
+        body["request"]["headers"] = serde_json::json!({name: "Bearer caller"});
+        assert!(ipc(&fixture.view, "plugin_host_request", body)
+            .unwrap_err()
+            .contains("must not supply an Authorization"));
+    }
+    let mut body = fixture.body("https://example.test/submit", None);
+    body["request"]["auth"] = "unsupported".into();
+    assert!(ipc(&fixture.view, "plugin_host_request", body)
+        .unwrap_err()
+        .contains("unknown variant"));
+    let mut body = fixture.body("https://example.test/submit", None);
+    body["request"]["auth"] = "nip98".into();
+    fixture
+        .app
+        .state::<PluginManager>()
+        .0
+        .as_ref()
+        .unwrap()
+        .change("disable", "example.replay")
+        .unwrap();
+    assert!(ipc(&fixture.view, "plugin_host_request", body).is_err());
+}
+
+#[test]
+fn nip98_is_explicit_and_a_claim_cannot_change_auth_mode() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/submit", listener.local_addr().unwrap());
+    let origin = reqwest::Url::parse(&url)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    let fixture = App::with_identity(
+        serde_json::json!({
+            "networkOrigins": [&origin], "nip98Origins": [&origin]
+        }),
+        IdentityHost::fixture_without_key(false),
+    );
+    let calls = fixture.app.state::<HostCalls>();
+    let once = envelope(&calls);
+    // Untrusted loopback TLS: an unsigned call reaches transport even though signing is closed.
+    let server = std::thread::spawn(move || drop(listener.accept().unwrap()));
+    let mut body = fixture.body(&url, Some(&once));
+    assert!(ipc(&fixture.view, "plugin_host_request", body.clone())
+        .unwrap_err()
+        .contains("Host request failed"));
+    server.join().unwrap();
+    body["request"]["auth"] = "nip98".into();
+    assert!(ipc(&fixture.view, "plugin_host_request", body.clone())
+        .unwrap_err()
+        .contains("payload conflict"));
+    // A new signed call fails at the closed identity, never falls back to unsigned transport.
+    body["once"] = serde_json::to_value(envelope(&calls)).unwrap();
+    let error = ipc(&fixture.view, "plugin_host_request", body).unwrap_err();
+    assert!(!error.contains("Host request failed"), "{error}");
+    assert!(error.contains("Buzz is signing out"), "{error}");
 }
 
 #[test]
@@ -350,6 +435,7 @@ fn fingerprints_bind_exact_fields_and_absence_not_ambiguous_concatenation() {
         "method",
         "body",
         "timeout",
+        "auth",
         "header-name",
         "header-value",
     ] {
@@ -359,6 +445,7 @@ fn fingerprints_bind_exact_fields_and_absence_not_ambiguous_concatenation() {
             "method" => changed.method = "PUT".into(),
             "body" => changed.body = Some("{ }".into()),
             "timeout" => changed.timeout_ms = None,
+            "auth" => changed.auth = Some(HostAuth::Nip98),
             "header-name" => {
                 changed.headers.insert("a".into(), "bc".into());
             }

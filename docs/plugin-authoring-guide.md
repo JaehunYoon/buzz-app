@@ -358,6 +358,68 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 
 Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`, `agentPromptSections`, `deviceSettingWrites`) are in the types. A host that doesn't know a `host` field refuses the whole manifest.
 
+### NIP-98 authenticated HTTP requests (desktop)
+
+Signing as the user is a separate declaration from ordinary network access:
+
+```json
+{
+  "host": {
+    "networkOrigins": ["https://api.example.com"],
+    "nip98Origins": ["https://api.example.com"]
+  }
+}
+```
+
+Each `nip98Origins` entry must be an exact canonical HTTPS origin also in
+`networkOrigins`: no wildcard, path, trailing slash, credentials, query or
+fragment. The access review lists **Sign requests as you** separately from
+**Connect to**. This discloses the user's Nostr identity to the named server;
+normal network permission alone never opts a request into signing.
+
+```ts
+if (typeof ctx.host.requestOnce !== "function") {
+  throw new Error("This plugin needs a compatible desktop host");
+}
+let stillEnabled = true;
+ctx.effect(() => () => { stillEnabled = false; });
+const result = await ctx.host.requestOnce({
+  url: "https://api.example.com/v1/metrics",
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ schema: 1, records: [] }),
+  auth: "nip98",
+}, { callId: crypto.randomUUID(), isEligible: () => stillEnabled });
+```
+
+Both `request` and `requestOnce` accept `auth: "nip98"`. Without `auth`, even a
+plugin with the signing grant sends an ordinary unsigned request. For signed
+calls, native code checks the current enabled plugin artifact's grants, signs
+kind 27235 using the active native identity, and attaches `Authorization: Nostr
+<base64 event>` only to the outgoing HTTP request. The `u` tag is the normalized
+URL actually sent, `method` is uppercase, and `payload` is the lowercase SHA-256
+of the exact UTF-8 body bytes (including an empty body). The shared signer also
+includes a nonce so separate calls in the same second do not collide. Signing
+material is not returned through the host API; private keys never enter plugin
+JavaScript. These declarations do not sandbox plugin code; the trust model above
+still applies.
+
+A signed call fails rather than falling back to unsigned when its grant or
+identity is unavailable. It rejects a caller-supplied Authorization header
+(case-insensitive) and a URL with a fragment. Redirects are not followed, and
+signed calls are not transparently retried. Browser hosts refuse these APIs;
+there is no fetch or JavaScript-signing fallback. Keep `minBuzzVersion` at the
+first host release supporting this grant or later; older hosts reject its
+manifest rather than silently granting unsigned access.
+
+`requestOnce` requires POST and a canonical UUID `callId`. Its native admission
+binds the exact request, including authentication mode, to the calling plugin
+revision and activation. A repeated ID is rejected, not a way to retrieve the
+previous response or retry an uncertain write. Use one ID per deliberate
+operation and do not automatically retry after an unknown outcome. The optional
+synchronous `isEligible` check runs immediately before dispatch. `timeoutMs`
+sets the native deadline (1–180000 ms, default 30000).
+
 ## UI
 
 - The host supplies the shell, navigation, error boundaries, and the outer surface of panels and Settings. Don't add your own page frame, overlays, global styles or theme. Panels sit in a host card, so render only the body. Pages own their padding and scrolling.

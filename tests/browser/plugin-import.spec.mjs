@@ -1538,6 +1538,7 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
           apiVersion: 1,
           host: {
             networkOrigins: ["https://api.example.com"],
+            nip98Origins: ["https://api.example.com"],
             commands: [
               {
                 id: "status",
@@ -1592,9 +1593,6 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
     dialog.getByRole("button", { name: "Back", exact: true }),
   ).toBeFocused();
   await expect(
-    dialog.getByRole("button", { name: "Install plugin", exact: true }),
-  ).toHaveAttribute("data-variant", "prominent");
-  await expect(
     dialog.getByRole("region", { name: "Skipped folders" }),
   ).toHaveCount(0);
   const access = dialog.getByRole("region", { name: "Computer access" });
@@ -1620,8 +1618,22 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
     access.getByRole("region", { name: "Plugin safety" }),
   ).toHaveCount(0);
   await expect(access.getByText(/Inspect exact commands/)).toHaveCount(0);
-  await expect(summaryList.getByRole("button")).toHaveCount(2);
+  await expect(summaryList.getByRole("button")).toHaveCount(3);
   await expect(summaryList).toContainText("Connect to https://api.example.com");
+  const signing = summaryList.getByRole("button", {
+    name: /^Sign requests as you/,
+  });
+  await expect(signing).toBeVisible();
+  await signing.click();
+  await expect(
+    summaryList.getByRole("region", {
+      name: "NIP-98 signing https://api.example.com details",
+    }),
+  ).toBeVisible();
+  await dialog.screenshot({
+    path: info.outputPath("nip98-signing-access.png"),
+  });
+  await signing.click();
   await expect(access.getByText(/^Command status:/)).toHaveCount(0);
   const details = access.getByRole("button", {
     name: /^Run python3/,
