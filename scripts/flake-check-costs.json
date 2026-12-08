@@ -2,9 +2,6 @@
   "runs": ["41990511962", "41980968364", "41979442279"],
   "browser": {
     "tests/browser/account-profile.spec.mjs": {
-      "account menu choices remain reachable across themes, widths and enlarged text": [
-        13.9, 26.2
-      ],
       "profile Settings opens after a failed connection": [3.7, 13.5]
     },
     "tests/browser/activity-groups.spec.mjs": {
@@ -13,9 +10,6 @@
       ],
       "activity details keep readable text through both handoffs and survive new updates": [
         6.7, 8.4
-      ],
-      "fractional activity heights never rebound and detail collapse keeps its width": [
-        8.3, 6.2
       ]
     },
     "tests/browser/activity-lifecycle.spec.mjs": {
@@ -36,15 +30,6 @@
       "working reply returns focus to the originating sidebar row": [12.5, 40.4]
     },
     "tests/browser/agent-activity-overhaul.spec.mjs": {
-      "Activity alignment for incoming messages › activity follows the bubble edge in channels and threads": [
-        6, 10.8
-      ],
-      "Activity alignment for outgoing messages › activity follows the bubble edge in channels and threads": [
-        6, 10.3
-      ],
-      "activity avatar stack stays one height with overflow at every supported width": [
-        7.4, 14.6
-      ],
       "message activity opens a grouped preview and the agent's profile without losing the thread": [
         20.9, 41.1
       ],
@@ -56,20 +41,14 @@
       "channel activity consumes telemetry, opens each agent's profile, and resets on disable": [
         19.3, 36.7
       ],
-      "channel activity control fits wide and narrow layouts in dark": [
-        8.9, 16.1
-      ],
-      "channel activity control fits wide and narrow layouts in light": [
-        8.8, 17.4
-      ],
       "mention picker demands the relay's protected archive snapshot": [
         3.5, 6.3
       ],
       "sidebar activity opens the working agent's profile": [5.4, 12.6],
-      "thread activity › thread typing uses the existing route, stays isolated, and floats thread activity above the composer": [
+      "thread activity \u203a thread typing uses the existing route, stays isolated, and floats thread activity above the composer": [
         22, 36.7
       ],
-      "thread activity › thread working avatars deduplicate agents while preserving human typing and scope transitions": [
+      "thread activity \u203a thread working avatars deduplicate agents while preserving human typing and scope transitions": [
         11.2, 23.7
       ]
     },
@@ -77,26 +56,14 @@
       "The Attention tab fits both themes and sizes and manages existing watches by keyboard": [
         5.4, 6.4
       ],
-      "touch delete actions › keeps watch and Interest deletion available without hover": [
+      "touch delete actions \u203a keeps watch and Interest deletion available without hover": [
         1.6, 1.6
       ],
       "watch and interest deletion restore focus without taking it from another control": [
         3.2, 2.6
       ]
     },
-    "tests/browser/agent-avatar-edit.spec.mjs": {
-      "avatar editing shares the creation picker in responsive dialogs": [
-        8.6, 21.9
-      ]
-    },
-    "tests/browser/agent-avatar.spec.mjs": {
-      "agent initials retain shared avatar typography at DM and chat sizes": [
-        1.3, 1.6
-      ],
-      "cached agent artwork is visible immediately when avatars remount": [
-        1.3, 1.6
-      ]
-    },
+    "tests/browser/agent-avatar-edit.spec.mjs": {},
     "tests/browser/agent-creation-review.spec.mjs": {
       "agent creation waits for owner review in the existing editable form": [
         3.3, 6.4
@@ -117,19 +84,11 @@
       "agent cards expose selection and creation preserves focus and avatar choices": [
         7.5, 10.1
       ],
-      "card model and effort labels do not overlap": [6, 5.4],
-      "long memory labels truncate within the agent pane": [3.9, 3.7],
       "opening Save keeps the active textarea line above the footer": [
         4.8, 5.4
       ],
       "owner profile keeps its pane and caret stable during inline name editing": [
         3.2, 6.6
-      ],
-      "scaled import controls keep pointer actions on their own agent": [
-        10.4, 13.9
-      ],
-      "settings footer opens and closes gradually without moving editing focus": [
-        2.7, 4
       ],
       "shared settings help and tab discards keep Memory scope clear": [4.2, 9],
       "team imports explain scope before running and restore the trigger on cancellation": [
@@ -138,14 +97,6 @@
     },
     "tests/browser/agent-search-chat.spec.mjs": {
       "search opens a new Solo chat with one of the viewer's agents": [3.7, 5.7]
-    },
-    "tests/browser/agent-share-card.spec.mjs": {
-      "the export card fits whole at 1280×900": [1.2, 7.1],
-      "the export card fits whole at 480×640": [1.1, 3.7],
-      "the export card fits whole at 600×600 with enlarged text": [1.1, 2.6],
-      "the export card fits whole at 600×600 with enlarged text after a save fails": [
-        1.2, 2.7
-      ]
     },
     "tests/browser/agent-update-review.spec.mjs": {
       "agent changes wait for owner review in the agent's own settings form": [
@@ -159,13 +110,9 @@
       "System appearance follows computer changes and keeps the selected choice after reload": [
         11.1, 18.6
       ],
-      "compiled host preserves compatibility utility meanings": [8.6, 16.2],
       "production startup owns keyboard modality": [4.8, 5.9],
       "saved dark document paints before the application module is allowed to execute": [
         4.6, 5.8
-      ],
-      "saved vibe levels cannot tint the shell after choosing an accent or reloading": [
-        12.7, 22.6
       ],
       "storage denial is visible and retryable; another window updates a live conversation without remount": [
         14.8, 23.4
@@ -226,28 +173,9 @@
         1.5, 2.2
       ]
     },
-    "tests/browser/audio-attachment.spec.mjs": {
-      "audio attachment errors keep the warning treatment in light and dark": [
-        9.9, 4.3
-      ],
-      "audio controls fit regular and narrow message widths": [2.1, 1.6],
-      "audio scrubber previews the hovered time without seeking": [2.6, 2.1]
-    },
     "tests/browser/avatar-edit.spec.mjs": {
       "avatar custom spectrum supports dragging, keyboard hue and return focus": [
         5.2, 4.6
-      ],
-      "avatar image controls retain their hover fill and accessible URL label": [
-        7, 2.8
-      ],
-      "avatar picker previews pointer selections and respects reduced motion": [
-        4.9, 4.3
-      ],
-      "custom color and footer resize together without reversing direction": [
-        3.2, 3.1
-      ],
-      "emoji avatar artwork is centered and sized for faces, symbols, and joined glyphs": [
-        2.2, 1.5
       ],
       "emoji picker load failure fits above the footer and retries on reopen": [
         5.2, 3.8
@@ -257,22 +185,6 @@
     "tests/browser/avatar-loading.spec.mjs": {
       "shared avatars defer offscreen artwork, omit the referrer and recover from failure": [
         1.8, 3.6
-      ]
-    },
-    "tests/browser/avatar-shapes.spec.mjs": {
-      "representative avatars preserve identity, inset artwork and profile controls": [
-        6.6, 11.3
-      ]
-    },
-    "tests/browser/bestie-tab.spec.mjs": {
-      "The bestie Bestie tab fits the side panel at every width and text size": [
-        2.5, 3.4
-      ],
-      "The edited Bestie tab fits the side panel at every width and text size": [
-        2.4, 2.6
-      ],
-      "The former Bestie tab fits the side panel at every width and text size": [
-        2.2, 2.2
       ]
     },
     "tests/browser/builderlab-session.spec.mjs": {
@@ -305,10 +217,10 @@
       "activating a panel from a linked thread retires the navigation-owned thread instead of splitting the rail": [
         10.1, 15.8
       ],
-      "links to channels the reader hasn't joined › link previews open above the message's hover actions": [
+      "links to channels the reader hasn't joined \u203a link previews open above the message's hover actions": [
         8.4, 16.1
       ],
-      "links to channels the reader hasn't joined › name an open channel with a hover card, preview its messages and lock a withheld one": [
+      "links to channels the reader hasn't joined \u203a name an open channel with a hover card, preview its messages and lock a withheld one": [
         9.3, 15.7
       ],
       "thread and detail tabs preserve drafts, scroll, focus and local-detail lifetime": [
@@ -327,28 +239,17 @@
       ],
       "Canvas reconciliation preserves focus: saved": [4.3, 9.8]
     },
-    "tests/browser/channel-access-layout.spec.mjs": {
-      "access rejected feedback stays full-width below the policy row": [
-        6.8, 12.5
-      ],
-      "access uncertain feedback stays full-width below the policy row": [
-        6.8, 13.6
-      ],
-      "general access starts the member list and footer actions stay reachable with enlarged text": [
-        15.5, 28.5
-      ]
-    },
     "tests/browser/channel-archive-delete-pane.spec.mjs": {
-      "management archive › cancels to its pane trigger, reports pending in a toast, and preserves the confirmed destination on reload": [
+      "management archive \u203a cancels to its pane trigger, reports pending in a toast, and preserves the confirmed destination on reload": [
         14.7, 22.6
       ],
-      "management delete › cancels to its pane trigger, reports pending in a toast, and preserves the confirmed destination on reload": [
+      "management delete \u203a cancels to its pane trigger, reports pending in a toast, and preserves the confirmed destination on reload": [
         8.5, 12
       ],
-      "owner-profile retry focus › keeps keyboard recovery in Settings without stealing moved focus": [
+      "owner-profile retry focus \u203a keeps keyboard recovery in Settings without stealing moved focus": [
         6.9, 12.9
       ],
-      "owner-role agent without direct ownership › offers Archive and Delete in both surfaces, retains a rejected channel, then confirms removal": [
+      "owner-role agent without direct ownership \u203a offers Archive and Delete in both surfaces, retains a rejected channel, then confirms removal": [
         7.3, 14.9
       ]
     },
@@ -361,30 +262,30 @@
       ]
     },
     "tests/browser/channel-header-menu.spec.mjs": {
-      "dialog origin retirement › Canvas retires without reading the next channel or losing its original draft": [
+      "dialog origin retirement \u203a Canvas retires without reading the next channel or losing its original draft": [
         6.6, 10.8
       ],
-      "dialog origin retirement › header create keeps only sidebar-origin dialogs on browser Back": [
+      "dialog origin retirement \u203a header create keeps only sidebar-origin dialogs on browser Back": [
         5.4, 9.3
       ],
-      "dialog origin retirement › header delete keeps only sidebar-origin dialogs on browser Back": [
+      "dialog origin retirement \u203a header delete keeps only sidebar-origin dialogs on browser Back": [
         5.3, 9.4
       ],
-      "dialog origin retirement › sidebar create keeps only sidebar-origin dialogs on browser Back": [
+      "dialog origin retirement \u203a sidebar create keeps only sidebar-origin dialogs on browser Back": [
         5.1, 9.5
       ],
-      "dialog origin retirement › sidebar delete keeps only sidebar-origin dialogs on browser Back": [
+      "dialog origin retirement \u203a sidebar delete keeps only sidebar-origin dialogs on browser Back": [
         5.2, 8.8
       ],
       "header actions use the full-size menu and retain pane/dialog focus owners": [
         21.1, 31.8
       ],
-      "sidebar actions in the header › shares move, mute and read actions without transferring focus to the sidebar": [
+      "sidebar actions in the header \u203a shares move, mute and read actions without transferring focus to the sidebar": [
         6.7, 13.2
       ]
     },
     "tests/browser/channel-leave-pane.spec.mjs": {
-      "last visible channel › management completion selects the explicit empty route, not retained membership": [
+      "last visible channel \u203a management completion selects the explicit empty route, not retained membership": [
         6.9, 12.7
       ],
       "management Leave restores focus on cancel, holds pending, and completes through the shared sidebar owner": [
@@ -395,7 +296,7 @@
       "DM hide is per-viewer visibility, survives reload and never sends Leave or Delete": [
         10.9, 13.7
       ],
-      "Solo chat lifecycle › sidebar and header manage a Solo chat and recover it through name search": [
+      "Solo chat lifecycle \u203a sidebar and header manage a Solo chat and recover it through name search": [
         11.2, 23.1
       ],
       "archive confirmation returns focus on cancel and retains the conversation on completion": [
@@ -404,22 +305,22 @@
       "delete confirmation without typing purges the selected channel and survives reload": [
         6.8, 11.3
       ],
-      "last visible row: archive › completion preserves the appropriate destination with no visible rows, including reload": [
+      "last visible row: archive \u203a completion preserves the appropriate destination with no visible rows, including reload": [
         11.2, 16.4
       ],
-      "last visible row: hide › completion preserves the appropriate destination with no visible rows, including reload": [
+      "last visible row: hide \u203a completion preserves the appropriate destination with no visible rows, including reload": [
         10.5, 11.5
       ],
       "pending toast in narrow navigation preserves visible recovery after uncertainty": [
         5, 8.6
       ],
-      "remote Solo unarchive › retains history and outside focus when remote unarchive restores composition": [
+      "remote Solo unarchive \u203a retains history and outside focus when remote unarchive restores composition": [
         4.5, 8.8
       ],
-      "remote archive focus › remote archive preserves channel focus and offers active unsent text for copying": [
+      "remote archive focus \u203a remote archive preserves channel focus and offers active unsent text for copying": [
         6.8, 14.8
       ],
-      "remote archive focus › remote archive preserves thread focus and offers active unsent text for copying": [
+      "remote archive focus \u203a remote archive preserves thread focus and offers active unsent text for copying": [
         8.1, 17.4
       ]
     },
@@ -464,7 +365,7 @@
       "scrolling members dismisses button and context menus without jumping back": [
         2, 3
       ],
-      "touch identity actions › opens profiles from the member menu without hover": [
+      "touch identity actions \u203a opens profiles from the member menu without hover": [
         1.3, 1.5
       ]
     },
@@ -477,16 +378,16 @@
       "Members closes passively on Back, restores on Forward, and retires on explicit dismissal": [
         5.9, 12.1
       ],
-      "Members on an unsupported Solo chat destination › discards the unavailable panel while preserving message focus and history": [
+      "Members on an unsupported Solo chat destination \u203a discards the unavailable panel while preserving message focus and history": [
         6.1, 10.7
       ],
       "channel members opens from the header, fits each viewport, and returns keyboard focus": [
         5.5, 12.2
       ],
-      "scoped Members history › Members keeps modal focus above an exact timeline target": [
+      "scoped Members history \u203a Members keeps modal focus above an exact timeline target": [
         5.3, 11.4
       ],
-      "scoped Members history › restores Members over a routed thread and respects account scope": [
+      "scoped Members history \u203a restores Members over a routed thread and respects account scope": [
         6.5, 16.4
       ]
     },
@@ -496,10 +397,10 @@
       ]
     },
     "tests/browser/channel-permissions.spec.mjs": {
-      "Guest-default permalinks › a guest leaves and reopens both links as the same read-only preview": [
+      "Guest-default permalinks \u203a a guest leaves and reopens both links as the same read-only preview": [
         8.8, 19.3
       ],
-      "Guest-default permalinks › nonmember › old message and nested reply links read without joining, then join explicitly": [
+      "Guest-default permalinks \u203a nonmember \u203a old message and nested reply links read without joining, then join explicitly": [
         6.7, 16.9
       ],
       "a joined guest can read and leave without receiving a composer or Join prompt": [
@@ -510,7 +411,7 @@
       "channel settings owns its responsive side panel and returns keyboard focus": [
         6.6, 19.2
       ],
-      "description links › an owner's description links open their targets, not the editor": [
+      "description links \u203a an owner's description links open their targets, not the editor": [
         3.9, 9.9
       ]
     },
@@ -521,13 +422,13 @@
       "Open in channel takes a content tab to its conversation with its composer focused": [
         4, 7.5
       ],
-      "archived Canvas › members can open Canvas and History in an archived channel": [
+      "archived Canvas \u203a members can open Canvas and History in an archived channel": [
         3.8, 5.7
       ],
       "content-opened tabs restore drafts without offering blank-tab creation": [
         14.6, 25.2
       ],
-      "crowded content tabs › tab overflow stays horizontal and keyboard navigation reveals its destination": [
+      "crowded content tabs \u203a tab overflow stays horizontal and keyboard navigation reveals its destination": [
         7.5, 10.7
       ],
       "middle-click closes a content tab without selecting it": [5.5, 11]
@@ -573,10 +474,10 @@
       "a sent attachment keeps uploading after navigation and publishes to its original channel": [
         10.4, 12.9
       ],
-      "background Cancel focus handoff › focus after cancel": [7.8, 8.7],
-      "background Cancel focus handoff › focus after failure": [7.2, 8.2],
-      "background Cancel focus handoff › focus after success": [7.3, 8.4],
-      "background Cancel focus handoff › focus after typing elsewhere": [
+      "background Cancel focus handoff \u203a focus after cancel": [7.8, 8.7],
+      "background Cancel focus handoff \u203a focus after failure": [7.2, 8.2],
+      "background Cancel focus handoff \u203a focus after success": [7.3, 8.4],
+      "background Cancel focus handoff \u203a focus after typing elsewhere": [
         8.5, 8.3
       ],
       "local previews stay interactive during eager upload and removal collapses the composer": [
@@ -616,16 +517,16 @@
       "a successful picker image upload returns focus with the existing caret": [
         4.8, 7.1
       ],
-      "retained agent focus › returning after a send appends after all retained agents with the same recipients": [
+      "retained agent focus \u203a returning after a send appends after all retained agents with the same recipients": [
         6.9, 10.4
       ],
       "selecting a channel or DM focuses its composer and retains drafts": [
         6.9, 9.3
       ],
-      "text field focus appearance › typing and caret navigation keep the dark composer free of an inner outline": [
+      "text field focus appearance \u203a typing and caret navigation keep the dark composer free of an inner outline": [
         6.5, 8.7
       ],
-      "text field focus appearance › typing and caret navigation keep the light composer free of an inner outline": [
+      "text field focus appearance \u203a typing and caret navigation keep the light composer free of an inner outline": [
         6, 9.1
       ]
     },
@@ -708,11 +609,6 @@
       ],
       "a failed resource check keeps focus in the picker": [3.9, 6.2]
     },
-    "tests/browser/conversation-name.spec.mjs": {
-      "a long channel name truncates beside a full-size icon in Activity": [
-        0.6, 0.8
-      ]
-    },
     "tests/browser/conversation.spec.mjs": {
       "independent packed author consumer and native-installed contribution survive removal, replacement and retarget": [
         43, 41.7
@@ -724,10 +620,7 @@
       ]
     },
     "tests/browser/dialog-actions.spec.mjs": {
-      "community dialog keeps oversized actions intact, reachable and keyboard operable": [
-        5.2, 12.4
-      ],
-      "touch entry › community entry waits for a deliberate field tap": [
+      "touch entry \u203a community entry waits for a deliberate field tap": [
         2.6, 3.9
       ]
     },
@@ -774,20 +667,8 @@
       "GitHub API errors offer prominent external opening before retry": [
         4.8, 8
       ],
-      "GitHub object identities use their intended artwork at one size": [
-        4.3, 7.2
-      ],
-      "GitHub owns status mappings while shared colors and accent stay independent": [
-        6.2, 13.3
-      ],
       "PR Last updated remains relative in the built pane beside its checklist": [
         3.9, 7.7
-      ],
-      "PR state, changes and branch links use shared roles in both themes": [
-        5.8, 10.2
-      ],
-      "message link context menus bypass the pane and return keyboard focus": [
-        5.6, 9.7
       ],
       "unhandled links open externally and disabling GitHub restores the fallback": [
         9.8, 20.7
@@ -816,10 +697,10 @@
         8, 13.8
       ],
       "queue focus survives preview release and pointer removal": [7.8, 13.5],
-      "resuming saved Solo work › Don't resume preserves the queued rows without sending": [
+      "resuming saved Solo work \u203a Don't resume preserves the queued rows without sending": [
         10.3, 18.6
       ],
-      "resuming saved Solo work › Resume continues the interrupted turn before draining the queue in order": [
+      "resuming saved Solo work \u203a Resume continues the interrupted turn before draining the queue in order": [
         10.9, 18
       ],
       "shared receipt inspection cannot delete another window's journal entry": [
@@ -827,22 +708,14 @@
       ]
     },
     "tests/browser/gallery-theme.spec.mjs": {
-      "an open image gallery follows host appearance while retaining its dark stage": [
-        17, 39.9
-      ],
       "primary gallery keeps hidden media and keyboard navigation through thread retry": [
         3.9, 8.3
-      ]
-    },
-    "tests/browser/gif-presentation.spec.mjs": {
-      "sent images and extensionless GIFs keep full frames with captions and multiple attachments": [
-        8.5, 10.3
       ]
     },
     "tests/browser/gifs.spec.mjs": {
       "GIF discovery retries after invalid response": [3.1, 7.6],
       "GIF discovery retries after unsupported relay": [3.2, 7.6],
-      "GIF send roundtrip › chosen GIF sends as an image attachment instead of visible markdown body text": [
+      "GIF send roundtrip \u203a chosen GIF sends as an image attachment instead of visible markdown body text": [
         5.3, 6.9
       ],
       "GIF shortcut retry keeps keyboard focus through repeated discovery failure": [
@@ -870,9 +743,6 @@
         4, 9.1
       ]
     },
-    "tests/browser/github-metadata.spec.mjs": {
-      "PR metadata wraps into readable rows at enlarged text size": [3.7, 6.3]
-    },
     "tests/browser/global-search.spec.mjs": {
       "a resting pointer does not steal the typed selection when results move under it": [
         2.3, 5
@@ -886,27 +756,24 @@
       "keyboard selection follows its page while matching conversations arrive": [
         3.1, 4.2
       ],
-      "message search operators › combines author, channel and inclusive/exclusive day boundaries in the rendered flow": [
+      "message search operators \u203a combines author, channel and inclusive/exclusive day boundaries in the rendered flow": [
         4.6, 8
       ],
-      "public search destination › a rejected Join keeps a thread reader at its end, clear of the notice": [
+      "public search destination \u203a a rejected Join keeps a thread reader at its end, clear of the notice": [
         4, 7.7
       ],
-      "public search destination › finds an unjoined public channel by name, previews it, joins it and sends a message": [
+      "public search destination \u203a finds an unjoined public channel by name, previews it, joins it and sends a message": [
         4.7, 7
       ],
-      "public search destination › focuses the composer when live membership arrives before the join request settles": [
+      "public search destination \u203a focuses the composer when live membership arrives before the join request settles": [
         4.2, 6.6
       ],
-      "public search destination › opens a public nonmember exact reply without enabling writes or adding a sidebar row": [
+      "public search destination \u203a opens a public nonmember exact reply without enabling writes or adding a sidebar row": [
         5.9, 11
       ],
       "search arrows traverse the conversation action and recent activity, Enter opens and Escape restores focus": [
         3.1, 5
       ]
-    },
-    "tests/browser/goose-model-row.spec.mjs": {
-      "a long goose model name stays inside its Settings row": [0.7, 1.1]
     },
     "tests/browser/hidden-conversation-retry.spec.mjs": {
       "hidden-conversation exhaustion exposes the existing action and manual retry recovers": [
@@ -920,47 +787,49 @@
       "cancelled navigation keeps relay reads usable in the same document": [
         6.9, 13.5
       ],
-      "pages inside one second › a cancelled drag ends the hold": [8.5, 17.3],
-      "pages inside one second › a drag released before the page's rows measure ends the hold": [
+      "pages inside one second \u203a a cancelled drag ends the hold": [
+        8.5, 17.3
+      ],
+      "pages inside one second \u203a a drag released before the page's rows measure ends the hold": [
         8.3, 18.5
       ],
-      "pages inside one second › a held pointer keeps its place after the page's reader row unmounts": [
+      "pages inside one second \u203a a held pointer keeps its place after the page's reader row unmounts": [
         8.6, 16.6
       ],
-      "pages inside one second › a held pointer scrolls across the page without being pulled back": [
+      "pages inside one second \u203a a held pointer scrolls across the page without being pulled back": [
         16.2, 24.3
       ],
-      "pages inside one second › a live message after a failed older load is new": [
+      "pages inside one second \u203a a live message after a failed older load is new": [
         7.7, 14.6
       ],
-      "pages inside one second › a live message in the loaded first second at 0ms is new": [
+      "pages inside one second \u203a a live message in the loaded first second at 0ms is new": [
         8, 16.2
       ],
-      "pages inside one second › a live message in the loaded first second at 999ms is new": [
+      "pages inside one second \u203a a live message in the loaded first second at 999ms is new": [
         8, 17.4
       ],
-      "pages inside one second › a press released outside history leaves no hold behind": [
+      "pages inside one second \u203a a press released outside history leaves no hold behind": [
         8.8, 17.8
       ],
-      "pages inside one second › a row in view grows downward 1200px above the page's reader": [
+      "pages inside one second \u203a a row in view grows downward 1200px above the page's reader": [
         8.7, 19
       ],
-      "pages inside one second › a row in view grows downward 600px above the page's reader": [
+      "pages inside one second \u203a a row in view grows downward 600px above the page's reader": [
         8.7, 19.1
       ],
-      "pages inside one second › a row in view grows downward above the page's reader in equal-height rows": [
+      "pages inside one second \u203a a row in view grows downward above the page's reader in equal-height rows": [
         13, 24.7
       ],
-      "pages inside one second › an older page among the loaded rows keeps a reader 1400px up": [
+      "pages inside one second \u203a an older page among the loaded rows keeps a reader 1400px up": [
         11.5, 15.6
       ],
-      "pages inside one second › an older page among the loaded rows keeps a reader 250px up": [
+      "pages inside one second \u203a an older page among the loaded rows keeps a reader 250px up": [
         10.3, 15.6
       ],
-      "pages inside one second › input after the page lands starts from the reader's row": [
+      "pages inside one second \u203a input after the page lands starts from the reader's row": [
         11.1, 17
       ],
-      "quota retry without threshold-driven continuation › older-page quota errors require deliberate retry instead of more scrolling requests": [
+      "quota retry without threshold-driven continuation \u203a older-page quota errors require deliberate retry instead of more scrolling requests": [
         12.7, 16.8
       ],
       "returning to the top continues history loading on wheel without a button": [
@@ -1029,9 +898,6 @@
       "pending companion attachment send survives a transcript tab switch": [
         4.3, 4.4
       ],
-      "portraits can be tossed within the stage and return home, with reduced motion immediate": [
-        5, 7
-      ],
       "real capture emits 20ms frames and stops on mute and plugin disposal": [
         4.3,
         null
@@ -1086,7 +952,7 @@
       ]
     },
     "tests/browser/inbox-archive.spec.mjs": {
-      "DM archive delivery › ordinary DM activity reopens across reload without resurfacing old mentions": [
+      "DM archive delivery \u203a ordinary DM activity reopens across reload without resurfacing old mentions": [
         11, 23.4
       ],
       "Inbox archive survives reload and reopens Threads before fresh Mentions": [
@@ -1126,19 +992,19 @@
       "Draft and conversation previews share their plain layout and show real selected context": [
         9.7, 16.9
       ],
-      "coarse-pointer draft entry › waits for an editor tap when opening channel and thread drafts": [
+      "coarse-pointer draft entry \u203a waits for an editor tap when opening channel and thread drafts": [
         6, 10.3
       ],
       "keyboard draft retirement returns to its row, a remaining row, then Inbox filters": [
         8, 13.7
       ],
-      "saved strict-window draft › opens the exact saved root with newest reply context and one composer": [
+      "saved strict-window draft \u203a opens the exact saved root with newest reply context and one composer": [
         3.5, 7.6
       ],
-      "saved strict-window draft › root loading retains a deliberate focus cancellation before the composer mounts": [
+      "saved strict-window draft \u203a root loading retains a deliberate focus cancellation before the composer mounts": [
         3.8, 8.7
       ],
-      "saved strict-window draft › root loading retains the opening focus intent before the composer mounts": [
+      "saved strict-window draft \u203a root loading retains the opening focus intent before the composer mounts": [
         4.7, 6.6
       ],
       "two pages coordinate a selected draft through actual storage events": [
@@ -1170,13 +1036,6 @@
         4.5, 7.6
       ]
     },
-    "tests/browser/inbox-refresh-layout.spec.mjs": {
-      "Inbox refresh status preserves layout at 1280px": [4, 6.8],
-      "Inbox refresh status preserves layout at 280px": [4, 5.1],
-      "narrow enlarged-text rows overlay Archive without erasing their labels": [
-        4.1, 10.9
-      ]
-    },
     "tests/browser/inbox-restoration.spec.mjs": {
       "Inbox restores its conversation after visiting Messages and another page": [
         4.6, 11.8
@@ -1194,10 +1053,10 @@
       "an Inbox tab's menu opens its thread in its channel": [5.4, 9]
     },
     "tests/browser/inbox.spec.mjs": {
-      "Inbox Solo chat thread › a Solo chat thread reply opens its thread without a reply composer": [
+      "Inbox Solo chat thread \u203a a Solo chat thread reply opens its thread without a reply composer": [
         3, 4.9
       ],
-      "Inbox names after leaving a channel › names an author seen only in the Inbox": [
+      "Inbox names after leaving a channel \u203a names an author seen only in the Inbox": [
         2.8, 5.5
       ],
       "Inbox opens the exact thread, shares read state, and fits the workspace": [
@@ -1209,7 +1068,7 @@
       "narrow Inbox keeps a rejected read save and its captured Retry behind an open tab": [
         3.9, 8.1
       ],
-      "signed newest-first Inbox windows › reveals an older exact unread anchor in newest-first context": [
+      "signed newest-first Inbox windows \u203a reveals an older exact unread anchor in newest-first context": [
         3.7, 7
       ]
     },
@@ -1291,16 +1150,16 @@
       ]
     },
     "tests/browser/live-status.spec.mjs": {
-      "held setup › clean pending setup stays in diagnostics and never flashes a warning during channel switches": [
+      "held setup \u203a clean pending setup stays in diagnostics and never flashes a warning during channel switches": [
         4, 11
       ],
       "long recovery stays bounded above the composer at enlarged text size": [
         6, 8
       ],
-      "public preview recovery › keeps wrapped recovery clear of Join and restores keyboard focus to history": [
+      "public preview recovery \u203a keeps wrapped recovery clear of Join and restores keyboard focus to history": [
         6.4, 9.5
       ],
-      "public preview recovery › restores focus when empty preview catch-up fails before loading rows": [
+      "public preview recovery \u203a restores focus when empty preview catch-up fails before loading rows": [
         7.9, 11
       ],
       "quota recovery for alpha stays quiet until attempts exhaust, then keeps retrying automatically until EOSE": [
@@ -1317,7 +1176,7 @@
       "post-reconnect finite catch-up keeps paged history, cursor and reading position": [
         12.6, 19.8
       ],
-      "production WS → broker → mounted UI delivers messages and retries a paused catch-up without replacing healthy routes": [
+      "production WS \u2192 broker \u2192 mounted UI delivers messages and retries a paused catch-up without replacing healthy routes": [
         16.7, 27
       ]
     },
@@ -1348,23 +1207,11 @@
       "the published-activity tab shows turns its agent published": [4.7, 6.2]
     },
     "tests/browser/media-controls.spec.mjs": {
-      "file previews keep dark stage colors when host appearance changes": [
-        5.1, 9.8
-      ],
       "image review keeps its header and controls usable across panel widths": [
         5.4, 7.1
       ],
       "media popovers support hover and keyboard without stealing playback focus": [
         8.2, 10.4
-      ],
-      "mute glides the volume knob and keyboard changes stay immediate": [
-        5.2, 6.3
-      ],
-      "narrow image comments slide downward while retaining their full width": [
-        3.9, 5.4
-      ],
-      "narrow video comments slide downward while retaining their full width": [
-        6.1, 5.9
       ],
       "narrow video thumbnails keep play clear of the progress controls": [
         3.7, 5
@@ -1372,7 +1219,7 @@
       "timeline hover marks the click position without seeking until clicked": [
         4.7, 5
       ],
-      "touch volume controls › opening and dismissing volume preserves sound until an explicit mute": [
+      "touch volume controls \u203a opening and dismissing volume preserves sound until an explicit mute": [
         5.5, 5.7
       ],
       "unavailable media keeps its explanation readable and recovery visible": [
@@ -1426,9 +1273,6 @@
       "a selection that starts at a mention paints only its own range (one-word labels)": [
         8.1, 8.1
       ],
-      "composer code and recipient fills remain distinct in both themes": [
-        9.8, 10.7
-      ],
       "keyboard and pointer selection cross a mention as one unit in both directions (a label with a space)": [
         9.1, 8.5
       ],
@@ -1473,7 +1317,6 @@
       "keyboard search covers a toolbar under the pointer and restores its actions": [
         3.3, 10.6
       ],
-      "long bubbles expand to 32px before the opposite avatar": [3.8, 7.1],
       "menus keep their actions showing; pickers and dialogs cover them": [
         5.1, 18.9
       ],
@@ -1510,39 +1353,13 @@
       "narrow timeline continuation actions never cover prose or move adjacent rows": [
         4.6, 8.8
       ],
-      "touch › opens the message menu without hover": [2.8, 5.1]
+      "touch \u203a opens the message menu without hover": [2.8, 5.1]
     },
-    "tests/browser/message-avatar-stacking.spec.mjs": {
-      "later reply avatars stack above earlier avatars": [3.9, 5.8]
-    },
-    "tests/browser/message-content-polish.spec.mjs": {
-      "file anchors and native download buttons stay readable and keyboard reachable": [
-        4.9, 6.9
-      ],
-      "long links wrap inside their bubble in a narrow pane": [2.6, 3.3],
-      "message references and inset surfaces remain legible in dark": [8, 11.1],
-      "message references and inset surfaces remain legible in light": [
-        7.9, 11.9
-      ],
-      "reactions under an unboxed own table stay contained and readable": [
-        8.3, 8.6
-      ],
-      "standalone table and diff hover stays transparent in dark": [2.8, 3.5],
-      "standalone table and diff hover stays transparent in light": [3.5, 3.2]
-    },
-    "tests/browser/message-delivery-polish.spec.mjs": {
-      "app delivery › delivery Retry fits the app at enlarged text sizes": [
-        17.3, 26.1
-      ],
-      "delivery Retry explains its state on hover and focus": [7.6, 27.5]
-    },
+    "tests/browser/message-delivery-polish.spec.mjs": {},
     "tests/browser/message-edit.spec.mjs": {
       "Cmd+Up edits in the existing composer and restores native focus, draft history and attachments": [
         15.9, 12.9
       ]
-    },
-    "tests/browser/message-gallery-polish.spec.mjs": {
-      "layout message presentation": [4.5, 6.2]
     },
     "tests/browser/message-management.spec.mjs": {
       "DM menus edit own messages but never expose destructive actions for peers": [
@@ -1568,10 +1385,10 @@
       "deleting the selected reply keeps valid thread context and exposes a local unavailable state": [
         5.7, 7.7
       ],
-      "direct ancestry › exact direct reply reveals before slow surrounding traversal and preserves moved focus afterwards": [
+      "direct ancestry \u203a exact direct reply reveals before slow surrounding traversal and preserves moved focus afterwards": [
         5.8, 10.9
       ],
-      "direct ancestry › exact direct reply reveals before slow surrounding traversal and retains target focus afterwards": [
+      "direct ancestry \u203a exact direct reply reveals before slow surrounding traversal and retains target focus afterwards": [
         5.7, 12.6
       ],
       "exact reveal uses ordinary dwell rather than marking read at open": [
@@ -1580,13 +1397,13 @@
       "exact thread navigation leaves the ordinary channel reading anchor unchanged": [
         5.5, 7.7
       ],
-      "fractional row geometry › bottom following keeps the final row fully visible after fractional reflow": [
+      "fractional row geometry \u203a bottom following keeps the final row fully visible after fractional reflow": [
         3, 3.5
       ],
-      "late ancestry › exact nested reply reveals before slow surrounding traversal and preserves moved focus afterwards": [
+      "late ancestry \u203a exact nested reply reveals before slow surrounding traversal and preserves moved focus afterwards": [
         4.9, 7.6
       ],
-      "late ancestry › exact nested reply reveals before slow surrounding traversal and retains target focus afterwards": [
+      "late ancestry \u203a exact nested reply reveals before slow surrounding traversal and retains target focus afterwards": [
         5.6, 7.4
       ],
       "live child-count changes preserve reply state and deliberately moved focus": [
@@ -1638,20 +1455,11 @@
         4.6, 4.3
       ],
       "destination previews yield to modals they are outside": [4.2, 4],
-      "enlarged media review reflows comments and keeps playback controls reachable": [
-        7.6, 9.1
-      ],
       "focused actions follow sibling growth and shrinkage without scrolling": [
         4, 3.1
       ],
       "reaction previews and the inline picker do not reveal message hover actions": [
         6.7, 7
-      ],
-      "resolved chip previews fit narrow, intermediate and wide themed views": [
-        5.4, 3.8
-      ],
-      "unavailable dark media review keeps Retry readable in a light host": [
-        3.4, 2.8
       ],
       "video speed options escape the thread and restore focus after selection and Escape": [
         7.1, 8.9
@@ -1672,9 +1480,6 @@
       "inline video controls follow playback, hover and keyboard focus": [
         13.7, 9.3
       ],
-      "media review chrome follows host colors while stage controls stay dark": [
-        12, 9.2
-      ],
       "media review completions stay visible and preserve modal keyboard ownership": [
         11.4, 11.7
       ],
@@ -1694,9 +1499,6 @@
       "mocked native IPC admission and uncertain delivery survive page reload without the broker": [
         8, 7.1
       ]
-    },
-    "tests/browser/model-picker-row.spec.mjs": {
-      "a Model preference row aligns its trigger with sibling rows": [0.5, 0.7]
     },
     "tests/browser/navigation-authority.spec.mjs": {
       "a static pending page retains authority across a relay reconnect": [
@@ -1737,12 +1539,6 @@
         8.5, 11.4
       ]
     },
-    "tests/browser/navigation-group-icons.spec.mjs": {
-      "group icons resolve custom media without overlapping labels, and the move dialog fits narrow widths": [
-        4.5, 7.9
-      ],
-      "section labels fade on overflow and recover when widened": [4.4, 10.3]
-    },
     "tests/browser/navigation-group-order.spec.mjs": {
       "dragging a group header moves the whole group, keeps its state, and persists": [
         7.8, 15.9
@@ -1768,7 +1564,7 @@
         16.6, 15
       ],
       "Move and Create stay available on Workflows": [7.9, 6.1],
-      "Workflows → Messages keeps saved groups, selected channel, and a visible entry's scroll on every frame without re-decoding": [
+      "Workflows \u2192 Messages keeps saved groups, selected channel, and a visible entry's scroll on every frame without re-decoding": [
         12.2, 9.3
       ],
       "a rejected drag into collapsed Starred rolls back and retries the same move": [
@@ -1799,7 +1595,7 @@
       ]
     },
     "tests/browser/navigation-leak.spec.mjs": {
-      "Settings → Close releases the unmounted Settings DOM": [7.2, null]
+      "Settings \u2192 Close releases the unmounted Settings DOM": [7.2, null]
     },
     "tests/browser/navigation-lifecycle.spec.mjs": {
       "Local Settings retain plugin recovery without blocking Profile and Appearance": [
@@ -1808,10 +1604,10 @@
       "a healthy same-page reclick preserves its draft and visit identity": [
         2.9, 4.5
       ],
-      "page render failure › a late failure can be retried within the same visit": [
+      "page render failure \u203a a late failure can be retried within the same visit": [
         3, 5.8
       ],
-      "page render failure › an initial render failure never acknowledges opened": [
+      "page render failure \u203a an initial render failure never acknowledges opened": [
         2.8, 4.5
       ]
     },
@@ -1847,7 +1643,7 @@
       "channel context menus retain keyboard focus without write capabilities": [
         3, 6.7
       ],
-      "menu placement lifetime › does not resurrect a menu after a preference refresh moves its row away and back": [
+      "menu placement lifetime \u203a does not resurrect a menu after a preference refresh moves its row away and back": [
         4.2, 11.5
       ]
     },
@@ -1898,73 +1694,31 @@
       "community picker stays available across pages and restores focus after joining": [
         8.5, 11.2
       ],
-      "hovering a sidebar row inks only that row, not its siblings": [
-        4.9, 10.4
-      ],
       "invalid saved sidebar fields fall back": [7.7, 9.8],
       "navigation reveals the current sidebar entry without moving a visible one": [
         7.5, 16.6
       ],
-      "rail loads relay-owned image icons for inactive communities without acquiring sessions": [
-        4.6, 6.2
+      "sidebar state survives Messages \u2192 Back/Forward \u2192 Messages": [
+        6.6, 8.8
       ],
-      "scope indicator › scope selection follows sidebar resize at normal and enlarged text": [
-        6, 16.4
+      "sidebar state survives Messages \u2192 Settings \u2192 Messages": [
+        5.9, 7.9
       ],
-      "segmented selections slide but window resizing follows the selected tab immediately": [
-        5.8, 8
+      "sidebar state survives Messages \u2192 Workflows \u2192 Messages": [
+        6.5, 9.4
       ],
-      "sidebar state survives Messages → Back/Forward → Messages": [6.6, 8.8],
-      "sidebar state survives Messages → Settings → Messages": [5.9, 7.9],
-      "sidebar state survives Messages → Workflows → Messages": [6.5, 9.4],
       "sidebar view state does not leak across communities": [7.8, 10]
     },
     "tests/browser/navigation-sorting.spec.mjs": {
-      "cold sidebar presentation › reveals saved placement and Recent together without blocking the conversation": [
+      "cold sidebar presentation \u203a reveals saved placement and Recent together without blocking the conversation": [
         1.8, 3.9
       ],
-      "distant channel motion › fades a distant jump at its endpoints without a long slide": [
-        3.6, 6.2
-      ],
-      "keeps a stationary selected row visible while its neighbors exchange places": [
-        3.7, 8.8
-      ],
-      "live reduced-motion preference › updates an already-mounted list when reduced motion changes": [
-        3.9, 6.3
-      ],
-      "live sidebar motion: no-preference › slides a live reorder without replacing the focused row": [
-        3.4, 8.4
-      ],
-      "live sidebar motion: reduce › slides a live reorder without replacing the focused row": [
-        2.9, 5
-      ],
-      "membership changes after layout changes › keeps retained rows still and fades additions/removals after Solo to Team": [
-        5.1, 11.3
-      ],
-      "membership changes after layout changes › keeps retained rows still and fades additions/removals after interface text size": [
-        4.5, 12.9
-      ],
-      "nearby motion after layout changes › starts a nearby reorder at the live positions after Solo to Team": [
-        3.8, 7
-      ],
-      "nearby motion after layout changes › starts a nearby reorder at the live positions after interface text size": [
-        3.6, 7.1
-      ],
-      "retargets an unfinished slide without jumping or losing focus": [
-        4.6, 7.7
-      ],
-      "retires Recent failures on A–Z and recovers selected ordering on retry": [
-        5, 16.5
-      ],
-      "section sort applies immediately, rolls back on failure, and persists retry independently": [
-        8.2, 15.4
-      ],
-      "sorting with lifecycle visibility › archive and DM hide preserve Recent ordering through reload": [
+      "sorting with lifecycle visibility \u203a archive and DM hide preserve Recent ordering through reload": [
         9.5, 21.1
       ]
     },
     "tests/browser/navigation-thread-history.spec.mjs": {
-      " › a covered conversation keeps its reading position through a resize and a new message": [
+      " \u203a a covered conversation keeps its reading position through a resize and a new message": [
         6.6, 12.5
       ],
       "Back and Forward return to a root-linked thread's reading place; a fresh link reveals it again": [
@@ -2036,39 +1790,24 @@
       "an exact linked reply stays readable when its parent is outside loaded history": [
         3.7, 7.2
       ],
-      "branch hooks land on each reply's avatar across sides and row shapes": [
-        8.7, 34.3
-      ],
-      "crowded capped branches expand once with readable actions at 1024": [
-        17.2, 39.2
-      ],
       "crowded capped branches expand once with readable actions at 1280": [
         17.5, 38.4
-      ],
-      "crowded capped branches expand once with readable actions at 1492": [
-        18.5, 42.6
       ],
       "crowded capped branches expand once with readable actions at 390": [
         17, 28.9
       ],
-      "crowded capped branches expand once with readable actions at 700": [
-        17.8, 34.7
-      ],
       "nested replies send, stay open, and reveal through links at readable panel widths": [
         26.8, 47.5
       ],
-      "touch branch controls › expands with a visible touch target and removes it once open": [
+      "touch branch controls \u203a expands with a visible touch target and removes it once open": [
         5, 7.8
       ]
-    },
-    "tests/browser/new-menu-layout.spec.mjs": {
-      "New remains clickable beside enlarged navigation filters": [3.5, 4.4]
     },
     "tests/browser/new-message-boundary.spec.mjs": {
       "keeps the first unread boundary stable through reading and live appends": [
         15.5, 35
       ],
-      "pending entry membership › does not turn a backdated live arrival into an entry boundary": [
+      "pending entry membership \u203a does not turn a backdated live arrival into an entry boundary": [
         3.9, 7.7
       ],
       "restores the boundary message at its saved offset with warm virtualized geometry": [
@@ -2083,10 +1822,10 @@
         17.5, 37.9
       ],
       "existing DM previews inline and opens its exact thread": [5.2, 12.8],
-      "large recipient directory › paging past 100 preserves the mounted row and scroll position": [
+      "large recipient directory \u203a paging past 100 preserves the mounted row and scroll position": [
         13.6, 18.5
       ],
-      "large recipient directory › reopens a bounded list and reaches offscreen recipients by keyboard and search": [
+      "large recipient directory \u203a reopens a bounded list and reaches offscreen recipients by keyboard and search": [
         14.3, 20.2
       ],
       "profile Message opens a fresh DM and restores a hidden one": [11.9, 22.2]
@@ -2139,9 +1878,6 @@
         0.5, 0.4
       ]
     },
-    "tests/browser/own-video.spec.mjs": {
-      "a stacked own video keeps its size without a byline": [3.4, 4.6]
-    },
     "tests/browser/owned-agent-message-deletion.spec.mjs": {
       "the verified owner confirms a NIP-09 delete for an agent message": [
         4.5, 7.4
@@ -2151,7 +1887,7 @@
       "a page sidebar uses the shell slot, generic toggle, theme, and narrow drawer": [
         5.4, 10.1
       ],
-      "failed page sidebar recovery › recovery navigation scrolls at short heights and enlarged text": [
+      "failed page sidebar recovery \u203a recovery navigation scrolls at short heights and enlarged text": [
         4, 8.3
       ],
       "header pages remain reachable without overlap through scale and resize": [
@@ -2183,17 +1919,8 @@
       "Messages main and secondary panels resize without resetting content": [
         3.7, 6.4
       ],
-      "Messages split opens and closes continuously and reverses without losing content": [
-        3.3, 6
-      ],
       "Workflows main and secondary panels resize without resetting content": [
         3.5, 5.9
-      ],
-      "Workflows split opens and closes continuously and reverses without losing content": [
-        3.6, 6.2
-      ],
-      "joined header seams, drag feedback, and pointer-only overlay motion": [
-        4.3, 5.4
       ]
     },
     "tests/browser/plugin-cli-reload.spec.mjs": {
@@ -2223,9 +1950,6 @@
       "Retry recovers installed activation without installing or enabling again": [
         4.4, 9.3
       ],
-      "Settings controls scale together and keep enlarged labels reachable": [
-        18.8, 54
-      ],
       "a linked preview can close during acquisition and a later link still opens": [
         2.9, 3.9
       ],
@@ -2235,8 +1959,6 @@
         19.1, 43.4
       ],
       "leaving Settings discards a late preview without installing": [3.2, 7.2],
-      "plugin deep link opens the consent flow in Dark mode": [4.7, 11.2],
-      "plugin deep link opens the consent flow in Light mode": [4.7, 11.6],
       "resizing over the catalog keeps focus in visible plugin details": [
         3.4, 9.1
       ],
@@ -2267,7 +1989,7 @@
       "foreground send and cold channel entry remain available during a profile snapshot": [
         4.1, 9.5
       ],
-      "human message bylines omit presence › timeline and thread omit badges while the profile retains presence": [
+      "human message bylines omit presence \u203a timeline and thread omit badges while the profile retains presence": [
         7.5, 7.9
       ],
       "presence becomes usable during held HTTP work and unfinished subscription setup": [
@@ -2275,9 +1997,6 @@
       ],
       "profile snapshot and same-socket renewal coexist with real chat while optional response is held": [
         8.5, 12
-      ],
-      "profile trigger stays transparent through hover, press, and open menu": [
-        4.4, 6.5
       ],
       "real same-origin windows queue one publisher and transfer its Web Lock on close": [
         13.8, 16.7
@@ -2297,22 +2016,6 @@
     "tests/browser/profile-channel-focus.spec.mjs": {
       "profile channel focus ring paints on one row and both list boundaries": [
         9.9, 12.2
-      ]
-    },
-    "tests/browser/profile-contrast.spec.mjs": {
-      "profile avatar and Availability stay readable through hover and press in both themes": [
-        4.7, 9.6
-      ]
-    },
-    "tests/browser/profile-verification.spec.mjs": {
-      "profile verification checkmark follows the verified full name": [
-        8.6, 9.3
-      ],
-      "profile verification checkmark follows the verified username": [7.9, 6.3]
-    },
-    "tests/browser/profiles-appearance.spec.mjs": {
-      "Profiles keeps controls contained and keyboard reachable across text size and widths": [
-        4, 8.3
       ]
     },
     "tests/browser/profiles.spec.mjs": {
@@ -2341,58 +2044,18 @@
       "profile plumbing: exact avatar/mention targets, thread enrichment, lifecycle and recovery": [
         18.9, 16.7
       ],
-      "profile preview fits enlarged text and stops its status with reduced motion": [
-        5.1, 5.6
-      ],
       "profile preview stays inside a Solo conversation beside another pane": [
         4.3, 4.1
       ],
       "profile visits survive passive traversal and X retires active and inactive visits": [
         11.3, 7.9
       ],
-      "touch member actions › keeps the ellipsis available without hover": [
+      "touch member actions \u203a keeps the ellipsis available without hover": [
         4.9, 4.3
-      ],
-      "transient profiles replace without retiring Back/Forward return paths": [
-        8.8, 6.4
-      ]
-    },
-    "tests/browser/quote-styling.spec.mjs": {
-      "sent quotes stay contained and keep their bar in forced colors": [
-        5.2, 3.3
       ]
     },
     "tests/browser/reactions-polish.spec.mjs": {
-      "all reactor names wrap and remain reachable with pointer and keyboard": [
-        27.2, 18.8
-      ],
-      "counted reaction hover leaves the count and capsule stationary": [
-        3.7, 3
-      ],
-      "grouped reaction counts fit and preview in both themes and text sizes": [
-        5.1, 4.4
-      ],
-      "long native reactions and unavailable shortcode artwork stay inside the hit area": [
-        3, 2.4
-      ],
-      "reaction bubbles wrap, preview, toggle, and add from the inline control": [
-        8.5, 5.6
-      ],
-      "reaction control rendering › add-reaction icon stays still while neighboring emojis animate": [
-        6.1, 5.7
-      ],
-      "reaction emojis and hit areas grow together without clipping": [
-        5.5, 3.6
-      ],
-      "reaction previews center above each emoji bubble": [7.1, 5],
-      "reaction previews use the delayed first open, immediate warm switch, and reset delay": [
-        4.3, 3.1
-      ],
-      "scrolling a reaction preview loads previously uncached names": [
-        6.2, 3.7
-      ],
-      "short bubbles keep one reaction beside the add-reaction pill": [5.5, 3],
-      "short reactor lists do not add a keyboard stop": [3.9, 2.9]
+      "scrolling a reaction preview loads previously uncached names": [6.2, 3.7]
     },
     "tests/browser/reactions.spec.mjs": {
       "keyboard removal keeps pointer retry reachable after a rejected deletion": [
@@ -2417,16 +2080,6 @@
       "relay reads recover automatically after the network returns": [
         11.1, 14.3
       ]
-    },
-    "tests/browser/reminders-layout.spec.mjs": {
-      "completion preserves section alignment and avatar opens its conversation": [
-        2.1, 2.9
-      ],
-      "pointer completion animates surviving rows in a scrolled list": [
-        0.9, 1.1
-      ],
-      "reminder rows stay readable and contained at 390px": [1.2, 1.5],
-      "reminder rows stay readable and contained at 480px": [1.2, 1.6]
     },
     "tests/browser/right-pane-dismissal.spec.mjs": {
       "Close all retires mixed active and inactive content visits": [6.6, 14.2],
@@ -2485,19 +2138,8 @@
       "Developer opens through App routing and restores from history": [
         7.8, 10.2
       ],
-      "client performance › records channel opens by source and exports them": [
+      "client performance \u203a records channel opens by source and exports them": [
         13.2, 21
-      ]
-    },
-    "tests/browser/settings-layout.spec.mjs": {
-      "hosted settings empty and setup cards fit without covering their actions": [
-        16.5, 35.9
-      ],
-      "settings empty collections › empty cards fit the settings column and their actions lead to the editor": [
-        15.7, 32.2
-      ],
-      "settings share a centered, bounded column and keep controls contained across themes and widths": [
-        40.2, 80.3
       ]
     },
     "tests/browser/settings-sidebar-width.spec.mjs": {
@@ -2506,10 +2148,6 @@
       ],
       "narrow Settings keeps the clamped channel drawer behind its modal": [
         5.3, 8.2
-      ],
-      "sidebar width survives route remounts when saving it fails": [4.4, 7.5],
-      "sidebar width updates across open windows without losing a draft": [
-        12.2, 18.2
       ]
     },
     "tests/browser/settings.spec.mjs": {
@@ -2527,20 +2165,11 @@
       "avatar Settings access dismisses cleanly and exposes Profile and Plugins": [
         14.2, 21.8
       ],
-      "community administration permissions › shows Membership to a verified owner": [
+      "community administration permissions \u203a shows Membership to a verified owner": [
         6.9, 9.6
       ],
       "discarding community setup leaves the published profile unchanged": [
         4.5, 5.6
-      ],
-      "hosted deletion keeps a foreign owner's full npub inside the dialog and notice": [
-        3.5, 4.5
-      ],
-      "hosted deletion reload keeps the UUID until an enabled manual replay": [
-        4.5, 5.1
-      ],
-      "long Settings sections end with the dialog padding at every width": [
-        3.1, 4.5
       ],
       "narrow plugin details moves focus, skips covered rows, and restores the trigger on Escape": [
         5.8, 6.3
@@ -2550,13 +2179,10 @@
       ],
       "plugin details preserves the catalog scroll position on open and close": [
         3.5, 5.4
-      ],
-      "short narrow Settings keeps plugin copy and controls reachable at 200% interface size": [
-        5.1, 7.5
       ]
     },
     "tests/browser/shortcuts.spec.mjs": {
-      "Settings → Shortcuts rebinds a plugin shortcut live, blocks host conflicts, persists and resets": [
+      "Settings \u2192 Shortcuts rebinds a plugin shortcut live, blocks host conflicts, persists and resets": [
         8.4, 16.6
       ],
       "a shadow-root modal blocks Settings and plugin bindings but allows interface zoom": [
@@ -2571,7 +2197,7 @@
       "real Settings keys respect dialogs and modifiers, focus Settings, and preserve drafts": [
         4.2, 8.2
       ],
-      "scaled history › interface zoom keeps timeline paging and sidebar resizing usable": [
+      "scaled history \u203a interface zoom keeps timeline paging and sidebar resizing usable": [
         5.7, 12.6
       ],
       "shortcut capture keeps its title and keyboard focus visible, with neutral notices and a Tab exit": [
@@ -2582,13 +2208,13 @@
       ]
     },
     "tests/browser/sidebar-contributions.spec.mjs": {
-      "plugin sidebar contributions › failed section icon recovery › contains a failed contributed icon while dragging its fallback section": [
+      "plugin sidebar contributions \u203a failed section icon recovery \u203a contains a failed contributed icon while dragging its fallback section": [
         2.9, 3.1
       ],
-      "plugin sidebar contributions › shows a drag preview for contributed sections": [
+      "plugin sidebar contributions \u203a shows a drag preview for contributed sections": [
         2.8, 3
       ],
-      "plugin sidebar contributions › stay inside the existing Solo and Team rail": [
+      "plugin sidebar contributions \u203a stay inside the existing Solo and Team rail": [
         17.6, 36.7
       ]
     },
@@ -2596,18 +2222,14 @@
       "failed activity reads explain the filter and recover on Retry": [
         5.3, 8.2
       ],
-      "filter action focus › filtered-out row actions return focus to the owning section": [
+      "filter action focus \u203a filtered-out row actions return focus to the owning section": [
         6, 17.8
       ],
       "section filters save activity windows and recover hidden channels": [
         17.3, 49.2
       ]
     },
-    "tests/browser/sidebar-headings.spec.mjs": {
-      "sidebar headings keep readable space and compact disclosure targets at enlarged sizes": [
-        8.5, 25.3
-      ]
-    },
+    "tests/browser/sidebar-headings.spec.mjs": {},
     "tests/browser/sidebar-reveal.spec.mjs": {
       "a user scroll before a delayed entry renders keeps that position for its destination": [
         0.5, 1.1
@@ -2635,12 +2257,12 @@
       "only the top channel-section boundary reveals creation, latches, cancels and saves first": [
         10, 15
       ],
-      "without saved sections › the first Channels boundary works with reduced motion in a narrow sidebar": [
+      "without saved sections \u203a the first Channels boundary works with reduced motion in a narrow sidebar": [
         3.5, 6.4
       ]
     },
     "tests/browser/sidebar-section-removal.spec.mjs": {
-      "section removal › confirmed section removal preserves channels and survives reload": [
+      "section removal \u203a confirmed section removal preserves channels and survives reload": [
         8.2, 16
       ]
     },
@@ -2648,69 +2270,38 @@
       "DM hide control removes a row and a new message restores it": [
         21.3, 38.5
       ],
-      "DM preview wiring › production sidebar wires only 1:1 avatars and preserves their shape and overlap": [
-        5.2, 8.8
-      ],
       "channel establishment preserves an in-flight unread batch and its sidebar badges": [
         9.7, 14.4
       ],
       "edge controls follow scroll and reveal the nearest unread without selection or reads; focus retains existing preparation": [
         13.3, 19.2
       ],
-      "priority dots stay aligned and use the prominent mark color in both modes": [
-        9, 16.3
-      ],
       "resizing, collapsed groups and new unread evidence update only the displayed roster": [
         14.8, 36.1
-      ],
-      "session changes discard the previous sidebar targets and manual unread still participates": [
-        14.9, 27.8
       ]
     },
     "tests/browser/sidenav-polish.spec.mjs": {
       "Inbox and Bestie pages retain companion layout across navigation and resize": [
         6.9, 12.7
       ],
-      "Personal space preserves scope control and global-row geometry": [
-        3.4, 4.8
-      ],
       "Settings retains the sidebar toggle across desktop and narrow layouts": [
         6.1, 14.9
-      ],
-      "channel name fades follow renames without resizing the sidebar": [
-        4.2, 8
-      ],
-      "compact sidenav keeps its geometry across persistent page navigation": [
-        4.9, 9.1
-      ],
-      "non-ready sidebar keeps page rows and Retry reachable by pointer scrolling": [
-        4.2, 6.2
-      ],
-      "section disclosure toggles content and honors reduced motion": [
-        3.5, 6.3
-      ],
-      "shell toggle restores the shared sidebar for Channels and Agents": [
-        6.2, 13
-      ],
-      "sidebar scrollbar stays close to the divider without clipping its native thumb": [
-        2.9, 4.4
-      ],
-      "top bar swaps its pages for an overflow menu when narrow": [3.8, 7.2]
+      ]
     },
     "tests/browser/solo-chats.spec.mjs": {
-      "Berd-style Solo project organization › a project retains two chats and their exact tagged drafts": [
+      "Berd-style Solo project organization \u203a a project retains two chats and their exact tagged drafts": [
         9.1, 26.6
       ],
       "Share opens View only and posts a link without promoting or moving the Solo chat": [
         7, 15.6
       ],
-      "Solo composer caret › a returning draft resumes at its end and picking agents leaves the text alone": [
+      "Solo composer caret \u203a a returning draft resumes at its end and picking agents leaves the text alone": [
         4.9, 13.5
       ],
-      "Solo composer caret › menu picks that edit typed tags keep keyboard focus in the menu, and Tab leaves it": [
+      "Solo composer caret \u203a menu picks that edit typed tags keep keyboard focus in the menu, and Tab leaves it": [
         3.5, 8.3
       ],
-      "Solo send focus › sending keeps the keyboard focus ring off the briefly disabled editor": [
+      "Solo send focus \u203a sending keeps the keyboard focus ring off the briefly disabled editor": [
         3.6, 6.7
       ],
       "View-only Solo conversion preserves access and restores focus after its chat header is replaced": [
@@ -2735,7 +2326,7 @@
       ]
     },
     "tests/browser/solo-navigation.spec.mjs": {
-      "Solo layout › Solo chat keeps new and selected chats usable and full width at 200%": [
+      "Solo layout \u203a Solo chat keeps new and selected chats usable and full width at 200%": [
         4.1, 11
       ],
       "a Solo chat reply shows as a thread and its link opens beside the chat": [
@@ -2743,16 +2334,16 @@
       ]
     },
     "tests/browser/solo-public-access.spec.mjs": {
-      "owner › explains retained access for joined viewers and existing Public chats": [
+      "owner \u203a explains retained access for joined viewers and existing Public chats": [
         34.3, 55.6
       ],
-      "owner › omits Public, retains View only after reload, and restores privacy": [
+      "owner \u203a omits Public, retains View only after reload, and restores privacy": [
         43, 67.1
       ],
-      "visitor › joins as a viewer, keeps Private access and leaves without write access": [
+      "visitor \u203a joins as a viewer, keeps Private access and leaves without write access": [
         18.7, 31.4
       ],
-      "visitor › reads View only without joining and loses access when the chat becomes Private": [
+      "visitor \u203a reads View only without joining and loses access when the chat becomes Private": [
         20, 31.7
       ]
     },
@@ -2781,26 +2372,17 @@
       ]
     },
     "tests/browser/solo-sharing.spec.mjs": {
-      "Messages Share navigation › Messages Share choices never cross source or history visits": [
+      "Messages Share navigation \u203a Messages Share choices never cross source or history visits": [
         4.8, 17
       ],
       "People search holds loading, lists inline results and restores keyboard focus": [
         2.8, 6.9
       ],
-      "View only channel share › pasted owned chats confirm Private and View only while preserving Public access": [
+      "View only channel share \u203a pasted owned chats confirm Private and View only while preserving Public access": [
         14.3, 23.4
       ],
-      "View only channel share › shares View only links with accessible disclosure": [
+      "View only channel share \u203a shares View only links with accessible disclosure": [
         25.8, 46.6
-      ],
-      "a Solo chat link card opens the same authorized conversation in the channel side pane": [
-        4, 6.8
-      ],
-      "owned Solo invitation headings › wrapped saved-agent headings preserve keyboard reachability in dark": [
-        2.3, 5
-      ],
-      "owned Solo invitation headings › wrapped saved-agent headings preserve keyboard reachability in light": [
-        2.4, 5.5
       ]
     },
     "tests/browser/solo-workspace.spec.mjs": {
@@ -2816,16 +2398,16 @@
       "Solo sidebar shares working activity, keyboard preview and local panel navigation": [
         9.2, 22.6
       ],
-      "personal recipients › Solo chat signs only explicit owned recipients and never offers an outside identity, in a linked tab too": [
+      "personal recipients \u203a Solo chat signs only explicit owned recipients and never offers an outside identity, in a linked tab too": [
         6.5, 15.6
       ],
-      "reading › Solo chat focuses and reads a chat clicked while its activity preview is open": [
+      "reading \u203a Solo chat focuses and reads a chat clicked while its activity preview is open": [
         4.8, 9.8
       ],
-      "reading › Solo chat reads a chat opened from the sidebar, so it stays unbolded after leaving": [
+      "reading \u203a Solo chat reads a chat opened from the sidebar, so it stays unbolded after leaving": [
         4.2, 8.3
       ],
-      "touch sidebar activity › working remains visible beside the row menu": [
+      "touch sidebar activity \u203a working remains visible beside the row menu": [
         5.9, 11.3
       ]
     },
@@ -2846,29 +2428,24 @@
       "offline reload remains readable and recovers in place on the browser online signal": [
         8.6, 12.9
       ],
-      "pending startup navigation › cold conversation access stays behind launch until resolution fails": [
+      "pending startup navigation \u203a cold conversation access stays behind launch until resolution fails": [
         4.3, 5
       ],
-      "pending startup navigation › waits for a conversation absent from the saved roster, then opens it live": [
+      "pending startup navigation \u203a waits for a conversation absent from the saved roster, then opens it live": [
         11.9, 16.8
       ],
-      "populated device cache › selected conversation paints with 64 saved heads while handshake is held": [
+      "populated device cache \u203a selected conversation paints with 64 saved heads while handshake is held": [
         15.4, 27
       ],
       "reload restores the selected conversation/groups before handshake and updates without replacing its DOM": [
         16.3, 25.6
       ],
-      "saved DM labels › restores the sidebar name even when the DM was never opened": [
+      "saved DM labels \u203a restores the sidebar name even when the DM was never opened": [
         10.3, 15.7
       ]
     },
     "tests/browser/tab-close-others.spec.mjs": {
       "a tab's Close other tabs keeps only that tab": [7.3, 13.8]
-    },
-    "tests/browser/terminal-motion.spec.mjs": {
-      "terminal drawer shares panel motion without delaying close or losing the session": [
-        4.7, 3.9
-      ]
     },
     "tests/browser/terminal-renderer.spec.mjs": {
       "focused terminal follows rebind, restore and reset without swallowing the chord or writing it to the shell": [
@@ -2923,16 +2500,16 @@
       ]
     },
     "tests/browser/thread-resize.spec.mjs": {
-      "exact history resize ownership › exact target shift committed with a live reply": [
+      "exact history resize ownership \u203a exact target shift committed with a live reply": [
         7.1, 8.4
       ],
-      "exact history resize ownership › held exact target resize followed by live reply": [
+      "exact history resize ownership \u203a held exact target resize followed by live reply": [
         10, 10.5
       ],
-      "exact history resize ownership › reading position contraction clamped with a live reply": [
+      "exact history resize ownership \u203a reading position contraction clamped with a live reply": [
         6.5, 7.7
       ],
-      "exact history resize ownership › reading position shift committed with a live reply": [
+      "exact history resize ownership \u203a reading position shift committed with a live reply": [
         6.2, 7.4
       ],
       "thread preserves bottom and reading position through activity and composer resizing": [
@@ -2955,19 +2532,19 @@
       "channel bottom quiets ordinary replies newer than the latest top-level message without reading their threads": [
         5.2, 9.8
       ],
-      "mentioned reply priority › a mention and broadcast remain distinguishable in Activity": [
+      "mentioned reply priority \u203a a mention and broadcast remain distinguishable in Activity": [
         6.2, 12.1
       ],
-      "mentioned reply priority › an Activity reopening leaves focus the person moved meanwhile": [
+      "mentioned reply priority \u203a an Activity reopening leaves focus the person moved meanwhile": [
         7.6, 15.8
       ],
-      "mentioned reply priority › opening a main-pane thread from Activity reads it, not the side-pane thread": [
+      "mentioned reply priority \u203a opening a main-pane thread from Activity reads it, not the side-pane thread": [
         8.7, 16.4
       ],
-      "mentioned reply priority › opening a thread from Activity reads it when its channel's pane was collapsed": [
+      "mentioned reply priority \u203a opening a thread from Activity reads it when its channel's pane was collapsed": [
         8.4, 15.6
       ],
-      "mentioned reply priority › opening an already-open thread from Activity reads it": [
+      "mentioned reply priority \u203a opening an already-open thread from Activity reads it": [
         6.9, 13.3
       ],
       "opening a fitting thread reads after unchanged-row continuation without another gesture": [
@@ -2994,7 +2571,7 @@
     },
     "tests/browser/thread-video.spec.mjs": {
       "channel thread hands off to a stable video viewer": [5.6, 11.2],
-      "public channel preview › keeps a thread reply video open without joining the channel": [
+      "public channel preview \u203a keeps a thread reply video open without joining the channel": [
         5.9, 10.8
       ]
     },
@@ -3153,28 +2730,28 @@
       "Messages startup waits for channel discovery before loading templates": [
         6.6, 11.7
       ],
-      "a join burst longer than a history page › opening the channel reads the messages behind the joins": [
+      "a join burst longer than a history page \u203a opening the channel reads the messages behind the joins": [
         2.9, 6.8
       ],
       "a surviving window publishes a closed window's durable read intent": [
         18.6, 29.4
       ],
-      "automatic catch-up after membership rows › own-composer focus quiets a channel whose last visible row is membership activity": [
+      "automatic catch-up after membership rows \u203a own-composer focus quiets a channel whose last visible row is membership activity": [
         2.7, 6.8
       ],
-      "built sidebar → visible dwell → durable journal → encrypted broker publication; reload preserves intent": [
+      "built sidebar \u2192 visible dwell \u2192 durable journal \u2192 encrypted broker publication; reload preserves intent": [
         15.9, 25.3
       ],
-      "explicit mark-through with membership activity › activity-only history explains the missing message without clearing manual unread": [
+      "explicit mark-through with membership activity \u203a activity-only history explains the missing message without clearing manual unread": [
         6.4, 14.9
       ],
-      "explicit mark-through with membership activity › chat followed by membership activity clears manual unread through the newest chat": [
+      "explicit mark-through with membership activity \u203a chat followed by membership activity clears manual unread through the newest chat": [
         7.2, 15.4
       ],
       "focus cancellation and local manual-unread survive reload until explicit mark-through or reading to the bottom": [
         11.8, 25.2
       ],
-      "local receipt reserve › a viewport receipt survives other-channel pressure and app reload": [
+      "local receipt reserve \u203a a viewport receipt survives other-channel pressure and app reload": [
         52, 83.8
       ]
     },
@@ -3182,7 +2759,7 @@
       "retry after a failed install releases native update resources before checking again": [
         3.7, 5
       ],
-      "the ready toast yields to Settings → Updates, which offers the same action": [
+      "the ready toast yields to Settings \u2192 Updates, which offers the same action": [
         3.5, 7.2
       ],
       "update checks recover from failure, download, and restart from the toast": [
@@ -3192,17 +2769,6 @@
     "tests/browser/user-status.spec.mjs": {
       "statuses edit, synchronize, clear, reject stale traffic and retain failed drafts": [
         16.2, 16.3
-      ]
-    },
-    "tests/browser/video-preview-sizing.spec.mjs": {
-      "extreme video metadata stays bounded with reachable controls and uncropped content": [
-        3.5, 3.9
-      ],
-      "portrait and tall images keep proportional bounded frames without side bars": [
-        51.6, 25.8
-      ],
-      "video-only outgoing messages keep a readable, proportional preview": [
-        4, 3.2
       ]
     },
     "tests/browser/voice-notes.spec.mjs": {
@@ -3481,7 +3047,6 @@
     "src/bundled/discovery.test.ts": 0,
     "src/bundled/emoji/CustomEmoji.test.tsx": 0.2,
     "src/bundled/emoji/CustomEmojiSettings.test.tsx": 4.5,
-    "src/bundled/emoji/EmojiPicker.appearance.test.tsx": 0.8,
     "src/bundled/emoji/EmojiPicker.requests.test.tsx": 1.3,
     "src/bundled/emoji/copy-emoji.test.ts": 0.2,
     "src/bundled/emoji/emoji-mart.test.ts": 1.4,
@@ -3859,7 +3424,6 @@
     "src/features/messages/TerminalMentionEdit.regression.test.tsx": 0.4,
     "src/features/messages/ThreadPanel.identity.test.tsx": 1.1,
     "src/features/messages/ThreadPanel.nesting.test.tsx": 3.4,
-    "src/features/messages/ThreadPanel.profile.test.tsx": 3.6,
     "src/features/messages/ThreadPanel.test.tsx": 4.5,
     "src/features/messages/TypingIndicator.stop.test.tsx": 1,
     "src/features/messages/TypingIndicator.test.tsx": 5.6,
@@ -3897,7 +3461,6 @@
     "src/features/messages/message-copy.test.ts": 0,
     "src/features/messages/message-edit.test.ts": 0,
     "src/features/messages/message-grouping.test.ts": 0,
-    "src/features/messages/message-highlight.test.ts": 0,
     "src/features/messages/message-link-parts.test.ts": 0.1,
     "src/features/messages/message-references.test.ts": 0,
     "src/features/messages/message-selection.test.ts": 0.1,
@@ -4157,7 +3720,6 @@
     "src/shared/design-system/chips/address.test.ts": 0,
     "src/shared/design-system/chips/faceResolver.test.ts": 0,
     "src/shared/design-system/overlayLayer.test.tsx": 0.9,
-    "src/shared/design-system/tokens/brand.test.ts": 0,
     "src/shared/design-system/tokens/contrast.test.mjs": 8.8,
     "src/shared/design-system/tokens/registry.test.ts": 0,
     "src/shared/design-system/ui/Avatar.lifecycle.test.tsx": 0.4,
@@ -4170,7 +3732,6 @@
     "src/shared/design-system/ui/PreferenceRow.test.tsx": 0.4,
     "src/shared/design-system/ui/RadioGroup.test.tsx": 0.4,
     "src/shared/design-system/ui/Select.test.tsx": 0.5,
-    "src/shared/design-system/ui/SidebarNavigation.test.tsx": 1.5,
     "src/shared/design-system/ui/SplitButton.test.tsx": 0.4,
     "src/shared/design-system/ui/Toast.test.tsx": 1.5,
     "src/shared/design-system/ui/Tooltip.test.tsx": 1.3,
