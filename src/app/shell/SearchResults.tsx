@@ -1009,7 +1009,11 @@ export function SearchResults({
     key: peopleNeedle,
     settled: !personDirectory.loading,
   });
-  useMentionArchives(session, (showAuthorPicker && !offline) || peopleActive);
+  // Blank suggestions label DMs with archived people too.
+  useMentionArchives(
+    session,
+    (showAuthorPicker && !offline) || peopleActive || !query.trim(),
+  );
   // People labels come from one names scope built each render.
   useNamesRevision(session.names, peopleActive || showAuthorPicker);
   // The viewer's own agents open a new chat, not a direct message: the
@@ -1493,14 +1497,24 @@ export function SearchResults({
     conversationRanks.set(channel.id, rank);
     return rank;
   };
+  // A one-to-one DM whose person is archived or being deleted stays findable,
+  // marked and after every live person.
+  const archivedDm = (channel: ChannelSummary) =>
+    channel.channelType === "dm" &&
+    channel.participants?.length === 1 &&
+    agentUnavailable(session, channel.participants[0] ?? "");
   // What the viewer chose before for this typed text. Only candidates that
-  // match count, so a stale choice cannot add a row.
+  // match count, so a stale choice cannot add a row, and an archived DM's
+  // pick neither leads nor shadows an older live one.
   const picked = usage.pick(
     needle,
     new Set([
       ...channels
         .filter(
-          (channel) => parsed.text && conversationRank(channel) !== undefined,
+          (channel) =>
+            parsed.text &&
+            !archivedDm(channel) &&
+            conversationRank(channel) !== undefined,
         )
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
@@ -1764,6 +1778,7 @@ export function SearchResults({
       return (channel.members?.length ?? 0) > 2
         ? `${authorName(latest, channel)}: ${latest.preview}`
         : latest.preview;
+    if (archivedDm(channel)) return "Archived";
     return channel.lastActivityAt
       ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
       : "Direct message";
@@ -2032,14 +2047,15 @@ export function SearchResults({
   // People order: a one-to-one DM is the closest relationship (band 0) and a
   // group DM the next (band 1), as the exact name and the earlier pick lead
   // either way. A DM found only by a looser match than a later word (inside a
-  // word, initials, words in any order) follows every person.
-  // Equal places put the most recent conversation first.
+  // word, initials, words in any order) follows every person, and a DM with
+  // an archived person follows those. Equal places put the most recent conversation first.
   const recency = (channel: ChannelSummary | undefined) =>
     channel ? (channel.lastActivityAt ?? channel.updatedAt ?? 0) : 0;
   const dmOrder = (channel: ChannelSummary) => {
     const rank = conversationRank(channel);
-    const band =
-      rank === MatchRank.exact || `channel:${channel.id}` === picked
+    const band = archivedDm(channel)
+      ? 6
+      : rank === MatchRank.exact || `channel:${channel.id}` === picked
         ? 0
         : rank === undefined || rank > MatchRank.wordStart
           ? 5

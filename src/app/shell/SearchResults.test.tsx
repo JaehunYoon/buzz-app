@@ -9195,6 +9195,77 @@ it("lists people and your DMs with them as one People list, closest and most rec
   }
 });
 
+it("keeps a DM with an archived person findable, marked Archived, after live people and never a remembered pick", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    live = keypair(),
+    gone = keypair();
+  const profiles = [
+    profile(live, { name: "Sam Live" }),
+    profile(gone, { name: "Sam Gone" }),
+  ];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    async query(filters) {
+      return profiles.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const t = peopleSession(owner.session, [
+    { pubkey: live.pubkey, name: "Sam Live" },
+    { pubkey: gone.pubkey, name: "Sam Gone" },
+  ]);
+  const now = Math.floor(Date.now() / 1000);
+  const goneDm = {
+    id: "dm-gone",
+    name: "",
+    channelType: "dm" as const,
+    participants: [gone.pubkey],
+    lastActivityAt: now,
+  };
+  const base = t.session.channels.list();
+  const list = { ...base, channels: [...base.channels, goneDm] };
+  const known = { status: "ready" as const, archived: [gone.pubkey] };
+  const session = {
+    ...t.session,
+    channels: { ...t.session.channels, list: () => list },
+    archives: { ...t.session.archives, snapshot: () => known },
+  } as typeof t.session;
+  const open = vi.fn();
+  const props = {
+    session,
+    onQueryChange: () => {},
+    input: createRef<HTMLInputElement>(),
+    pages: [],
+    openNewMessage: () => {},
+    openConversation: open,
+  };
+  const rows = () =>
+    within(screen.getByRole("group", { name: "People" })).getAllByRole(
+      "option",
+    );
+  try {
+    await owner.session.profiles.ensure([live.pubkey, gone.pubkey]);
+    // A pick of the archived DM neither leads nor earns "You picked this before".
+    recordChoice("people-picks", "sam", "channel:dm-gone");
+    render(<SearchResults {...props} usageScope="people-picks" query="sam" />);
+    await waitFor(() =>
+      expect(rows().map((row) => row.textContent)).toEqual([
+        expect.stringMatching(/Sam Live.*Start a direct message$/),
+        expect.stringMatching(/Sam Gone.*Archived$/),
+      ]),
+    );
+    expect(screen.queryByText(/You picked this before/)).toBeNull();
+    fireEvent.click(rows()[1] as HTMLElement);
+    expect(open).toHaveBeenCalledWith("dm-gone");
+  } finally {
+    localStorage.clear();
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("opens a DM from a person row through the confirmed open until the relay's hidden DMs load", async () => {
   // Before the first visibility snapshot, a DM the relay hides looks
   // visible. The confirmed open asks the relay to unhide it, so the sidebar
