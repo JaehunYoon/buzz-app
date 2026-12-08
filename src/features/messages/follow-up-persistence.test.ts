@@ -1155,6 +1155,26 @@ it("retires a row whose delivery was accepted while its failed Send held it", as
   expect(h.send).toHaveBeenCalledOnce();
 });
 
+it("keeps a Send pressed after another window's hold while this Recover waited", async () => {
+  const { restarted, id } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  const release = await holdRow(id);
+  const recovered = restarted.queue.recover(id);
+  // Another window recovers it first, and this window shows that.
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(restarted.queue.snapshot()[0]).toMatchObject({
+    restored: true,
+    recoveredSend: true,
+  });
+  // The person presses the Send that is now enabled.
+  restarted.queue.sendNow(id);
+  release();
+  await recovered;
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+});
+
 it("recovers only a send that was interrupted", async () => {
   const first = fixture();
   const id = first.enqueue();

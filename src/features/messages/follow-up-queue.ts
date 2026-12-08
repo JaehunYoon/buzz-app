@@ -1345,6 +1345,8 @@ function createQueue(session: RelaySession) {
           edits.has(id)
         )
           throw unavailable();
+        // Whether another window had saved the hold before this one could.
+        let found = false;
         // Waits for a window that holds the row, then checks it again.
         const adopted = await storage.lockChat(entry.channelId, () =>
           storage.lock(id, async () => {
@@ -1394,10 +1396,14 @@ function createQueue(session: RelaySession) {
             // clears its sending mark and saves the hold, so every window that
             // loads it waits for its own Send, not a Resume.
             if (saved.held !== true) storage.hold(id);
+            else found = true;
             return false;
           }),
         );
         if (adopted) return;
+        // This window already shows another window's hold, and a Send
+        // pressed since then is the person's fresh Send: keep it.
+        if (found && heldHere(entry)) return;
         // A Send started before the interruption does not carry over.
         held(entry);
         entries = [...entries];
