@@ -302,6 +302,42 @@ describe("Huddle lifetime", () => {
     expect(h.service.snapshot().muted).toBe(true);
     await h.dispose();
   });
+  it("applies a headset gesture made while its own mute is in flight", async () => {
+    const h = harness();
+    await h.service.join(destination);
+    h.receive({ type: "connected", room: "room", participants: [] });
+    await vi.waitFor(() => expect(h.inputMute.start).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [first, second, third] = [
+      deferred<void>(),
+      deferred<void>(),
+      deferred<void>(),
+    ];
+    h.inputMute.set
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockImplementationOnce(() => third.promise);
+    // A double press: the first echo arrives once the button has moved on.
+    h.service.mute();
+    h.service.mute();
+    await vi.waitFor(() => expect(h.inputMute.set).toHaveBeenCalledTimes(2));
+    h.headset(true);
+    first.resolve();
+    h.headset(false);
+    second.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.service.snapshot().muted).toBe(false);
+    expect(h.audio.mute).toHaveBeenCalledTimes(2);
+    // A gesture after the echo waits for the call, then applies.
+    h.service.mute();
+    await vi.waitFor(() => expect(h.inputMute.set).toHaveBeenCalledTimes(3));
+    h.headset(true);
+    h.headset(false);
+    expect(h.service.snapshot().muted).toBe(true);
+    third.resolve();
+    await vi.waitFor(() => expect(h.service.snapshot().muted).toBe(false));
+    await h.dispose();
+  });
   it("tells the system mute which microphone the Huddle uses", async () => {
     const h = harness();
     let state: AudioSettingsState = {
