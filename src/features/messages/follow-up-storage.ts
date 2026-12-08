@@ -41,6 +41,9 @@ export type FollowUpHandoff = {
   recipients: readonly string[];
   complete?: true;
   owner?: string;
+  /** Written by builds that mark each row they may still deliver, so
+   * Recover needs no handoff owner check for it. */
+  marked?: true;
 };
 const prefix = "follow-up:";
 export const followUpRecovery = (id: string) => ({
@@ -163,7 +166,9 @@ export function followUpStorage(scope: string) {
         ((value as FollowUpHandoff).owner !== undefined &&
           typeof (value as FollowUpHandoff).owner !== "string") ||
         ((value as FollowUpHandoff).complete !== undefined &&
-          (value as FollowUpHandoff).complete !== true)
+          (value as FollowUpHandoff).complete !== true) ||
+        ((value as FollowUpHandoff).marked !== undefined &&
+          (value as FollowUpHandoff).marked !== true)
       )
         throw new Error("Queued message ordering is unavailable. Try again.");
       return value as FollowUpHandoff;

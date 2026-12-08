@@ -926,6 +926,38 @@ it("refuses Recover while another window's Outbox still holds the unsaved send",
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
+it("refuses Recover while an older build's open window owns the row's handoff", async () => {
+  const { restarted, id } = await interruptedRow();
+  const owner = `buzz-follow-up-window:${crypto.randomUUID()}`;
+  let close = () => {};
+  await new Promise<void>((granted) => {
+    void navigator.locks.request(
+      owner,
+      () =>
+        new Promise<void>((done) => {
+          close = done;
+          granted();
+        }),
+    );
+  });
+  const saved = followUpStorage(scope).load();
+  followUpStorage(scope).claim(saved[0]?.channelId ?? "", {
+    id,
+    recipients: saved[0]?.recipients ?? [],
+    owner,
+  });
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Another open window is still sending this message",
+  );
+  expect(followUpStorage(scope).load()).toEqual(saved);
+  close();
+  await vi.waitFor(async () => {
+    await restarted.queue.recover(id);
+  });
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
 it("lets Recover go ahead once the sending window lets go of the row", async () => {
   const first = fixture();
   await first.owner.ready;

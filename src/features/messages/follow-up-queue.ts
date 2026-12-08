@@ -516,6 +516,7 @@ function createQueue(session: RelaySession) {
         message: receipt.event.id,
         recipients: entry.recipients,
         owner: await storage.owner(),
+        marked: true as const,
         ...(complete ? { complete: true as const } : {}),
       };
       storage.claim(entry.channelId, handoff);
@@ -717,7 +718,7 @@ function createQueue(session: RelaySession) {
         storage.claim(entry.channelId, {
           id: entry.id,
           recipients: entry.recipients,
-          ...(owner ? { owner } : {}),
+          ...(owner ? { owner, marked: true as const } : {}),
         });
         claimed = true;
         storage.sending(entry.id, true);
@@ -736,7 +737,7 @@ function createQueue(session: RelaySession) {
             id: entry.id,
             message: id,
             recipients: entry.recipients,
-            ...(owner ? { owner } : {}),
+            ...(owner ? { owner, marked: true as const } : {}),
           };
           handoffs.set(entry.channelId, handoff);
           storage.claim(entry.channelId, handoff);
@@ -1318,8 +1319,17 @@ function createQueue(session: RelaySession) {
               throw new Error(notice);
             }
             // An open window whose Outbox could not save the send may still
-            // deliver it from memory. Older builds leave no mark to check.
-            if (await liveElsewhere(id))
+            // deliver it. Builds without row marks name their live sender
+            // only on the chat's handoff, when it is this row's.
+            const handoff = storage.handoff(entry.channelId);
+            if (
+              (await liveElsewhere(id)) ||
+              (handoff?.id === id &&
+                !handoff.marked &&
+                !!handoff.owner &&
+                handoff.owner !== (await storage.owner()) &&
+                (await storage.isLive(handoff)))
+            )
               throw new Error(
                 "Another open window is still sending this message. Check that window, or close it, then recover it here.",
               );
