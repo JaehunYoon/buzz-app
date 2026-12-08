@@ -1,3 +1,4 @@
+import { isThreadTitleLine } from "./thread-title-line";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import {
@@ -1530,7 +1531,9 @@ function MessageRowContent({
             {/* Bubbles end a group with its avatar; a flat list starts with it. */}
             {!renderMessage &&
               (!(flat ? stackPrevious : stackNext) || avatarFocused) && (
-                <div className={styles.messageAvatar}>{avatar}</div>
+                <div className={styles.messageAvatar} data-message-avatar="">
+                  {avatar}
+                </div>
               )}
             {!renderMessage && flat && stackPrevious && (
               <span className={styles.continuationTime}>
@@ -2359,32 +2362,16 @@ const titleLine = (
   }: MessageRowProps,
   renderer: MessageRenderer | undefined,
 ) =>
-  !!row.threadTitle &&
-  !renderer &&
-  !/[\r\n]/.test(row.content.trim()) &&
-  !!titleText(row.content) &&
-  !row.threadRootId &&
   layout === "timeline" &&
   !!onOpenThread &&
-  (startsThreads || row.replyCount > 0) &&
-  row.delivery !== "failed" &&
-  row.delivery !== "unknown" &&
-  !!row.content.trim() &&
-  !row.attachments.length &&
-  !row.forward &&
-  !row.diff &&
-  !row.agentEnvelope &&
-  !row.pluginRequest &&
-  !row.audience &&
-  !row.workflowOwnerId &&
-  !row.membership &&
-  !row.huddle;
+  !renderer &&
+  isThreadTitleLine(row, startsThreads);
 
 /** A top-level message whose signer marked it as only its thread's title
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
  * full; the message menu keeps its usual actions. */
-function ThreadTitleRow(props: MessageRowProps) {
+export function ThreadTitleRow(props: MessageRowProps) {
   const { row, session, media, agentPubkeys, onOpenThread } = props;
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);

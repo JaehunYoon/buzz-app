@@ -1,3 +1,7 @@
+import {
+  useThreadTitlePresentation,
+  setThreadTitlePresentation,
+} from "../../features/messages/thread-title-preference";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -18,6 +22,9 @@ import {
   MenuIcon,
   MenuNote,
   MenuSeparator,
+  MenuGroupLabel,
+  MenuRadioGroup,
+  MenuRadioItem,
 } from "../../shared/design-system/ui/Menu";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
@@ -52,6 +59,8 @@ export function ChannelHeaderMenu({
   menuPanels?: readonly RegisteredPanel[] | undefined;
   openMenuPanel?: ((panel: RegisteredPanel) => void) | undefined;
 }) {
+  const titles = useThreadTitlePresentation(session.scope, channel?.id ?? "");
+  const [preferenceError, setPreferenceError] = useState(false);
   const [open, setOpen] = useState(false);
   const finalFocus = useRef<(() => HTMLElement | false) | undefined>(undefined);
   const handoff = useChannelNavigation();
@@ -121,6 +130,32 @@ export function ChannelHeaderMenu({
       {readAction.state?.pending && <MenuNote role="status">Saving…</MenuNote>}
       {readAction.state?.error && (
         <MenuNote role="alert">{readAction.state.error}</MenuNote>
+      )}
+      {channel && (
+        <>
+          <MenuSeparator />
+          <MenuRadioGroup
+            value={titles}
+            onValueChange={(value) => {
+              setPreferenceError(
+                !setThreadTitlePresentation(
+                  session.scope,
+                  channel.id,
+                  value === "gutter" ? "gutter" : "rows",
+                ),
+              );
+            }}
+          >
+            <MenuGroupLabel>Thread titles</MenuGroupLabel>
+            <MenuRadioItem value="rows">Compact rows</MenuRadioItem>
+            <MenuRadioItem value="gutter">Gutter marks</MenuRadioItem>
+          </MenuRadioGroup>
+          {preferenceError && (
+            <MenuNote role="alert">
+              Couldn’t save this choice on this device. Try again.
+            </MenuNote>
+          )}
+        </>
       )}
       {lifecycle}
     </MenuPopup>

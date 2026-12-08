@@ -4924,3 +4924,9 @@ html[data-keyboard-navigation]
   > .audiencePanel {
   grid-row: 2;
 }
+
+/* Virtua's layout containment gives every item its own stacking context.
+   A seam's overflowing mark must paint and hit-test above adjacent messages. */
+.feed ol > li:has([data-gutter-run]) {
+  z-index: 2;
+}

@@ -1,6 +1,7 @@
+import { ChannelHeaderMenu } from "../../src/bundled/channels/ChannelHeaderMenu";
 // Real timeline and Virtua, with local data and no broker or live credentials.
 import { createRoot } from "react-dom/client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { ChannelTimeline } from "../../src/features/messages/ChannelTimeline";
 import { createRelaySession } from "../../src/features/relay/session";
 import { keypair, metadata, roster } from "../../src/features/relay/testing";
@@ -13,6 +14,7 @@ import { createAppearance } from "../../src/shared/theme/service";
 
 const relayed = new URLSearchParams(location.search).get("relayed");
 const titles = new URLSearchParams(location.search).has("thread-title");
+const gutter = new URLSearchParams(location.search).has("gutter");
 // Follows the system scheme, so its screenshots can show both themes.
 if (titles) createAppearance();
 const viewer = keypair();
@@ -53,6 +55,7 @@ const update = (index: number, activity = true): ChannelMessage => ({
 const note = "The complete handoff remains readable when this preview opens.";
 function Fixture() {
   useKeyboardFocusVisibility();
+  const menuTrigger = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState<string>();
   const [rows, setRows] = useState<ChannelMessage[]>(
     titles
@@ -81,6 +84,19 @@ function Fixture() {
               },
             ],
           },
+          ...(gutter
+            ? [
+                {
+                  ...update(3, false),
+                  threadTitle: true,
+                  content: "Third title",
+                },
+                {
+                  ...update(4, false),
+                  content: "The surrounding conversation continues here.",
+                },
+              ]
+            : []),
         ]
       : relayed !== null
         ? [
@@ -122,6 +138,40 @@ function Fixture() {
       }}
     >
       <nav style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {gutter && (
+          <>
+            <ChannelHeaderMenu
+              session={owner.session}
+              channel={{
+                id: "solo",
+                name: "Example channel",
+                channelType: "stream",
+                members: [viewer.pubkey],
+                readOnly: true,
+              }}
+              trigger={menuTrigger}
+              openDetails={() => {}}
+            />
+            <Button
+              onClick={() =>
+                setRows([
+                  ...Array.from({ length: 80 }, (_, i) => ({
+                    ...update(i - 80, false),
+                    content: `Earlier message ${i}`,
+                  })),
+                  ...rows,
+                  ...Array.from({ length: 80 }, (_, i) => ({
+                    ...update(i + 5, false),
+                    content: `Later message ${i}`,
+                  })),
+                ])
+              }
+            >
+              Surround with history
+            </Button>
+          </>
+        )}
+
         <Button
           onClick={() =>
             setRows([
@@ -135,7 +185,7 @@ function Fixture() {
         <Button
           onClick={() =>
             setTarget({
-              messageId: "activity-0",
+              messageId: gutter ? "2".repeat(64) : "activity-0",
               signal: new AbortController().signal,
             })
           }
@@ -150,10 +200,11 @@ function Fixture() {
       <div className={styles.thread} style={{ flex: 1 }}>
         <ChannelTimeline
           transient
+          viewer={viewer.pubkey}
           channelId="solo"
-          scope="activity-groups-fixture"
+          scope={gutter ? owner.session.scope : "activity-groups-fixture"}
           queries={owner.session}
-          chatPresentation
+          chatPresentation={!gutter}
           inlineTarget={inlineTarget}
           window={{
             channelId: "solo",

@@ -1,4 +1,7 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { GutterMarkRun } from "./GutterMarkRun";
+import { isThreadTitleLine } from "./thread-title-line";
+import { useThreadTitlePresentation } from "./thread-title-preference";
 import type { DetailsState } from "./DetailsMessage";
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
 import { detailsSheetOverlap, useComposerScope } from "./composer-overlay";
@@ -46,6 +49,7 @@ import { Virtualizer, type VirtualizerHandle } from "virtua";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
+  gutterRuns,
   continuesMessageGroup,
   newestRow,
   publicMessageNeighbor,
@@ -863,6 +867,42 @@ function Timeline({
         return next;
       });
   }, []);
+  const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const titleRenderers = useSyncExternalStore(
+    extensions?.messages?.subscribe ?? noSubscribe,
+    extensions?.messages?.snapshot ?? noContributions,
+    noContributions,
+  );
+  const titleRuns = useMemo(
+    () =>
+      titlePresentation === "gutter" && onOpenThread
+        ? gutterRuns(
+            chronologicalRows,
+            (row) =>
+              isThreadTitleLine(row, startsThreads) &&
+              !titleRenderers.some((renderer) => {
+                try {
+                  return renderer.matches(row);
+                } catch {
+                  return false;
+                }
+              }),
+            newMessageBoundaryId,
+          )
+        : [],
+    [
+      titlePresentation,
+      onOpenThread,
+      chronologicalRows,
+      startsThreads,
+      titleRenderers,
+      newMessageBoundaryId,
+    ],
+  );
+  const gutterIds = useMemo(
+    () => new Set(titleRuns.flatMap((run) => run.ids)),
+    [titleRuns],
+  );
   const presentation = useActivityPresentation(
     chronologicalRows,
     queries.agentActivity,
@@ -871,10 +911,11 @@ function Timeline({
   // Relayed runs fold, focus and restore through the same disclosures as activity.
   const activity = useMemo(
     () => [
+      ...titleRuns,
       ...presentation.groups,
       ...relayedRuns(chronologicalRows, newMessageBoundaryId),
     ],
-    [presentation.groups, chronologicalRows, newMessageBoundaryId],
+    [titleRuns, presentation.groups, chronologicalRows, newMessageBoundaryId],
   );
   const stableActivity = useStableRowActivity(chronologicalRows);
   const rowById = useMemo(() => {
@@ -941,7 +982,10 @@ function Timeline({
   const containedOwnerCache = useRef(new Map<string, string | undefined>());
   const nextContainedOwners = new Map(
     activity
-      .filter((group) => group.ids.some((id) => expandedActivity.has(id)))
+      .filter(
+        (group) =>
+          "gutter" in group || group.ids.some((id) => expandedActivity.has(id)),
+      )
       .flatMap((group) => group.ids.map((id) => [id, group.ids[0]] as const)),
   );
   // Profile/status refreshes can rebuild the projection without moving rows.
@@ -987,7 +1031,7 @@ function Timeline({
   }, [rows, focusedActivityId]);
   // Only read at mount and unmount, so build it on demand.
   const signature = () =>
-    `${geometrySignature(visibleRows, profiles, resolveName)}:${JSON.stringify([...foldedActivity].sort())}`;
+    `${geometrySignature(visibleRows, profiles, resolveName)}:${titlePresentation}:${JSON.stringify([...foldedActivity].sort())}`;
   // Mount the saved boundary before restoration measures its divider inset.
   const nothingKept =
     !focusedMessageId &&
@@ -1423,7 +1467,7 @@ function Timeline({
     const id = targetId ?? revealMessageId;
     const request = targetSignal ?? revealMessageId;
     if (!id || !request) return;
-    if (!rows.some((row) => row.id === id)) return;
+    if (!chronologicalRows.some((row) => row.id === id)) return;
     const older = activity.find((group) => group.ids.includes(id))?.ids;
     // A target that joins a group later, as a relay does once its owner
     // verifies, opens that group. One that stays in a group stays as the
@@ -1434,7 +1478,14 @@ function Timeline({
     activityReveal.current = visit;
     if (older && foldedActivity.has(id))
       setExpandedActivity((expanded) => new Set([...expanded, ...older]));
-  }, [activity, rows, targetId, targetSignal, revealMessageId, foldedActivity]);
+  }, [
+    activity,
+    chronologicalRows,
+    targetId,
+    targetSignal,
+    revealMessageId,
+    foldedActivity,
+  ]);
   // Positioning waits for the exact reveal, then must run again: a reveal that
   // leaves the reader at the bottom keeps following late row measurement.
   const [revealedSignal, setRevealedSignal] = useState<AbortSignal>();
@@ -2792,11 +2843,11 @@ function Timeline({
             const previousRow =
               row.audience === "agents"
                 ? rows[index - 1]
-                : publicMessageNeighbor(rows, index, -1);
+                : publicMessageNeighbor(rows, index, -1, gutterIds);
             const nextRow =
               row.audience === "agents"
                 ? rows[index + 1]
-                : publicMessageNeighbor(rows, index, 1);
+                : publicMessageNeighbor(rows, index, 1, gutterIds);
             const day =
               index === 0
                 ? true
@@ -2883,17 +2934,25 @@ function Timeline({
               </div>
             );
             // A relayed run starts at the first unread message, so the line goes above it.
-            const unreadRun = !!disclosure && "relayed" in disclosure;
+            const unreadRun =
+              !!disclosure &&
+              ("relayed" in disclosure || "gutter" in disclosure);
             return (
               <Fragment key={row.id}>
                 {unreadRun && newMessages}
                 {disclosure && (
                   <div
-                    className={styles.activityDisclosure}
+                    className={
+                      "gutter" in disclosure
+                        ? undefined
+                        : styles.activityDisclosure
+                    }
                     data-activity-group-id={disclosure.ids[0]}
                   >
                     {/* A relayed run lists its lines without their own dividers. */}
-                    {(!disclosure.expanded || "relayed" in disclosure) &&
+                    {(!disclosure.expanded ||
+                      "relayed" in disclosure ||
+                      "gutter" in disclosure) &&
                       (() => {
                         const first = rows.findIndex(
                           (item) => item.id === disclosure.ids[0],
@@ -2907,7 +2966,21 @@ function Timeline({
                           )
                         );
                       })()}
-                    {"relayed" in disclosure ? (
+                    {"gutter" in disclosure ? (
+                      <GutterMarkRun
+                        rows={disclosure.gutter}
+                        session={queries}
+                        profiles={profiles}
+                        agentPubkeys={agentPubkeys}
+                        viewer={viewer ?? queries.viewer}
+                        expanded={disclosure.expanded}
+                        onToggle={toggleDisclosure}
+                        renderHistory={(entry) => renderMessage(entry, true)}
+                        onOpenThread={onOpenThread}
+                        previousId={previousRow?.id}
+                        nextId={nextRow?.id}
+                      />
+                    ) : "relayed" in disclosure ? (
                       <RelayedRunPreview
                         session={queries}
                         run={disclosure}
@@ -3020,3 +3093,7 @@ function Timeline({
     </>
   );
 }
+
+const noSubscribe = () => () => {};
+const emptyContributions: readonly never[] = [];
+const noContributions = () => emptyContributions;

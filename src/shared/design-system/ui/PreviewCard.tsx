@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { behindActiveOverlay, observeOverlays } from "../overlayLayer";
-import { hoverOpenTiming } from "./hoverIntent";
+import { hoverOpenTiming, type HoverOpen } from "./hoverIntent";
 import { anchor, node, oneOf, pluginProps, str } from "../plugin-props";
 
 export type PreviewCardProps = {
@@ -26,6 +26,8 @@ export type PreviewCardProps = {
   anchor?: BasePreviewCard.Positioner.Props["anchor"];
   /** A preview in the same group is already open: move to this one at once. */
   warm?: boolean;
+  /** Seam previews use the helpful hint rest before opening. */
+  intent?: HoverOpen;
   className?: string;
   id?: string;
   "aria-label"?: string;
@@ -73,6 +75,7 @@ export function PreviewCard({
   align = "start",
   anchor,
   warm = false,
+  intent = "preview",
   className,
   id,
   link,
@@ -255,7 +258,7 @@ export function PreviewCard({
     >
       <BasePreviewCard.Trigger
         render={trigger}
-        {...hoverOpenTiming.preview}
+        {...hoverOpenTiming[intent]}
         {...(warm && { delay: 0 })}
         ref={rememberTrigger}
         // Base UI marks every open popup's trigger data-popup-open; this tells
