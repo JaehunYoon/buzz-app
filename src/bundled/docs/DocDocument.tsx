@@ -208,8 +208,12 @@ export function DocDocument({
   const [restoreFrom, setRestoreFrom] = useState<Doc | undefined>(
     cachedDraft?.restoreFrom,
   );
-  const dirty =
-    !!doc && (awaitingReceipt || hasEdits(doc, { title, markdown }));
+  const edited = !!doc && hasEdits(doc, { title, markdown });
+  const dirty = !!doc && (awaitingReceipt || edited);
+  useEffect(() => {
+    if (!edited && !restoreFrom && saveError === ARTIFACT_SAVE_LIMIT_ERROR)
+      setSaveError("");
+  }, [edited, restoreFrom, saveError]);
   const wantsEditing = view ? (view.edit ?? true) : localEditing;
   const editing =
     wantsEditing && ((canEdit && !doc?.deleted) || dirty || !!restoreFrom);
@@ -587,10 +591,13 @@ export function DocDocument({
         callbacks.current.onChange(next);
       } catch (error) {
         if (!mounted.current || latest.current.unavailable) return;
-        if (error instanceof DocConflict) setConflict(error.current);
+        const message = errorText(error);
+        if (message === ARTIFACT_SAVE_LIMIT_ERROR && !revision) {
+          setAwaitingReceipt(current.awaitingReceipt);
+        } else if (error instanceof DocConflict) setConflict(error.current);
         else if (!revision && !hasEdits(base, latest.current))
           refreshAfterSave.current = true;
-        setSaveError(errorText(error));
+        setSaveError(message);
       } finally {
         saveRequest.current = null;
         if (mounted.current) {

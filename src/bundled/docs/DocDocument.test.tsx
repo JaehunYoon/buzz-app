@@ -14,6 +14,7 @@ import { expect, it, vi, type MockInstance } from "vitest";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { MAX_DOC_BYTES, docKey, docTemplate, docUrl } from "./model";
 import type { RelaySession } from "../../features/relay/session";
+import { ArtifactFrameTooLarge } from "../../features/relay/artifact-event-limits";
 import { ReadError } from "../../features/relay/errors";
 import { eventDto } from "../../features/relay/events";
 import { docTools } from "./tools";
@@ -347,6 +348,22 @@ it("pauses after a failed save, retains the draft, and retries only on request",
   await saved(f.save);
   expect(f.save).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("clears a rejected save when the user returns to the saved version", async () => {
+  const f = await fixture();
+  f.save.mockRejectedValueOnce(new ArtifactFrameTooLarge());
+  f.change("Unsaved plan");
+  await advance(1500);
+  await saved(f.save);
+  expect(screen.getByRole("button", { name: "Save paused" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry save" })).toBeEnabled();
+
+  f.change(f.doc.title);
+  await advance(1500);
+  expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
+  expect(f.workspace.drafts.has(docKey(f.doc))).toBe(false);
+  expect(f.save).toHaveBeenCalledOnce();
 });
 
 it("keeps typing through a pending receipt and reconciles its live echo against the accepted base", async () => {
