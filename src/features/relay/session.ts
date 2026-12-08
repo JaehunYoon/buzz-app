@@ -52,6 +52,7 @@ import {
   type RelayReader,
 } from "./reader";
 import { createAgentActivity } from "../agents/activity";
+import { createAgentControl } from "../agents/agent-control";
 import { OBSERVER_KIND } from "../agents/observer";
 import { createDirectMessages } from "./direct-messages";
 import {
@@ -278,6 +279,7 @@ export function createRelaySession(
   let closed = false;
   // Thread views share the store's clock; thread() shadows `options`.
   const storeNow = options.now;
+  const storeCachedOnly = !!options.cachedOnly;
   const lifetime = new AbortController();
   let uploadLifetime = new AbortController();
   function cancelUploads() {
@@ -1379,7 +1381,14 @@ export function createRelaySession(
   });
   const workflows = createWorkflows({
     profiles: profiles.queries,
-    reader: transport ? verified : undefined,
+    reader: transport
+      ? {
+          read: (filters, settings) =>
+            finiteRead(filters, settings, (signal) =>
+              readVerified(filters, { ...settings, signal }),
+            ),
+        }
+      : undefined,
     viewer: transport?.viewer ?? "",
     outbox: writes?.outbox,
     local: localViews,
@@ -1573,6 +1582,17 @@ export function createRelaySession(
     notify,
   });
   let traffic: LiveSubscription | undefined;
+  /** Who listens for control frames to which agents (see `controlAgents`). */
+  const controlListeners = new Set<
+    Readonly<{
+      agents: ReadonlySet<string>;
+      listener: (event: RelayEvent) => void;
+    }>
+  >();
+  const listenForControl = () =>
+    traffic?.controlAgents?.([
+      ...new Set([...controlListeners].flatMap(({ agents }) => [...agents])),
+    ]);
   const artifactSyncs = new Set<ArtifactSyncOwner>();
   /** Channels `artifacts.follow` keeps live, each follow's own list. */
   const followed = new Set<readonly string[]>();
@@ -2893,7 +2913,11 @@ export function createRelaySession(
                 : "settled";
           },
           (timed) => {
-            for (const thread of threads) thread.retry(timed);
+            for (const thread of threads)
+              thread.retry(timed, liveSnapshot.status === "connected");
+          },
+          () => {
+            for (const thread of threads) thread.reauthorize();
           },
         ),
         // Visibility owns its quiet retries and exhausts without `transient`,
@@ -2993,6 +3017,22 @@ export function createRelaySession(
       updateInterests();
       return () => {
         if (attended.delete(ids)) updateInterests();
+      };
+    },
+    /** Listens, live only, for NIP-AO control frames sent to `agents`, the
+     * agents whose turns this copy of the app runs here, and hands each to
+     * `listener` as it arrives, still encrypted to its agent. A relay that
+     * does not let the owner listen for them sends none. */
+    controlAgents(
+      agents: readonly string[],
+      listener: (event: RelayEvent) => void,
+    ): () => void {
+      if (closed) return () => {};
+      const entry = Object.freeze({ agents: new Set(agents), listener });
+      controlListeners.add(entry);
+      listenForControl();
+      return () => {
+        if (controlListeners.delete(entry)) listenForControl();
       };
     },
     /** Whether the session does not know `channelId`: a read of the channel
@@ -3403,7 +3443,9 @@ export function createRelaySession(
         dropped: streamDropped,
         now: storeNow,
         recover:
-          options?.reading && recovery ? () => threadRecovery() : undefined,
+          options?.reading && recovery && !storeCachedOnly
+            ? () => threadRecovery()
+            : undefined,
       });
       threads.add(thread);
       // Without its root retained, a first open admits none of these; a view
@@ -3439,6 +3481,7 @@ export function createRelaySession(
         observations.delete(receive);
         threads.delete(thread);
         views.delete(dispose);
+        threadRecovery();
       };
       views.set(dispose, thread.purge);
       return { ...thread.view, dispose };
@@ -3470,6 +3513,28 @@ export function createRelaySession(
     channelDetails: details.capability,
     memberAdministration: memberAdministration.capability,
     agentActivity: activity.queries,
+    /** Asks one of the viewer's agents on another device to stop a turn;
+     * only where the host signs control frames and the live socket sends. */
+    agentControl:
+      transport?.signAgentControl && transport.agentActivity
+        ? createAgentControl({
+            sign: transport.signAgentControl,
+            publish(event, signal) {
+              if (!traffic?.publish)
+                return Promise.reject(
+                  new Error("Agent control needs a live connection"),
+                );
+              return traffic.publish(event, signal, { observing: true });
+            },
+            activity: {
+              activate: activity.queries.activate,
+              listening: () =>
+                activity.queries.snapshot().status === "listening",
+              subscribe: (listener) => activity.queries.subscribe(listener),
+              controlResults: activity.queries.controlResults,
+            },
+          })
+        : undefined,
     agentMemories: memories.capability,
     archives: archives.queries,
     media: (url: string, size?: "small", channel?: string | null) =>
@@ -4256,7 +4321,15 @@ export function createRelaySession(
     }
   }
   traffic = transport?.subscribe?.({
-    observer: (frame, generation) => activity.receive(frame, generation),
+    observer: (frame, generation, stale) =>
+      activity.receive(frame, generation, stale),
+    control(event) {
+      if (closed) return;
+      const to = event.tags.filter(([name]) => name === "p");
+      const agent = to.length === 1 ? to[0]?.[1] : undefined;
+      for (const { agents, listener } of [...controlListeners])
+        if (agent && agents.has(agent)) listener(event);
+    },
     receive(events, provenance) {
       if (closed) return;
       receiveSidebar(events);
@@ -4513,6 +4586,7 @@ export function createRelaySession(
               activityRosterKey = undefined;
               refreshChannelActivity();
               inboxFeed.reconnect();
+              workflows.reconnect();
               for (const refresh of refreshers) void refresh();
             }
           }, 0);
@@ -4564,6 +4638,7 @@ export function createRelaySession(
       if (!closed) channels.denyChannel(channelId, new Error(reason));
     },
   });
+  listenForControl();
   let activityRosterKey: string | undefined;
   const refreshChannelActivity = () => {
     if (closed || !transport?.channelActivity) return;

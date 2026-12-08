@@ -13,6 +13,7 @@ import {
   signed,
 } from "./testing";
 import { ReadError } from "./errors";
+import { ApiPaused } from "./http-admission";
 import {
   threadBinding,
   threadAuthority,
@@ -2175,5 +2176,479 @@ it("pages a 2,050-reply strict thread all the way to its oldest reply", async ()
     expect(snapshot.replies.at(-1)?.id).toBe(rows.at(-1)?.id);
   } finally {
     thread.view.dispose();
+  }
+});
+
+it("treats stream-drop read cancellation as transient without an error and recovers on reconnect", async () => {
+  const rows = [filler(0), filler(1)];
+  let held = false;
+  let release = () => {};
+  const h = await setup(async (f) => {
+    if (held && f.thread_window)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    return serving(rows)(f);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  const loaded = view.snapshot().replies;
+  expect(loaded).toHaveLength(2);
+  const statuses: string[] = [];
+  view.subscribe(() => statuses.push(view.snapshot().status));
+
+  vi.useFakeTimers();
+  try {
+    held = true;
+    rows.push(filler(2));
+    void view.refresh();
+    await vi.waitFor(() => expect(windows(h.requests)).toHaveLength(2), {
+      interval: 0,
+    });
+    // Dropping the live stream invalidates in-flight reads with AbortError.
+    h.traffic.state({ status: "retrying", routes: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    expect(view.snapshot().replies).toBe(loaded);
+    expect(statuses).not.toContain("error");
+
+    // While disconnected, recovery must not send timed HTTP retries.
+    const sentWhileDown = windows(h.requests).length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(windows(h.requests)).toHaveLength(sentWhileDown);
+
+    // Reconnecting + channel establishment recovers with one read, no user action.
+    held = false;
+    release();
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.established(channel);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+          error: undefined,
+        }),
+      { interval: 0 },
+    );
+    expect(view.snapshot().replies).toHaveLength(3);
+    expect(windows(h.requests)).toHaveLength(sentWhileDown + 1);
+    expect(statuses).not.toContain("error");
+  } finally {
+    vi.useRealTimers();
+    view.dispose();
+  }
+});
+
+it("classifies transient auth/pause failures apart from terminal denials and malformed responses", async () => {
+  let mode: "none" | "proxy401" | "paused" | "denied" | "malformed" = "none";
+  const h = await setup(serving([filler(0)]));
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) => {
+    if (String(sent?.body).includes("thread_window")) {
+      if (mode === "proxy401")
+        // Non-relay edge/proxy 401 (no denied marker) is transient.
+        return new Response("<html>VPN login</html>", {
+          status: 401,
+          headers: { "Content-Type": "text/html" },
+        });
+      if (mode === "paused") throw new ApiPaused(5_000);
+      if (mode === "denied")
+        return new Response(
+          JSON.stringify({
+            error: "auth-required: authentication required",
+            denied: true,
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        );
+      if (mode === "malformed")
+        return new Response(JSON.stringify("not-an-array"), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+    }
+    return answer(url, sent);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  const recovery = h.session.recovery;
+  assert.exists(recovery);
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  const view = h.session.thread(channel, root.id, { reading: true });
+  try {
+    // Edge/proxy 401 is transient and recovers automatically.
+    mode = "proxy401";
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    mode = "none";
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+        }),
+      { interval: 0 },
+    );
+
+    // ApiPaused respects its retryAfterMs pause before retrying.
+    mode = "paused";
+    const beforePause = h.fetcher.mock.calls.length;
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.snapshot()).toMatchObject({
+      recovering: true,
+      error: undefined,
+    });
+    const afterPauseFail = h.fetcher.mock.calls.length;
+    expect(afterPauseFail).toBeGreaterThan(beforePause);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.fetcher.mock.calls).toHaveLength(afterPauseFail);
+    mode = "none";
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+        }),
+      { interval: 0 },
+    );
+
+    // Malformed non-JSON HTTP 200 response throws a clean terminal error without leaking body text.
+    mode = "malformed";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    expect(view.snapshot().error).toBe("Relay response is not an event array");
+    const afterMalformed = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(afterMalformed);
+
+    // Relay denial revokes/purges the channel immediately with no retry loop.
+    mode = "denied";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("idle"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    expect(view.snapshot().error).toBe("This channel is no longer available.");
+    const afterDenied = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(afterDenied);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("retries a sign-in refusal automatically once credentials reauthorize", async () => {
+  let needsSignIn = true;
+  const h = await setup(serving([filler(0)]));
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) => {
+    if (needsSignIn && String(sent?.body).includes("thread_window"))
+      throw new Error("Federated sign-in is required");
+    return answer(url, sent);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  const recovery = h.session.recovery;
+  assert.exists(recovery);
+  vi.useFakeTimers();
+  const view = h.session.thread(channel, root.id, { reading: true });
+  try {
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    const sent = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(sent);
+
+    needsSignIn = false;
+    recovery.retryAll();
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          error: undefined,
+        }),
+      { interval: 0 },
+    );
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("avoids retry storms across rapid reconnect flaps, verifies coalescing, and fences stale responses after navigating away", async () => {
+  const otherRoot = message(author, channel, "second root", 2);
+  const otherReply = message(author, channel, "second reply", 25, [
+    ["e", otherRoot.id, "", "reply"],
+  ]);
+  let releaseFirst: (() => void) | undefined;
+  let holdFirst = false;
+  const h = await setup(async (f) => {
+    if (f.ids?.includes(otherRoot.id)) return [otherRoot];
+    if (f.thread_window && f["#e"]?.[0] === otherRoot.id)
+      return [otherReply, bounds(f, null)];
+    if (holdFirst && f.thread_window && f["#e"]?.[0] === root.id) {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    }
+    return serving([filler(0)])(f);
+  });
+  h.view.dispose();
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const first = h.session.thread(channel, root.id, { reading: true });
+  await first.refresh();
+
+  vi.useFakeTimers();
+  try {
+    // Flap disconnect/reconnect repeatedly: 3 duplicate establishments coalesce
+    // into the in-flight refresh plus at most one follow-up refresh (not 3).
+    const beforeFlap = windows(h.requests).length;
+    holdFirst = true;
+    h.traffic.state({ status: "retrying", routes: [] });
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.established(channel);
+    h.traffic.established(channel);
+    h.traffic.established(channel);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined(), { interval: 0 });
+    expect(windows(h.requests)).toHaveLength(beforeFlap + 1);
+
+    // Release the held refresh and verify only ONE coalesced follow-up runs.
+    holdFirst = false;
+    (releaseFirst as (() => void) | undefined)?.();
+    releaseFirst = undefined;
+    await vi.waitFor(
+      () => expect(windows(h.requests)).toHaveLength(beforeFlap + 2),
+      { interval: 0 },
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(windows(h.requests)).toHaveLength(beforeFlap + 2);
+
+    // Now hold another refresh, navigate away mid-flight, and open a newer thread.
+    holdFirst = true;
+    void first.refresh();
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined(), { interval: 0 });
+    first.dispose();
+    const second = h.session.thread(channel, otherRoot.id, { reading: true });
+    await second.refresh();
+    expect(second.snapshot()).toMatchObject({
+      status: "ready",
+      root: { id: otherRoot.id },
+    });
+    expect(second.snapshot().replies.map((r) => r.id)).toEqual([otherReply.id]);
+
+    // Resolving the old request + advancing timers sends no more reads for `first`
+    // and never mutates `second`.
+    const afterSecond = windows(h.requests).length;
+    holdFirst = false;
+    (releaseFirst as (() => void) | undefined)?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(windows(h.requests)).toHaveLength(afterSecond);
+    expect(second.snapshot().root?.id).toBe(otherRoot.id);
+    expect(second.snapshot().replies.map((r) => r.id)).toEqual([otherReply.id]);
+    second.dispose();
+  } finally {
+    vi.useRealTimers();
+    first.dispose();
+  }
+});
+
+it("still recovers HTTP 503 thread reads when the live stream stays retrying, and stops retrying once disposed", async () => {
+  let failing = true;
+  const h = await setup(serving([filler(0)]));
+  h.view.dispose();
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) =>
+    failing && String(sent?.body).includes("thread_window")
+      ? new Response("{}", { status: 503 })
+      : answer(url, sent),
+  );
+  const recovery = h.session.recovery;
+  assert.exists(recovery);
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  // Enter retrying under fake timers so recovery arms its timer on the fake clock.
+  h.traffic.state({ status: "retrying", routes: [] });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  try {
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    expect(recovery.snapshot().recovering).toBe(true);
+
+    // Server heals while live stream is still retrying: stepping through the
+    // recovery backoff recovers without waiting on live.
+    failing = false;
+    for (let step = 0; step < 30 && view.snapshot().status !== "ready"; step++)
+      await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+          error: undefined,
+        }),
+      { interval: 0 },
+    );
+    expect(view.snapshot().replies).toHaveLength(1);
+
+    // Enter a pending recovery timer again, then dispose before it fires: zero further reads.
+    failing = true;
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(view.snapshot().recovering).toBe(true);
+    expect(recovery.snapshot().recovering).toBe(true);
+    const beforeDispose = h.fetcher.mock.calls.length;
+    view.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    h.traffic.established(channel);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(beforeDispose);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("classifies transient retarget failures separately from terminal errors and masks non-JSON HTTP 200 bodies", async () => {
+  const target = filler(0);
+  let mode: "ok" | "503" | "404" | "html200" = "ok";
+  const h = await setup(serving([target]));
+  h.view.dispose();
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) => {
+    if (mode === "503") return new Response("{}", { status: 503 });
+    if (mode === "404") return new Response("{}", { status: 404 });
+    if (mode === "html200")
+      return new Response("<html>captive portal secret-token</html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    return answer(url, sent);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    mode = "503";
+    const transientRetarget = view.retarget(
+      target.id,
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await transientRetarget).toBe("transient");
+
+    mode = "404";
+    const terminalRetarget = view.retarget(
+      target.id,
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await terminalRetarget).toBe("error");
+
+    // Non-JSON HTTP 200 body produces a clean invalid-response error without echoing body text.
+    mode = "html200";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().error).toBe("Relay response is not valid JSON");
+    expect(view.snapshot().error).not.toContain("secret-token");
+    expect(view.snapshot().recovering).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("retries a stream-drop cancelled older-page read immediately on explicit loadMore even while disconnected", async () => {
+  const rows = Array.from({ length: 15 }, (_, n) => filler(n));
+  let cancelNext = false;
+  const h = await setup((f) => {
+    if (cancelNext && f.thread_window && f.until !== undefined) {
+      cancelNext = false;
+      throw Object.assign(new Error("Relay read cancelled"), {
+        name: "AbortError",
+      });
+    }
+    return serving(rows)(f);
+  });
+  h.view.dispose();
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    canLoadMore: true,
+  });
+  const initialCount = view.snapshot().replies.length;
+
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    cancelNext = true;
+    h.traffic.state({ status: "retrying", routes: [] });
+    await view.loadMore();
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      readKind: "older",
+      error: undefined,
+    });
+    // Disconnected timed retries stay quiet while stream is down.
+    const callsAfterDrop = h.requests.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.requests).toHaveLength(callsAfterDrop);
+
+    // Explicit "Refresh older replies" retries at once even before the stream reconnects.
+    await view.loadMore();
+    expect(view.snapshot()).toMatchObject({
+      status: "ready",
+      recovering: undefined,
+      error: undefined,
+      canLoadMore: false,
+    });
+    expect(view.snapshot().replies.length).toBeGreaterThan(initialCount);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
   }
 });

@@ -376,6 +376,9 @@ test.describe("Inline", () => {
     for (let index = 0; index < 30; index++) app.reply(long.id, false, false);
     await clickRow(page, viewThread(page, long));
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
+    // Replies already known can show first; wait for the thread's own pages,
+    // which move a following reader to the latest reply as they land.
+    await expect(sheet(page).getByText("New peer reply")).toHaveCount(30);
     // A long one takes the maximum and reads up from its reply box.
     await expect.poll(() => sheet(page).evaluate(room)).toBeLessThan(1);
     await sheet(page)

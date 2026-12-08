@@ -255,6 +255,10 @@ const report = {
 };
 let incoming = (_events: readonly RelayEvent[]) => {};
 let established = (_channels: string) => {};
+let liveState = (_snapshot: {
+  status: "connected" | "retrying";
+  routes: readonly [];
+}) => {};
 let holdRepair: (() => void) | undefined;
 let repairGate = false;
 let failRepair = false;
@@ -282,6 +286,8 @@ const owner = createRelaySession({
   subscribe(callbacks) {
     incoming = callbacks.receive;
     established = callbacks.established;
+    liveState = callbacks.state;
+    callbacks.state({ status: "connected", routes: [] });
     return { update() {}, retry() {}, dispose() {} };
   },
   async query(filters) {
@@ -404,6 +410,16 @@ Object.assign(window, {
     },
     releaseReconnectRepair() {
       holdRepair?.();
+    },
+    dropStream() {
+      liveState({ status: "retrying", routes: [] });
+    },
+    reconnectStream() {
+      failRepair = false;
+      repairGate = false;
+      holdRepair?.();
+      liveState({ status: "connected", routes: [] });
+      established(channelOne);
     },
     async activate() {
       await plugins.retry();

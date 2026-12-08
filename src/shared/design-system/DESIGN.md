@@ -46,7 +46,9 @@ and token in both themes.
 
 Use `NavigationSectionHeading` for workspace and channel headings. Its
 `overlay` actions can cover the trailing edge of the label on pointer
-devices. Keep the disclosure caret before the title so it stays clickable.
+devices. Keep a disclosure caret right after its title, and reveal a
+collapsible card's actions in line so the title makes room for them and the
+caret stays visible.
 Use `in-flow` to keep actions clear of the title and any accessory. Heading
 hover or keyboard focus reveals actions in place of passive metadata while
 the accessory stays mounted. Keep the Actions menu beside the title on touch.
@@ -112,6 +114,27 @@ Roles are named by purpose, emphasis and state: `surface-panel`, `text-subtle`,
 fits, add one with both light and dark values. Tailwind's stock palette is
 removed, and older names such as `text-tertiary` are aliases kept for existing
 callers. Opacity is not how you reach a subtler colour: add the step instead.
+
+External plugins render in Buzz's own document, so every token is in scope,
+but only the `core` roles in `tokens/registry.ts` are a stable contract for
+them. Plugins get components through the `ui` service, never by copying
+these classes or `data-*` attributes. Parts that only fill another control
+stay internal: `ChoiceRow` lays out rows the host's `Menu` and `Select`
+already draw. `NavigationItem` is offered on its own for a plugin's sidebar or
+list; the plugin says which row is `selected`, since no router knows its
+views.
+
+A component file in `ui/` that plugins get exports `plugin`, the list of
+props plugins may pass, made with `pluginProps` from `plugin-props.ts`. To
+offer a component, give it a list, add its props to
+`features/plugin-ui/contract.ts` and its control to the `ui` service.
+The compiler checks that the list and the contract agree.
+
+Buzz's composite views, such as `MessageListRow` and `IdentityRow`, live with
+their features and follow the same rule in their own files. Offer a
+composite only when it works from plain props, or reads through the host's own
+session, which the `ui` service supplies itself. Keep it from plugins when it
+needs the router, app-only state, or acts as the viewer, such as starting a DM.
 
 ## Type
 
@@ -191,6 +214,9 @@ Tabler is the only icon family. Import named icons from `icons/index.ts`. If
 one is missing, add a named `defineIcon("tabler", …)` export there from its
 single Tabler module; no approval is needed. Other icon libraries, and Tabler
 imports anywhere else, fail the checks.
+Plugin icons take their host surface's stroke so each set reads as one: a
+one-colour or `currentColor` SVG page image draws as a text-colour mask at the
+page navigation's 2.5, and inline SVG icons in installed plugins' channel launchers use 2.
 
 ## Checks
 

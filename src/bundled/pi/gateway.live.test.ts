@@ -41,7 +41,7 @@ const ORIGIN='https://gateway.test', ROOT=ORIGIN+BASE, result={};
 // Each family's model the gateway takes, and the path pi-ai's client sends it
 // to under the root: Anthropic Messages through the SDK's beta resource, which
 // adds its query, and OpenAI Responses.
-const CLAUDE={provider:'anthropic',model:'claude-sonnet-4-5'}, GPT={provider:'openai',model:'gpt-4o-mini'};
+const CLAUDE={provider:'anthropic',model:'claude-sonnet-4-6'}, GPT={provider:'openai',model:'gpt-4o-mini'};
 const PATHS=[[CLAUDE,'anthropic/v1/messages?beta=true'],[GPT,'openai/v1/responses']];
 /** The promise, or a failure naming what it is once 5s pass without it settling. */
 const within=(promise,what)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('still waiting: '+what)),5000);})]).finally(()=>clearTimeout(timer));};

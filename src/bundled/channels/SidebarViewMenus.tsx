@@ -1,3 +1,5 @@
+import type { ChannelSummary } from "../../features/relay/contracts";
+import type { RelaySession } from "../../features/relay/session";
 import type { SidebarSortMode } from "../../features/relay/sidebar-sort";
 import {
   ArrowsDownUpIcon,
@@ -10,6 +12,7 @@ import {
   MenuGroup,
   MenuGroupLabel,
   MenuIcon,
+  MenuItem,
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
@@ -17,6 +20,7 @@ import {
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
+import { ChannelSidebarMenuItem } from "./ChannelSidebarMenuItem";
 
 export type SidebarViewSort = {
   value: SidebarSortMode;
@@ -39,6 +43,14 @@ export type SidebarViewFilter = {
   dismissError?: (() => void) | undefined;
 };
 
+/** Conversations the filter hides, so they can still be opened. */
+export type SidebarViewHidden = {
+  rows: readonly ChannelSummary[];
+  selected?: string | undefined;
+  session?: RelaySession | undefined;
+  select: (channel: ChannelSummary) => void;
+};
+
 const daysLabel = (days: number) => `${days} ${days === 1 ? "day" : "days"}`;
 
 /**
@@ -50,6 +62,7 @@ export function SidebarViewMenuItems({
   sort,
   unreadsFirst,
   filter,
+  hidden,
   customFilter,
   display,
 }: {
@@ -57,6 +70,7 @@ export function SidebarViewMenuItems({
   sort?: SidebarViewSort | undefined;
   unreadsFirst?: { on: boolean; set: (on: boolean) => void } | undefined;
   filter?: SidebarViewFilter | undefined;
+  hidden?: SidebarViewHidden | undefined;
   /** Opens the custom window dialog. */
   customFilter?: (() => void) | undefined;
   display?:
@@ -182,6 +196,39 @@ export function SidebarViewMenuItems({
                 </MenuRadioItem>
               )}
             </MenuRadioGroup>
+            {filterValue !== "all" && hidden && hidden.rows.length > 0 && (
+              <>
+                <MenuSeparator />
+                <MenuGroup>
+                  <MenuGroupLabel emphasis="quiet">
+                    {filter.unreads || filter.days === undefined
+                      ? "No unread messages"
+                      : `No activity in the last ${daysLabel(filter.days)}`}
+                  </MenuGroupLabel>
+                  {hidden.rows.map((channel) =>
+                    hidden.session ? (
+                      <ChannelSidebarMenuItem
+                        key={channel.id}
+                        channel={channel}
+                        session={hidden.session}
+                        selected={hidden.selected === channel.id}
+                        onSelect={() => hidden.select(channel)}
+                      />
+                    ) : (
+                      <MenuItem
+                        key={channel.id}
+                        aria-current={
+                          hidden.selected === channel.id ? "page" : undefined
+                        }
+                        onClick={() => hidden.select(channel)}
+                      >
+                        {channel.name}
+                      </MenuItem>
+                    ),
+                  )}
+                </MenuGroup>
+              </>
+            )}
           </MenuSubmenuPopup>
         </MenuSubmenu>
       )}

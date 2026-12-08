@@ -1053,6 +1053,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           pluginPins={pluginNavigation.pins}
           allPlugins={pluginNavigation.allPlugins}
           selected={workspace.selected}
+          settingsOpen={settings}
           navigationAttempt={workspace.attempt}
           onSelect={select}
           tone={presentation.tone}

@@ -24,6 +24,7 @@ use browser::{
     browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
     browser_set_media_suspended, browser_status,
 };
+mod agent_control;
 mod agent_state;
 mod app_agents;
 mod build_identity;
@@ -42,7 +43,6 @@ mod enterprise_adapter_url;
 #[cfg(test)]
 #[path = "enterprise_auth_build.rs"]
 mod enterprise_auth_build;
-#[cfg(test)]
 mod enterprise_relay_url;
 mod host_command;
 mod host_files;
@@ -97,6 +97,7 @@ mod plugin_url;
 mod repositories_folder;
 mod subject_lift;
 mod web_inspector;
+mod webhook_gateway;
 mod window_controls;
 mod window_state;
 mod workspace_folder;
@@ -108,6 +109,7 @@ mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
+mod relay_policy;
 mod saved_downloads;
 mod sign_out;
 mod speech;
@@ -117,6 +119,7 @@ use identity::{
     identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
+use relay::relay_agent_control;
 use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
     relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
@@ -832,6 +835,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_admin::relay_admin_request,
         relay_admin::attachment::relay_admin_attachment,
         relay_admin::attachment::relay_admin_save_attachment,
+        webhook_gateway::webhook_gateway_discover,
+        webhook_gateway::webhook_gateway_create_integration,
+        webhook_gateway::webhook_gateway_put_integration,
+        webhook_gateway::webhook_gateway_put_integration_secret,
+        webhook_gateway::webhook_gateway_delete_integration,
+        webhook_gateway::webhook_gateway_list_integrations,
         relay_project_git,
         relay_project_git_cancel,
         relay_git_authorization,
@@ -850,6 +859,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_archive,
         seen::seen_merge,
         relay_agent_observer,
+        relay_agent_control,
         relay_agent_memories_read,
         relay_agent_library,
         relay_upload_begin,
@@ -966,6 +976,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_join,
         app_agents::app_agent_forget,
         app_agents::app_agent_publish,
+        agent_control::app_agent_control_decode,
+        agent_control::app_agent_control_answer,
         app_agents::app_agent_publish_profile,
         app_agents::app_agent_query,
         app_agents::app_agent_search_profiles,
@@ -977,6 +989,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_release,
         agent_env::agent_env_status,
         agent_env::agent_env_set,
+        agent_env::agent_mcp_env_status,
+        agent_env::agent_mcp_env_values,
+        agent_env::agent_mcp_env_set,
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,
@@ -1031,6 +1046,10 @@ fn register_spellcheck_default() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // One process-wide TLS provider before any client exists. Otherwise the
+    // updater installs ring on its first check, and reqwest clients and
+    // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     credential_service::drop_inherited();
     #[cfg(target_os = "macos")]
     register_spellcheck_default();
@@ -1371,6 +1390,7 @@ pub fn run() {
         .manage(HostProcesses::default())
         .manage(managed::ManagedLocks::default())
         .manage(host_files::ManagedFiles::default())
+        .manage(agent_control::ControlFrames::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
         .manage(OAuthCallbackHost::default())

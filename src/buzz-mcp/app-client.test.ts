@@ -303,7 +303,8 @@ function metadataPng() {
     10,
     26,
     10,
-    ...chunk("IHDR", Array(13).fill(0)),
+    // 1x1, 8-bit RGBA.
+    ...chunk("IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
     ...chunk("tEXt", "GPS\u000051.5,-0.12"),
     ...chunk("IDAT", [1, 2]),
     ...chunk("IEND"),

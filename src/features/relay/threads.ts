@@ -1,4 +1,4 @@
-import { ReadError, transientStatus } from "./errors";
+import { ReadError, readErrorKind, transientStatus } from "./errors";
 import { isRetryableRead, retryRead } from "./read-retry";
 import { readSubthread, subthreadMessages } from "./subthread";
 import { threadBounds, type ThreadCursor, unserved } from "./thread-window";
@@ -9,7 +9,7 @@ import type { EventData, RelayEvent } from "./events";
 import { newer } from "./events";
 import type { LocalEvents } from "./outbox";
 import type { Priority, RelayReader } from "./reader";
-import type { RecoveryStatus } from "./recovery";
+import { isSignInRefusal, type RecoveryStatus } from "./recovery";
 import { listByteSize } from "./budget";
 import { foldMessages } from "./fold";
 import { compareMessages, MessageClock } from "./message-order";
@@ -91,6 +91,7 @@ export type ThreadRetarget =
   | "selected"
   | "different"
   | "unavailable"
+  | "transient"
   | "error"
   | "cancelled";
 export type ThreadView = {
@@ -119,6 +120,27 @@ export function threadFailure(
   if (snapshot.targetStatus === "unavailable") return "not-found";
   if (snapshot.targetStatus === "error") return "unavailable";
   return undefined;
+}
+
+/** Transient failures a quiet reconnect/recovery retry can fix: external
+ * cancellation (such as a stream drop invalidating an in-flight read),
+ * timeouts, disconnects, 408/429/5xx, admission pauses, and edge/proxy 401/403
+ * (which `relayReadError` classifies as `unavailable`, not `denied`).
+ * Denials, invalid/malformed responses, 4xx rejections, and missing events are
+ * terminal. */
+function isTransientThreadError(error: unknown): boolean {
+  if (readErrorKind(error) === "cancelled") return true;
+  if (error instanceof ReadError) {
+    if (error.kind === "denied" || error.kind === "invalid-response")
+      return false;
+    return (
+      error.status === undefined ||
+      transientStatus(error.status) ||
+      error.status === 401 ||
+      error.status === 403
+    );
+  }
+  return isRetryableRead(error);
 }
 
 /** Session-owned evidence. Finite page cursors NEVER come from the live/local display union. */
@@ -275,6 +297,18 @@ export function createThreadView({
   let older: (() => number) | boolean = false;
   /** The read that failed transiently, which session recovery retries. */
   let failed: "refresh" | "older" | undefined;
+  /** True when the last transient failure was an external cancellation from a
+   * stream drop: wait for the live stream to reconnect instead of sending
+   * timed reads while disconnected. */
+  let cancelledByDrop = false;
+  /** True while a recovery retry is in flight, so `recovering` stays steady
+   * instead of flickering off and back on between attempts. */
+  let retryingRecovery = false;
+  /** Earliest timestamp for a timed retry after a server-requested pause. */
+  let retryAt = 0;
+  /** Last terminal failure was an auth/access refusal that reauthorization
+   * (`retryAll`) may clear. */
+  let denied = false;
   /** The read running is one for a missing parent, or `null` once the relay
    * rejected one: no other follows. See `advance`. */
   let seek: AbortController | null | undefined;
@@ -370,7 +404,7 @@ export function createThreadView({
     next = {
       ...next,
       seeking: seeking || undefined,
-      recovering: failed ? true : undefined,
+      recovering: failed || retryingRecovery ? true : undefined,
       missing: missing || undefined,
     };
     const keys = Object.keys(next) as (keyof ThreadSnapshot)[];
@@ -549,6 +583,10 @@ export function createThreadView({
       again = false;
       older = false;
       failed = undefined;
+      cancelledByDrop = false;
+      retryingRecovery = false;
+      retryAt = 0;
+      denied = false;
       shown = undefined;
       if (exact) targetStatus = "error";
       publish({
@@ -640,6 +678,10 @@ export function createThreadView({
     again = false;
     older = false;
     failed = undefined;
+    cancelledByDrop = false;
+    retryingRecovery = false;
+    retryAt = 0;
+    denied = false;
     staged = [];
     shown = undefined;
     if (exact) targetStatus = "loading";
@@ -824,10 +866,12 @@ export function createThreadView({
           : { status: "ready", error: undefined, readKind: undefined },
       );
       return snapshot.targetStatus === "ready" ? "selected" : "unavailable";
-    } catch {
-      return disposed || owned.signal.aborted || selectionController !== owned
-        ? "cancelled"
-        : "error";
+    } catch (error) {
+      if (disposed || owned.signal.aborted || selectionController !== owned)
+        return "cancelled";
+      if (recover && canAccess() && isTransientThreadError(error))
+        return "transient";
+      return "error";
     } finally {
       // Stops a read started alongside another that this ended without.
       owned.abort();
@@ -839,11 +883,16 @@ export function createThreadView({
     }
   }
 
-  /** Demand for an older page. It waits out a quiet failure, whose retry is
-   * session recovery's. */
+  /** Demand for an older page. A failed refresh waits on session recovery; an
+   * explicit demand after a failed older-page continuation retries at once. */
   async function more(through?: () => number) {
     if (!failed) return run(false, false, through);
     older = through ?? (older || true);
+    if (failed === "older") {
+      const next = older === true ? undefined : older;
+      older = false;
+      return run(false, false, next);
+    }
     // The wait shows as the read it is for.
     publishStatus({ status: "loading", readKind: "older" });
   }
@@ -869,9 +918,13 @@ export function createThreadView({
     }
     if (!replace && !snapshot.canLoadMore) return;
     // A retry stays as quiet as the failure it follows.
+    const wasFailed = !!failed || retryingRecovery;
     const background =
-      established || sought || (replace && (!!shown || !!failed));
+      established || sought || (replace && (!!shown || wasFailed));
     failed = undefined;
+    cancelledByDrop = false;
+    retryingRecovery = wasFailed;
+    retryAt = 0;
     const owned = new AbortController();
     controller = owned;
     if (seek !== null) seek = sought ? owned : undefined;
@@ -927,6 +980,7 @@ export function createThreadView({
           )
             missing = true;
           targetStatus = "unavailable";
+          retryingRecovery = false;
           publish({ status: "ready", canLoadMore: false });
           return;
         }
@@ -938,6 +992,7 @@ export function createThreadView({
             targetStatus = "ready";
             publish();
             if (snapshot.targetStatus !== "ready") {
+              retryingRecovery = false;
               publish({ status: "ready", canLoadMore: false });
               return;
             }
@@ -1105,6 +1160,8 @@ export function createThreadView({
         return;
       rootUnavailable = false;
       missing = false;
+      retryingRecovery = false;
+      denied = false;
       cursor = nextCursor;
       pages = nextPages;
       if (replace) readAt = startedAt;
@@ -1133,15 +1190,13 @@ export function createThreadView({
       });
     } catch (error) {
       if (active()) {
+        retryingRecovery = false;
         // A relay's rejection is not one: the same read fails the same way.
-        if (
-          recover &&
-          canRefresh() &&
-          (error instanceof ReadError && error.status !== undefined
-            ? transientStatus(error.status)
-            : isRetryableRead(error))
-        ) {
+        if (recover && canAccess() && isTransientThreadError(error)) {
           failed = replace ? "refresh" : "older";
+          cancelledByDrop = dropped && readErrorKind(error) === "cancelled";
+          if (error instanceof ReadError && error.retryAfterMs)
+            retryAt = now() + error.retryAfterMs;
           // The page a person asked for is still wanted once this recovers,
           // to the frontier asked for last.
           if (!replace && !sought && typeof older !== "function")
@@ -1153,6 +1208,7 @@ export function createThreadView({
           seek = null;
           publishStatus({});
         } else {
+          denied = readErrorKind(error) === "denied" || isSignInRefusal(error);
           // A failed repair stays visible with Retry; the page queued behind
           // it would clear that error.
           older = false;
@@ -1164,7 +1220,7 @@ export function createThreadView({
           }
           publishStatus({
             status: "error",
-            error: String(error),
+            error: error instanceof Error ? error.message : String(error),
             // A background read published no kind when it began, and a
             // page asked for behind it published its own.
             readKind: replace ? "refresh" : "older",
@@ -1175,6 +1231,7 @@ export function createThreadView({
       // Stops a read started alongside another that the run ended without.
       owned.abort();
       if (controller === owned) {
+        retryingRecovery = false;
         staged = [];
         controller = undefined;
         if (again && !disposed) {
@@ -1202,7 +1259,8 @@ export function createThreadView({
      * rows are still resumed, or a retarget selected a reply, which can sit
      * outside the root's window. A retarget only to the root keeps its rows. */
     resume(): ThreadResume | "keep" | undefined {
-      if (controller || shown || selectedReply || failed) return "keep";
+      if (controller || shown || selectedReply || failed || retryingRecovery)
+        return "keep";
       const { status, root, replies, direction, canLoadMore, limited } =
         snapshot;
       if (
@@ -1252,6 +1310,7 @@ export function createThreadView({
         liveAtDrop &&
         dropped &&
         !controller &&
+        !failed &&
         snapshot.status === "ready";
       liveAtDrop = false;
       const retainedProof = rootProofAtDrop;
@@ -1277,13 +1336,27 @@ export function createThreadView({
       failed ? "failed" : recover && controller ? "busy" : "settled",
     /** `timed` is recovery's own delay. Any other retry follows a reconnect,
      * which a view the stream dropped answers with its establishment refresh. */
-    retry(timed?: boolean) {
-      if (!failed || (dropped && !timed)) return;
+    retry(timed?: boolean, liveConnected = true) {
+      if (!failed || !canRefresh() || (dropped && !timed)) return;
+      if (cancelledByDrop && !liveConnected) return;
+      if (timed && retryAt > now()) return;
       if (failed === "refresh") return void run(true);
+      retryingRecovery = true;
       failed = undefined;
       advance();
       // Nothing may be left to read: the wait is over either way.
+      if (!controller) retryingRecovery = false;
       publishStatus({});
+    },
+    /** Credentials changed: refresh a view whose last read was refused for
+     * missing auth, or queue a follow-up behind a read begun before sign-in. */
+    reauthorize() {
+      if (disposed || !recover || !canRefresh()) return;
+      if (controller) {
+        again ||= "refresh";
+        return;
+      }
+      if (failed || denied) void run(true);
     },
     /** Profiles change the rows only through an owner the fold looked up. */
     ownersChanged() {

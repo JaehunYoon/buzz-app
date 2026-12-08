@@ -361,10 +361,11 @@ html[data-keyboard-navigation] .sheet[data-contained-composer] {
   .name {
   @apply sr-only;
 }
-.sheet[data-reader-only]:has([data-panel-content-heading])
-  > .content
-  > .header
-  > [class~="buzz-dialog-header-actions"] {
+.sheet[data-reader-only]:has(
+  [data-panel-content-heading]
+) > .content > .header > /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid [class~=] with :has() in Chromium. */ :global(
+  .buzz-dialog-header-actions
+) {
   pointer-events: auto;
 }
 .sheet[data-reader-only]:has([data-panel-content-heading])

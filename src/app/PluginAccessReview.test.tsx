@@ -336,6 +336,19 @@ it("shows no public page access when it isn't declared", () => {
     }),
   ).toBeNull();
 });
+it("discloses device setting writes only when declared, and counts adding them as more access", () => {
+  const writes = (deviceSettingWrites: boolean): PluginManifest => ({
+    ...manifest(false),
+    host: { deviceSettingWrites },
+  });
+  const label = { name: /Change Buzz settings on this device/ };
+  render(<PluginAccessReview manifest={writes(false)} />);
+  expect(screen.queryByRole("button", label)).toBeNull();
+  cleanup();
+  render(<PluginAccessReview manifest={writes(true)} />);
+  expect(screen.getByRole("button", label)).toBeVisible();
+  expect(pluginAccessIncreases(writes(true), writes(false))).toBe(true);
+});
 it.each([
   [false, true, "Added"],
   [true, false, "Removed"],
@@ -355,6 +368,29 @@ it.each([
     ).toBeVisible();
   },
 );
+const webhookGateway = (granted: boolean): PluginManifest => ({
+  ...manifest(false),
+  host: { webhookGateway: granted },
+});
+it("discloses webhook gateway access and that the community check can be bypassed", async () => {
+  render(<PluginAccessReview manifest={webhookGateway(true)} />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /Create, list and delete your webhooks in a community/,
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.getByText(/could name another relay/)).toBeVisible(),
+  );
+});
+it("shows no webhook gateway access when it isn't declared", () => {
+  render(<PluginAccessReview manifest={webhookGateway(false)} />);
+  expect(
+    screen.queryByRole("button", {
+      name: /Create, list and delete your webhooks in a community/,
+    }),
+  ).toBeNull();
+});
 
 const copy = (
   managed?: NonNullable<

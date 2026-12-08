@@ -482,7 +482,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "dm",
-    "Open a DM; returns its channel. A new DM with anyone the relay archived is refused; an existing one still opens.",
+    "Open a DM with people, never agents; returns its channel. Your owner is added, so they see what you say there. A new DM with anyone the relay archived is refused.",
     { to: strs },
     ["to"],
   ),
@@ -1538,8 +1538,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
 
   async dm(tools, args) {
     const { client } = tools;
-    const to = list(args.to).map(pubkey);
-    if (!to.length) throw new Error("to is required.");
+    const named = list(args.to).map(pubkey);
+    if (!named.length) throw new Error("to is required.");
+    const agents = await tools.agentsAmong(named);
+    if (agents.length) {
+      const names = await tools.names(agents);
+      throw new Error(
+        `${agents.map((key) => `${names.get(key) ?? key} (${key})`).join(", ")} ${agents.length > 1 ? "are agents" : "is an agent"}. Agents can't open DMs with agents; mention them in a channel instead. No DM was opened.`,
+      );
+    }
+    const to = tools.withOwner(named);
     const first = await tools.findDm(to);
     let found = first.dm;
     let warning = "";
@@ -2374,6 +2382,39 @@ class Tools {
     return metadata;
   }
 
+  /** Which of `pubkeys` (not you) have a profile marked as an agent's: an
+   * owner's `auth` tag or `is_agent`. A guard for the dm tool, not proof. */
+  async agentsAmong(pubkeys: readonly string[]) {
+    const wanted = [...new Set(pubkeys)].filter(
+      (key) => key !== this.client.pubkey,
+    );
+    if (!wanted.length) return [];
+    const profiles = await this.client.query([
+      { kinds: [0], authors: wanted, limit: wanted.length },
+    ]);
+    return newest(profiles)
+      .filter((event) => {
+        const body = parse(event.content);
+        return (
+          event.tags.some((t) => t[0] === "auth") ||
+          body.is_agent === true ||
+          body.isAgent === true
+        );
+      })
+      .map((event) => event.pubkey);
+  }
+
+  /** `people` and your owner, when the host knows it: the people of every
+   * DM the dm tool opens, so the owner sees what the agent says there. */
+  withOwner(people: readonly string[]) {
+    const owner = this.client.owner && pubkey(this.client.owner);
+    return [
+      ...new Set(
+        owner && owner !== this.client.pubkey ? [...people, owner] : people,
+      ),
+    ];
+  }
+
   /** Your DM with exactly `people`, if it exists; never creates one.
    * `complete` is false when your DMs were too many to read them all. */
   async findDm(people: readonly string[]) {
@@ -2404,10 +2445,13 @@ class Tools {
     if (link?.format === "legacy") return this.placeOf(link.channelId);
     if (v.startsWith("@")) {
       const person = await this.author(v.slice(1));
+      // The DM the dm tool opens with them, else an older one without your
+      // owner.
       const dm =
         person === this.client.pubkey
           ? undefined
-          : (await this.findDm([person])).dm;
+          : ((await this.findDm(this.withOwner([person]))).dm ??
+            (await this.findDm([person])).dm);
       if (!dm) throw new Error(`You have no DM with ${v.slice(1)}.`);
       return this.placeOf(tag(dm, "d") as string);
     }

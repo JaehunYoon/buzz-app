@@ -258,7 +258,9 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
   app.relay.holdUnread();
   const opening = open(page, app);
   try {
-    await expect.poll(() => holds().length).toBe(1);
+    // A startup barrier, not a claim about speed: the unread batch follows most
+    // of the cold start, which a slow runner takes past one assertion's 10 s.
+    await expect.poll(() => holds().length, { timeout: 60_000 }).toBe(1);
     expect(evidence()[0].filter["#h"]).toContain("alpha");
     expect(evidence()[0].filter["#h"]).toContain("dm-090");
     await expect.poll(() => alphaHeads().length).toBe(1);
@@ -325,7 +327,9 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
     );
   const opening = open(page, app);
   try {
-    await expect.poll(() => alphaHeads().length).toBe(1);
+    // A startup barrier, not a claim about speed: the first head follows the
+    // whole cold start, which a slow runner takes past one assertion's 10 s.
+    await expect.poll(() => alphaHeads().length, { timeout: 60_000 }).toBe(1);
     app.relay.releaseEose("alpha");
     await expect.poll(() => alphaHeads().length).toBe(2);
   } finally {
@@ -467,11 +471,11 @@ test("edge controls follow scroll and reveal the nearest unread without selectio
   await expect(row(page, "dm-030")).toHaveAttribute("aria-current", "page");
 });
 
-test("at default card heights the edge cue leads to the card's badge for rows past its edge", async ({
+test("at default card heights the edge cue leads to the card's unread row for rows past its edge", async ({
   page,
   app,
 }) => {
-  // Short enough that the Direct messages card's badge starts offscreen.
+  // Short enough that the Direct messages card's last row starts offscreen.
   await page.setViewportSize({ width: 1440, height: 500 });
   await open(page, app);
   const dm = row(page, "dm-030");
@@ -480,23 +484,30 @@ test("at default card heights the edge cue leads to the card's badge for rows pa
   await expect(dm.locator("xpath=ancestor::*[@data-card-clipped]")).toHaveCount(
     1,
   );
-  // The card's badge stands in for it, and the edge cue leads there.
-  const badge = sidebar(page).getByRole("button", {
-    name: /^Show \d+ unread conversations? below in Direct messages$/,
+  // The card's last row stands in for it, in See all's place, and the edge
+  // cue leads there.
+  const unread = sidebar(page).getByRole("button", {
+    name: /^\d+ more unread in Direct messages$/,
   });
-  await expect(badge).toBeAttached();
+  const seeAll = sidebar(page).getByRole("button", {
+    name: /^See all in Direct messages, \d+ conversations$/,
+  });
+  await expect(unread).toBeAttached();
+  await expect(seeAll).toHaveCount(0);
   await scroll(page, 0);
-  await expect(badge).not.toBeInViewport();
+  await expect(unread).not.toBeInViewport();
   await expect(cue(page, "below")).toBeVisible();
   await cue(page, "below").click();
-  await expect(badge).toBeFocused();
-  await expect(badge).toBeInViewport();
-  // The badge opens the card to the lowest of them, then goes away.
-  await badge.click();
+  await expect(unread).toBeFocused();
+  await expect(unread).toBeInViewport();
+  // It opens the card to the lowest of them, then gives the row back to See
+  // all for the rest.
+  await unread.click();
   await expect(dm.locator("xpath=ancestor::*[@data-card-clipped]")).toHaveCount(
     0,
   );
-  await expect(badge).toHaveCount(0);
+  await expect(unread).toHaveCount(0);
+  await expect(seeAll).toBeAttached();
 });
 
 test("unread cues follow the open card and reveal rows inside it", async ({
@@ -505,6 +516,10 @@ test("unread cues follow the open card and reveal rows inside it", async ({
 }) => {
   await page.setViewportSize({ width: 1440, height: 500 });
   await open(page, app);
+  // While unreads wait past the card's edge, they hold See all's row.
+  await list(page)
+    .getByRole("button", { name: /more unread in Direct messages$/ })
+    .click();
   await list(page)
     .getByRole("button", { name: /See all in Direct messages/ })
     .click();

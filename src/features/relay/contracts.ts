@@ -181,6 +181,11 @@ export type ChannelMessage = Readonly<{
   /** Signed `plugin-request` tag: an agent's plugin change request, by id.
    * Untrusted display metadata; the device that holds the request decides. */
   pluginRequest?: Readonly<{ id: string }>;
+  /** The single signed `message-data` tag of the event supplying the current
+   * body: structured display data. Untrusted; a renderer checks its signer.
+   * Absent when that event is an edit signed by a key other than the original
+   * event's, so `signerId ?? authorId` always names who signed it. */
+  messageData?: string;
   huddle?: Readonly<{
     room: string;
     state: "started" | "ended";

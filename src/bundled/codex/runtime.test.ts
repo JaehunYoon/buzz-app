@@ -12,6 +12,11 @@ import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { apply } from "./index";
+import {
+  mcpFailureNote,
+  mcpFailures,
+  NOT_OWNERS,
+} from "../../features/agents/mcp-servers";
 import { CodexSetup, explainTurn } from "./setup";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import {
@@ -92,6 +97,13 @@ vi.mock("./voice", () => ({
 
 // The plugin registers only in the Mac/Linux desktop app.
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
+vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../features/agents/mcp-servers")
+  >()),
+  // The value of `docs`'s TOKEN, in slot 00…01.
+  mcpValues: async () => ({ BUZZMCP_0000000000000001_544F4B454E: "t0ken" }),
+}));
 /** What the gateway's own route module reports, where a test sets it. */
 const liveRoutes = vi.hoisted(() => ({
   route: undefined as unknown,
@@ -127,7 +139,8 @@ vi.mock("../agents/agent-env", () => ({
   },
 }));
 
-const owner = "a".repeat(64);
+const ownerKey = keypair();
+const owner = ownerKey.pubkey;
 const pubkey = "b".repeat(64);
 /** A 1x1 two-colour GIF without metadata, so attaching it uploads it unchanged. */
 const GIF =
@@ -142,7 +155,10 @@ function deferred<T>() {
   return { promise, resolve };
 }
 const runtimes: CodexRuntime[] = [];
+/** More servers `config/read` lists beside `company.tools`. */
+const ownServers: Record<string, unknown> = {};
 afterEach(() => {
+  for (const name of Object.keys(ownServers)) delete ownServers[name];
   env.own.clear();
   env.unknown.clear();
   for (const runtime of runtimes) runtime.dispose();
@@ -187,6 +203,8 @@ function fixture(
   /** Methods the server answers with a JSON-RPC error instead of a result. */
   const failing = new Set<string>();
   const failures = new Map<string, string>();
+  /** Why each of a thread's MCP servers fails to start; the rest start. */
+  const mcpStartup = new Map<string, string>();
   /** Interrupted turns whose completion the test sends separately. */
   const delayedInterruptCompletions = new Set<string>();
   /** Methods the server answers only once their promise settles. */
@@ -286,6 +304,7 @@ function fixture(
                 enabled: true,
                 url: null,
               },
+              ...ownServers,
             },
           },
         };
@@ -318,6 +337,28 @@ function fixture(
         terminals = [];
       }
       emit({ id: request.id, result });
+      // As Codex does, once a thread is up: how each of its servers started.
+      if (
+        request.method === "thread/start" ||
+        request.method === "thread/resume"
+      ) {
+        const { thread: started } = result as { thread: { id: string } };
+        const config = params.config as
+          | { mcp_servers?: Record<string, unknown> }
+          | undefined;
+        // In the background, after the answer.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        for (const name of Object.keys(config?.mcp_servers ?? {}))
+          emit({
+            method: "mcpServer/startupStatus/updated",
+            params: {
+              threadId: started.id,
+              name,
+              status: mcpStartup.has(name) ? "failed" : "ready",
+              error: mcpStartup.get(name) ?? null,
+            },
+          });
+      }
     },
     end: vi.fn(async () => {
       closed = true;
@@ -810,6 +851,7 @@ function fixture(
     voiceCatalog,
     failing,
     failures,
+    mcpStartup,
     delayedInterruptCompletions,
     held,
     emit,
@@ -1113,6 +1155,7 @@ it("hands over promptly and runs conversations independently on one server", asy
     },
   });
   expect((started.config as Record<string, unknown>).mcp_servers).toEqual({
+    // The owner's own servers stay off until turned on for the agent.
     "company.tools": { enabled: false, command: "secret-tool" },
   });
   expect(started.config).toMatchObject({
@@ -1161,7 +1204,7 @@ it("leaves Codex's Apps and plugins to its configuration only for an agent that 
   const { config } = started;
   expect(config).not.toHaveProperty("features.apps");
   expect(config).not.toHaveProperty("features.plugins");
-  // Everything else inherited stays off.
+  // Web search stays off, and so do the owner's own servers.
   expect(config).toMatchObject({
     web_search: "disabled",
     mcp_servers: { "company.tools": { enabled: false } },
@@ -2253,6 +2296,46 @@ function protectedPreview(
   };
 }
 
+it("gives a protected agent none of the user's servers and none of its own, on start and resume", async () => {
+  const f = protectedPreview();
+  const handle = f.handle;
+  if (!handle) throw new Error("Missing protected handle");
+  const mcpServers = {
+    servers: [
+      {
+        name: "docs",
+        enabled: true,
+        slot: "0000000000000001",
+        transport: "http",
+        url: "https://docs.test/mcp",
+        headers: [],
+      },
+    ],
+    enabledInherited: [],
+  };
+  const turn = (text: string) => ({
+    ...f.delivery(text),
+    agent: handle,
+    config: { ...(f.agent.config as object), mcpServers },
+  });
+  const only = { "company.tools": { command: "secret-tool", enabled: false } };
+  const servers = (method: string) =>
+    (
+      f.worker.sent.filter((wire) => wire.method === method).at(-1)?.params as
+        | { config: { mcp_servers: Record<string, unknown> } }
+        | undefined
+    )?.config.mcp_servers;
+  await f.runtime.run(turn("@Codex first"));
+  await vi.waitFor(() => expect(f.worker.starts()).toHaveLength(1));
+  expect(servers("thread/start")).toMatchObject(only);
+  expect(servers("thread/start")).not.toHaveProperty("docs");
+  await f.worker.complete(0, "FIRST");
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+  await f.runtime.run(turn("@Codex second"));
+  await vi.waitFor(() => expect(f.worker.starts()).toHaveLength(2));
+  expect(servers("thread/resume")).toMatchObject(only);
+  expect(servers("thread/resume")).not.toHaveProperty("docs");
+});
 it("contains Codex file-tool reads with its captured policy and reviews the captured text", async () => {
   const f = protectedPreview();
   const handle = f.handle;
@@ -3300,6 +3383,151 @@ it.each([
     expect(params?.summary).toBe(expected);
   },
 );
+it("starts and resumes a thread with the owner's MCP servers through the saved settings", async () => {
+  const f = fixture();
+  const mcpServers = {
+    servers: [
+      {
+        name: "docs",
+        enabled: true,
+        slot: "0000000000000001",
+        transport: "http",
+        url: "https://docs.test/mcp",
+        headers: ["TOKEN"],
+      },
+      {
+        name: "idle",
+        enabled: false,
+        slot: "0000000000000002",
+        transport: "stdio",
+        command: "idle",
+        args: [],
+        env: [],
+      },
+    ],
+    enabledInherited: ["company.tools"],
+  };
+  const turn = (text: string) => {
+    const d = f.delivery(text);
+    return { ...d, config: { ...(d.config as object), mcpServers } };
+  };
+  const expected = {
+    "company.tools": { command: "secret-tool", enabled: true },
+    docs: { url: "https://docs.test/mcp", http_headers: { TOKEN: "t0ken" } },
+  };
+  await f.runtime.run(turn("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const start = f.sent.find((wire) => wire.method === "thread/start")
+    ?.params as { config: { mcp_servers: unknown } };
+  expect(start.config.mcp_servers).toMatchObject(expected);
+  expect(start.config.mcp_servers).not.toHaveProperty("idle");
+  await f.complete(0, "FIRST");
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+  await f.runtime.run(turn("@Codex second"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  const resume = f.sent.find((wire) => wire.method === "thread/resume")
+    ?.params as { config: { mcp_servers: unknown } };
+  expect(resume.config.mcp_servers).toMatchObject(expected);
+  // The values go in the thread's config, never in the process env.
+  expect(f.spawn.mock.calls.some(([, options]) => options?.mcpSlots)).toBe(
+    false,
+  );
+  expect(f.starts()[0]?.params).not.toHaveProperty(
+    "additionalContext.buzz\\.mcp",
+  );
+});
+it("leaves a Codex config server's name to it even when it's turned off", async () => {
+  const f = fixture();
+  ownServers["off-tools"] = { command: "off-tool", enabled: false, url: null };
+  const mcpServers = {
+    servers: [
+      {
+        name: "off-tools",
+        enabled: true,
+        slot: "0000000000000001",
+        transport: "stdio",
+        command: "agent-tool",
+        args: [],
+        env: [],
+      },
+    ],
+    enabledInherited: [],
+  };
+  const d = f.delivery("@Codex first");
+  await f.runtime.run({
+    ...d,
+    config: { ...(d.config as object), mcpServers },
+  });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const start = f.sent.find((wire) => wire.method === "thread/start")
+    ?.params as { config: { mcp_servers: Record<string, unknown> } };
+  expect(start.config.mcp_servers["off-tools"]).toEqual({
+    command: "off-tool",
+    enabled: false,
+  });
+});
+it("tells the agent and its owner which of its servers failed to start", async () => {
+  const f = fixture();
+  f.mcpStartup.set(
+    "docs",
+    "MCP client for `docs` failed to start: MCP startup failed: t0ken refused",
+  );
+  f.mcpStartup.set("company.tools", "the user's own");
+  const mcpServers = {
+    servers: [
+      {
+        name: "docs",
+        enabled: true,
+        slot: "0000000000000001",
+        transport: "http",
+        url: "https://docs.test/mcp",
+        headers: ["TOKEN"],
+      },
+    ],
+    enabledInherited: [],
+  };
+  const d = f.delivery("@Codex first");
+  await f.runtime.run({
+    ...d,
+    config: { ...(d.config as object), mcpServers },
+  });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const failed = { docs: "[redacted] refused" };
+  expect(mcpFailures(d.agent.pubkey)).toEqual(failed);
+  expect(f.starts()[0]?.params).toMatchObject({
+    additionalContext: {
+      "buzz.mcp": { kind: "application", value: mcpFailureNote(failed) },
+    },
+  }); // Fixed by the next message: its resumed thread starts it again.
+  f.mcpStartup.delete("docs");
+  await f.complete(0, "FIRST");
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+  const next = f.delivery("@Codex second");
+  await f.runtime.run({
+    ...next,
+    config: { ...(next.config as object), mcpServers },
+  });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(f.sent.some((wire) => wire.method === "thread/resume")).toBe(true);
+  expect(mcpFailures(d.agent.pubkey)).toEqual({});
+  expect(f.starts()[1]?.params).not.toHaveProperty(
+    "additionalContext.buzz\\.mcp",
+  );
+});
+it("starts none of the user's servers while the agent's list is paused", async () => {
+  const f = fixture();
+  const d = f.delivery("@Codex first");
+  await f.runtime.run({
+    ...d,
+    config: { ...(d.config as object), mcpPaused: NOT_OWNERS },
+  });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const start = f.sent.find((wire) => wire.method === "thread/start")
+    ?.params as { config: { mcp_servers: unknown } };
+  expect(start.config.mcp_servers).toEqual({
+    "company.tools": { command: "secret-tool", enabled: false },
+  });
+});
 it("asks for reasoning summaries on a resumed turn", async () => {
   const f = fixture();
   await f.runtime.run(f.delivery("@Codex first"));
@@ -15453,4 +15681,17 @@ it("lists an execution agent's conversations from one storage scan until agent s
   expect(threads()).toEqual(["changed"]);
   expect(threads()).toEqual(["changed"]);
   expect(scans).toBe(4);
+});
+
+it("lists the owner's servers for Settings as a launch reads them, keeping the names of the ones turned off", async () => {
+  const f = fixture();
+  ownServers["off-tools"] = { command: "off-tool", enabled: false, url: null };
+  const { servers, taken } = await f.runtime.inheritedMcp({
+    config: { workspace: "/work/space" },
+  });
+  expect(servers.map((server) => server.name)).toEqual(["company.tools"]);
+  expect(taken).toEqual(["company.tools", "off-tools"]);
+  expect(f.sent.find((wire) => wire.method === "config/read")?.params).toEqual({
+    cwd: "/work/space",
+  });
 });

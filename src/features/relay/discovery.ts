@@ -1,4 +1,4 @@
-import { byteSize } from "./budget";
+import { cachedByteSize } from "./budget";
 import type { ConfirmedRoster } from "./channel-roster-persistence";
 import {
   channelJoinRole,
@@ -168,8 +168,8 @@ export class DiscoveryState {
     const previous = map.get(id);
     const bytes =
       this.retainedBytes +
-      byteSize(event) -
-      (previous ? byteSize(previous) : 0);
+      cachedByteSize(event) -
+      (previous ? cachedByteSize(previous) : 0);
     if (bytes > this.maxBytes) {
       this.overflowRevision++;
       return false;
@@ -647,7 +647,7 @@ export class DiscoveryState {
       // Clearing must allow a fresh identical signed roster to regrant access.
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);
-        if (event) this.retainedBytes -= byteSize(event);
+        if (event) this.retainedBytes -= cachedByteSize(event);
         map.delete(id);
       }
     }

@@ -1467,7 +1467,7 @@ export function createChannelStore(
       };
       if (
         head.rows.length > maxHistoryRows ||
-        byteSize(head.rows) > maxHistoryBytes
+        listByteSize(head.rows) > maxHistoryBytes
       )
         throw new Error("Channel head exceeds the read budget");
     } catch (error) {

@@ -98,6 +98,14 @@ it("shows a replacement for a ready update and installs only after a fresh click
   await updates.installAndRelaunch(shown);
   const newer = handle("1.2.4");
   (await check(1)).resolve(newer.update);
+  await vi.waitFor(() =>
+    expect(updates.snapshot()).toEqual({
+      state: "installing",
+      version: "1.2.4",
+      isOlder: false,
+      step: "downloading",
+    }),
+  );
   newer.download.resolve();
   newer.install.resolve();
   await installing;

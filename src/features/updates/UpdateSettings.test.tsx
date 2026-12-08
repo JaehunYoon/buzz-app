@@ -367,7 +367,7 @@ it("keeps focus through download, install and refused restart", async () => {
     await act(async () => download.resolve());
     expect(screen.getByRole("button", { name: "Update now" })).toBe(action);
     await user.keyboard("{Enter}");
-    expect(screen.getByText("Installing update…")).toBeVisible();
+    expect(await screen.findByText("Installing update…")).toBeVisible();
     expect(action).toHaveFocus();
     expect(action).toHaveAttribute("aria-busy", "true");
     await act(async () => install.resolve());

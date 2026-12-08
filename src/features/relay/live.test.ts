@@ -4074,6 +4074,53 @@ it("live channel provenance excludes observer telemetry while preserving members
   }
 });
 
+it("holds an observing publication until the observer route is live, as it goes out", async () => {
+  vi.useFakeTimers();
+  const h = setup([]);
+  try {
+    await h.first.auth();
+    await vi.advanceTimersByTimeAsync(500);
+    assert.exists(h.owner.publish);
+    const events = () => h.first.sent.filter((frame) => frame[0] === "EVENT");
+    const route = () => {
+      const request = h.first
+        .requests()
+        .filter((frame) => frame[2]?.kinds?.[0] === 24200)
+        .at(-1);
+      assert.exists(request);
+      return request[1] as string;
+    };
+    const stop = (content: string) =>
+      signed(h.key, { kind: 24200, content, tags: [] });
+    // Queued before the observer route is live: it waits for its EOSE.
+    h.owner.observe?.(1);
+    await vi.advanceTimersByTimeAsync(250);
+    const first = stop("first");
+    void h.owner
+      .publish(first, new AbortController().signal, { observing: true })
+      .catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events()).toEqual([]);
+    await h.first.receive(["EOSE", route()]);
+    expect(events()).toEqual([["EVENT", JSON.parse(JSON.stringify(first))]]);
+    // Replaced while queued, as after an access change: it waits again.
+    h.owner.observe?.(2);
+    const second = stop("second");
+    void h.owner
+      .publish(second, new AbortController().signal, { observing: true })
+      .catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(events()).toHaveLength(1);
+    await h.first.receive(["EOSE", route()]);
+    expect(events().at(-1)).toEqual([
+      "EVENT",
+      JSON.parse(JSON.stringify(second)),
+    ]);
+  } finally {
+    h.owner.dispose();
+  }
+});
+
 it("observer route is optional, live-only at dispatch/retry, separately fenced and never ordinary replay", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1800000000000);
@@ -4087,19 +4134,30 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
   await vi.advanceTimersByTimeAsync(250);
   const first = h.first.requests().at(-1);
   assert.exists(first);
+  const since = Math.floor(Date.now() / 1000);
+  // The relay fences live frames by `since` too: ask early enough to hear an
+  // agent whose clock runs behind.
   expect(first[2]).toEqual({
     kinds: [24200],
     "#p": [h.key.pubkey],
-    since: Math.floor(Date.now() / 1000),
+    since: since - 300,
   });
-  const event = signed(h.key, {
-    kind: 24200,
-    content: "opaque",
-    tags: [],
-    created_at: Math.floor(Date.now() / 1000),
-  });
+  const frame = (createdAt: number) =>
+    signed(h.key, {
+      kind: 24200,
+      content: "opaque",
+      tags: [],
+      created_at: createdAt,
+    });
+  const event = frame(since);
   await h.first.receive(["EVENT", first[1], event]);
-  expect(telemetry).toHaveBeenCalledWith(event, 1);
+  expect(telemetry).toHaveBeenCalledWith(event, 1, false);
+  // A frame from before the route started may carry only an answer to a stop.
+  const behind = frame(since - 60);
+  await h.first.receive(["EVENT", first[1], behind]);
+  expect(telemetry).toHaveBeenLastCalledWith(behind, 1, true);
+  await h.first.receive(["EVENT", first[1], frame(since - 301)]);
+  expect(telemetry).toHaveBeenCalledTimes(2);
   expect(h.callbacks.receive).not.toHaveBeenCalled();
   await h.first.receive(["EOSE", first[1]]);
   expect(h.callbacks.established).not.toHaveBeenCalled();
@@ -4113,7 +4171,7 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
   await vi.advanceTimersByTimeAsync(250);
   await h.first.receive(["EVENT", first[1], event]);
   await h.first.receive(["EVENT", retried[1], event]);
-  expect(telemetry).toHaveBeenCalledTimes(1);
+  expect(telemetry).toHaveBeenCalledTimes(2);
   h.owner.observe?.(null);
   expect(
     h.first.sent
@@ -4123,6 +4181,131 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
   expect(h.sockets).toHaveLength(1);
   h.owner.dispose();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+/** Advances a second at a time, at most `limit` ms, until `socket` sends
+ * another REQ, so a jittered wait doesn't run into the setup timeout. */
+async function nextRequest(socket: Socket, limit: number) {
+  const before = socket.requests().length;
+  for (let waited = 0; waited < limit; waited += 1000) {
+    await vi.advanceTimersByTimeAsync(1000);
+    if (socket.requests().length > before) return socket.requests().at(-1);
+  }
+  return undefined;
+}
+
+it("control route listens live with room for clock skew, and keeps admitted agents when the relay refuses an added one", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1800000000000);
+  const h = setup([]);
+  const control = vi.fn();
+  Object.assign(h.callbacks, { control });
+  await h.first.auth();
+  await vi.advanceTimersByTimeAsync(500);
+  const agents = Array.from({ length: 65 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  h.owner.controlAgents?.([...agents].reverse());
+  await vi.advanceTimersByTimeAsync(250);
+  const first = h.first.requests().at(-1);
+  assert.exists(first);
+  // The relay takes at most 64 agents in one filter. A frame from a device
+  // whose clock is behind, within the relay's freshness window, still matches.
+  const since = Math.floor(Date.now() / 1000) - 300;
+  expect(first.slice(2)).toEqual([
+    { kinds: [24200], "#p": agents.slice(0, 64), since },
+    { kinds: [24200], "#p": agents.slice(64), since },
+  ]);
+  const event = signed(h.key, {
+    kind: 24200,
+    content: "opaque",
+    tags: [["p", agents[0] as string]],
+    created_at: Math.floor(Date.now() / 1000) - 60,
+  });
+  await h.first.receive(["EVENT", first[1], event]);
+  expect(control).toHaveBeenCalledWith(event);
+  expect(h.callbacks.receive).not.toHaveBeenCalled();
+  await h.first.receive(["EOSE", first[1]]);
+  // An agent the relay doesn't know as the owner's yet: the others keep
+  // listening on their wire throughout, and it is asked for again later.
+  const added = "f".repeat(64);
+  const agentsOf = (request: unknown[] | undefined) =>
+    request?.slice(2).flatMap((filter) => (filter as { "#p": string[] })["#p"]);
+  const closed = () =>
+    h.first.sent.filter(
+      (entry) => entry[0] === "CLOSE" && entry[1] === first[1],
+    );
+  h.owner.controlAgents?.([...agents, added]);
+  await vi.advanceTimersByTimeAsync(250);
+  const second = h.first.requests().at(-1);
+  expect(agentsOf(second)).toEqual([...agents, added]);
+  await h.first.receive(["CLOSED", second?.[1], "restricted: not owner"]);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.first.requests().at(-1)).toBe(second);
+  const later = signed(h.key, {
+    kind: 24200,
+    content: "opaque",
+    tags: [["p", agents[1] as string]],
+    created_at: Math.floor(Date.now() / 1000),
+  });
+  await h.first.receive(["EVENT", first[1], later]);
+  expect(control).toHaveBeenLastCalledWith(later);
+  const third = await nextRequest(h.first, 30_000);
+  expect(agentsOf(third)).toEqual([...agents, added]);
+  await h.first.receive(["CLOSED", third?.[1], "restricted: not owner"]);
+  await vi.advanceTimersByTimeAsync(250);
+  const latest = signed(h.key, {
+    kind: 24200,
+    content: "opaque",
+    tags: [["p", agents[2] as string]],
+    created_at: Math.floor(Date.now() / 1000),
+  });
+  await h.first.receive(["EVENT", first[1], latest]);
+  expect(control).toHaveBeenLastCalledWith(latest);
+  expect(closed()).toHaveLength(0);
+  // Once the relay knows it, the wider wire takes over.
+  const fourth = await nextRequest(h.first, 60_000);
+  expect(agentsOf(fourth)).toEqual([...agents, added]);
+  await h.first.receive(["EOSE", fourth?.[1]]);
+  expect(closed()).toHaveLength(1);
+  expect(h.sockets).toHaveLength(1);
+  h.owner.dispose();
+});
+
+it("control route asks again with backoff when the relay refuses its first agent before knowing its owner", async () => {
+  vi.useFakeTimers();
+  const h = setup([]);
+  await h.first.auth();
+  await vi.advanceTimersByTimeAsync(500);
+  h.owner.controlAgents?.(["a".repeat(64)]);
+  await vi.advanceTimersByTimeAsync(250);
+  const controls = () =>
+    h.first
+      .requests()
+      .filter((request) =>
+        request
+          .slice(2)
+          .some(
+            (filter) =>
+              typeof filter !== "string" && filter.kinds?.includes(24200),
+          ),
+      );
+  const [first] = controls();
+  assert.exists(first);
+  await h.first.receive(["CLOSED", first[1], "restricted: not owner"]);
+  h.owner.retry();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(controls()).toHaveLength(1);
+  const second = await nextRequest(h.first, 30_000);
+  expect(controls()).toHaveLength(2);
+  await h.first.receive(["CLOSED", second?.[1], "restricted: not owner"]);
+  const third = await nextRequest(h.first, 60_000);
+  expect(controls()).toHaveLength(3);
+  await h.first.receive(["EOSE", third?.[1]]);
+  await vi.advanceTimersByTimeAsync(20 * 60_000);
+  expect(controls()).toHaveLength(3);
+  expect(h.sockets).toHaveLength(1);
+  h.owner.dispose();
 });
 
 it("presence holds its receipt without delaying ordinary setup and shares correlated cooldown", async () => {

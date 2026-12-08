@@ -245,22 +245,20 @@ it("counts each destination once and suppresses any with a partly visible copy",
   expect(screen.getAllByRole("button", { name: "duplicate" })[0]).toHaveFocus();
 });
 
-it("leads to a card's badge for rows past its edge, and skips cards without one", async () => {
+it("leads to a card's unread row for rows past its edge, and skips cards without one", async () => {
   render(
     <SidebarUnread>
       <div data-card-body="">
         <div data-card-row="" data-card-clipped="">
           {row("clipped", 380)}
         </div>
-        <span data-card-waiting="">
-          <button type="button" data-top={360}>
-            badge
-          </button>
-        </span>
+        <button type="button" data-card-waiting="" data-top={360}>
+          unread row
+        </button>
       </div>
       <div data-card-body="">
         <div data-card-row="" data-card-clipped="">
-          {row("no-badge", 420)}
+          {row("no-unread-row", 420)}
         </div>
       </div>
     </SidebarUnread>,
@@ -271,7 +269,7 @@ it("leads to a card's badge for rows past its edge, and skips cards without one"
   });
   fireEvent.click(pill);
   await measure();
-  expect(screen.getByRole("button", { name: "badge" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "unread row" })).toHaveFocus();
 });
 
 it("gives ordinary channel backlog no cue", async () => {

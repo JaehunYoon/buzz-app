@@ -333,7 +333,7 @@ it.each([
     ).toBeEnabled();
     await waitFor(() => expect(query).toHaveBeenCalled());
     await act(async () => gate?.reject(new Error("thread offline")));
-    await screen.findByText("Error: thread offline");
+    await screen.findByText("thread offline");
     fireEvent.click(screen.getByRole("button", { name: nextLabel }));
     fireEvent.click(screen.getByRole("button", { name: nextLabel }));
     expect(selectedMedia()).toHaveAttribute("src", last.url);
@@ -397,9 +397,7 @@ it.each([
       return;
     }
     await waitFor(() =>
-      expect(
-        screen.queryByText("Error: thread offline"),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText("thread offline")).not.toBeInTheDocument(),
     );
     expect(selectedMedia()).toHaveAttribute("src", last.url);
     await act(async () => traffic.receive([roster(relay, "one", [], 11)]));
