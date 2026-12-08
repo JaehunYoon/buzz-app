@@ -112,7 +112,10 @@ export function problems(value: Config): string[] {
     found.push(
       "The command can't start with `~/` or `~\\`. Use its full path.",
     );
-  else if (/^[A-Za-z]:(?![\\/])/.test(command))
+  else if (
+    /^[A-Za-z]:(?![\\/])/.test(command) ||
+    (onWindows() && !/[\\/]/.test(command) && command.includes(":"))
+  )
     found.push("Use a program name or its full path.");
   else if (/^["']|["']$/.test(command))
     found.push(

@@ -90,6 +90,21 @@ describe("problems", () => {
     );
   });
 
+  it("rejects a colon in a bare command on Windows only", () => {
+    const bad = "Use a program name or its full path.";
+    expect(problems({ ...base, command: "foo:bar" })).not.toContain(bad);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      for (const command of ["foo:bar", "tool.exe:stream"])
+        expect(problems({ ...base, command })).toContain(bad);
+      expect(problems({ ...base, command: "C:\\Tools\\x.exe" })).not.toContain(
+        bad,
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("rejects a workspace with no drive on Windows only", () => {
     const bad = "The workspace must be an absolute path or start with `~/`.";
     expect(problems({ ...base, workspace: "/work" })).not.toContain(bad);
