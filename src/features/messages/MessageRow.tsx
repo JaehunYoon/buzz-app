@@ -789,7 +789,9 @@ function MessageRowContent({
                   ...(contextMenu && {
                     contextMenuFocus: () => {
                       const target = rowRef.current;
-                      if (target && !target.hasAttribute("tabindex"))
+                      if (!target?.isConnected || target.closest("[inert]"))
+                        return menuTrigger.current;
+                      if (!target.hasAttribute("tabindex"))
                         target.tabIndex = -1;
                       return target;
                     },

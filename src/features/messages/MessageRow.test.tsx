@@ -3838,91 +3838,105 @@ it.each(["menu", "toolbar", "coordination"] as const)(
   },
 );
 
-it("lets a menu action in a list's shared menu open targets as its row", async () => {
-  const actions = [
-    {
-      id: "open",
-      title: "Open",
-      key: "test.plugin/open",
-      pluginId: "test.plugin",
-      revision: "one",
-      placement: "menu" as const,
-      matches: () => true,
-      component: ({
-        canOpen,
-        open,
-        contextMenuFocus,
-      }: {
-        canOpen(target: string): boolean;
-        open(target: string): boolean;
-        contextMenuFocus?(): HTMLElement | null;
-      }) => (
-        <button
-          type="button"
-          onClick={() => {
-            contextMenuFocus?.()?.focus();
-            open("buzz://target");
-          }}
-        >
-          {canOpen("buzz://target") ? "Open target" : "Target unavailable"}
-        </button>
-      ),
-    },
-  ];
-  const none: never[] = [];
-  const empty = { snapshot: () => none, subscribe: () => () => {} };
-  const channelList = { channels: [], status: "ready" };
-  const session = {
-    viewer: "viewer",
-    presence: {
-      subscribe: () => () => {},
-      status: () => "unknown",
-      limited: () => false,
-    },
-    unread: {
-      subscribe: () => () => {},
-      subscribeSync: () => () => {},
-      snapshot: () => undefined,
-      following: () => false,
-    },
-    messages: { report: undefined },
-    channels: { subscribeList: () => () => {}, list: () => channelList },
-  } as unknown as RelaySession;
-  const onOpenLink = vi.fn(() => true);
-  try {
-    renderDom(
-      <MessageContextMenus>
-        <div>
-          <MessageRow
-            row={{ ...row, replyCount: 0, threadRootId: "thread" }}
-            session={session}
-            profile={undefined}
-            media={() => undefined}
-            onOpenLink={onOpenLink}
-            canOpenLink={(target) => target === "buzz://target"}
-            day={false}
-            retry={undefined}
-            extensions={{
-              tools: empty,
-              inline: empty,
-              actions: { snapshot: () => actions, subscribe: () => () => {} },
+it.each([false, true])(
+  "opens targets from a shared message menu and restores focus (collapsed: %s)",
+  async (collapsed) => {
+    const actions = [
+      {
+        id: "open",
+        title: "Open",
+        key: "test.plugin/open",
+        pluginId: "test.plugin",
+        revision: "one",
+        placement: "menu" as const,
+        matches: () => true,
+        component: ({
+          canOpen,
+          open,
+          contextMenuFocus,
+        }: {
+          canOpen(target: string): boolean;
+          open(target: string): boolean;
+          contextMenuFocus?(): HTMLElement | null;
+        }) => (
+          <button
+            type="button"
+            onClick={() => {
+              contextMenuFocus?.()?.focus();
+              open("buzz://target");
             }}
-          />
-        </div>
-      </MessageContextMenus>,
-    );
-    fireEvent.contextMenu(screen.getByText("Root"));
-    fireEvent.click(await screen.findByRole("button", { name: "Open target" }));
-    expect(
-      screen.getByText("Root").closest("[data-highlight-surface]"),
-    ).toHaveFocus();
-    expect(onOpenLink).toHaveBeenCalledWith("buzz://target", {
-      rootId: "thread",
-    });
-  } finally {
-    cleanup();
-  }
-});
+          >
+            {canOpen("buzz://target") ? "Open target" : "Target unavailable"}
+          </button>
+        ),
+      },
+    ];
+    const none: never[] = [];
+    const empty = { snapshot: () => none, subscribe: () => () => {} };
+    const channelList = { channels: [], status: "ready" };
+    const session = {
+      viewer: "viewer",
+      presence: {
+        subscribe: () => () => {},
+        status: () => "unknown",
+        limited: () => false,
+      },
+      unread: {
+        subscribe: () => () => {},
+        subscribeSync: () => () => {},
+        snapshot: () => undefined,
+        following: () => false,
+      },
+      messages: { report: undefined },
+      channels: { subscribeList: () => () => {}, list: () => channelList },
+    } as unknown as RelaySession;
+    const onOpenLink = vi.fn(() => true);
+    try {
+      renderDom(
+        <MessageContextMenus>
+          <div>
+            <MessageRow
+              row={{
+                ...row,
+                replyCount: 0,
+                threadRootId: "thread",
+                ...(collapsed && { audience: "agents" }),
+              }}
+              session={session}
+              profile={undefined}
+              media={() => undefined}
+              onOpenLink={onOpenLink}
+              canOpenLink={(target) => target === "buzz://target"}
+              day={false}
+              retry={undefined}
+              extensions={{
+                tools: empty,
+                inline: empty,
+                actions: { snapshot: () => actions, subscribe: () => () => {} },
+              }}
+            />
+          </div>
+        </MessageContextMenus>,
+      );
+      const source = collapsed
+        ? screen.getByRole("button", { name: /Root/ })
+        : screen.getByText("Root");
+      fireEvent.contextMenu(source);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Open target" }),
+      );
+      const returnTarget = collapsed
+        ? source
+        : source.closest("[data-highlight-surface]");
+      expect(returnTarget).toHaveFocus();
+      expect(onOpenLink).toHaveBeenCalledWith("buzz://target", {
+        rootId: "thread",
+      });
+    } finally {
+      cleanup();
+    }
+  },
+);
 
 it.each(["timeline", "thread", "continuation"] as const)(
   "right-aligns own %s rows and keeps only the last grouped avatar",
