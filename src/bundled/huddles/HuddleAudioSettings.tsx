@@ -100,7 +100,7 @@ export function HuddleAudioSettings({
                   <p role="alert" className="text-caption text-secondary">
                     {state.error}
                   </p>
-                  <Button size="sm" onClick={refresh}>
+                  <Button size="sm" loading={state.loading} onClick={refresh}>
                     Refresh audio devices
                   </Button>
                 </>
