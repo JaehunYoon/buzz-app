@@ -597,6 +597,13 @@ if that desktop app is up and running.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
+- **Who can send instructions.** By default, only you can instruct your
+  local agent through channel mentions. A plugin can ask you to allow
+  specific people or anyone sharing a channel with the agent. Review the
+  plugin, agent and community before accepting. These people can ask the
+  agent to use its files, accounts and connected tools without your approval
+  for each action. Revoke access in the plugin or disable it to suspend
+  access on this device. This does not change direct messages.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from your direct message with the agent or
@@ -1214,9 +1221,11 @@ computer running Buzz, then select **Retry upload**.
 
 ### An agent ignores a mention
 
-1. **Is it yours?** It won't do work for anyone but its owner. The badge after
-   its name reads **Your agent** or **<Name>’s agent**, and the member list,
-   mention menu and its profile say the same.
+1. **Who can send instructions?** By default, only the owner can direct a
+   local agent in a channel. The badge after its name reads **Your agent**
+   or **<Name>’s agent**. The member list, mention menu and agent profile
+   also show the owner. If someone else owns the agent, ask them to check
+   whether they approved your access through a plugin.
 2. **Was it notified?** Mention it from the **@** picker. It must be a member
    of the conversation.
 3. **Is it running?** A local agent needs its owner's desktop app open. A grey

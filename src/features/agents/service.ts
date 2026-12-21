@@ -1,3 +1,4 @@
+import { reviewMentionAccess } from "./mention-review";
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
@@ -96,7 +97,7 @@ import { useOpenTranscript } from "./OpenedConversation";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { isBundledOwner, isIssuedOwner } from "../../plugins/provenance";
 import { pluginInstalled } from "../../plugins/installation-status";
-import { pluginCallerLive } from "../../plugins/status";
+import { pluginCallerActive, pluginCallerLive } from "../../plugins/status";
 import {
   awaitRecommendation,
   candidatesFor,
@@ -291,6 +292,13 @@ import {
   type PortSource,
 } from "./native";
 import { agentKey, pubkeyOf, type AgentKey } from "./membership";
+import {
+  instructionAccessKey,
+  protectMentionGrants,
+  mentionAccess,
+  allowsChannelInstruction,
+  type MentionAccess,
+} from "./instruction-access";
 import {
   readArchiveUnchecked,
   readRecords,
@@ -808,6 +816,16 @@ const proposedPicture = (value: string | undefined) => {
 const wssOf = (origin: string) =>
   relayOrigin(origin).replace(/^https:/, "wss:");
 
+// Only host code can write grants, even though plugins share the agent store.
+const grantStores = new WeakMap<object, AgentStore>();
+function grantStoreOf(service: AgentsService) {
+  const store = grantStores.get(
+    Reflect.get(service, symbols.original) ?? service,
+  );
+  if (!store) throw new Error("This agents service has no grant store");
+  return store;
+}
+
 /** Each agents service's runners. Not a field: cordis hands plugins a proxy
  * that reads any data property, and the runners make run handles that hold
  * host-only capabilities such as the device settings registry. Not `#private`
@@ -943,6 +961,102 @@ export class AgentsService extends Service implements Agents {
         await this.executions.bind(this.ctx, key, member.type, binding);
       }),
     );
+  }
+  readonly supportsMentionAccess = true as const;
+
+  private instructionScope(key: AgentKey) {
+    const agent = this.ready(key);
+    if (
+      agent?.place !== "here" ||
+      agent.executionBinding ||
+      this.communities.snapshot().viewer !== agent.owner ||
+      !this.types().find((type) => type.key === agent.type)?.channelInstructions
+    )
+      return;
+    return this.bindingOf(agent)?.scope;
+  }
+
+  private activeMentionGrant(key: AgentKey) {
+    const raw = this.storage.get(instructionAccessKey(key));
+    if (!raw) return;
+    const scope = this.instructionScope(key);
+    if (!scope) return;
+    try {
+      const saved = JSON.parse(raw);
+      if (
+        saved?.scope !== scope ||
+        typeof saved.plugin !== "string" ||
+        typeof saved.revision !== "string" ||
+        !this.ctx.pluginStatus.isActive(saved.plugin, saved.revision)
+      )
+        return;
+      const senders = mentionAccess(saved.senders);
+      if (senders) return { plugin: saved.plugin, senders };
+    } catch {
+      return;
+    }
+  }
+
+  mentionAccess(key: AgentKey): MentionAccess {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isIssuedOwner(owner) || !pluginCallerActive(this.ctx))
+      return [];
+    const grant = this.activeMentionGrant(key);
+    return grant?.plugin === owner.id ? grant.senders : [];
+  }
+
+  async requestMentionAccess(key: AgentKey, senders: MentionAccess) {
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
+    const scope = this.instructionScope(key);
+    const agent = this.ready(key);
+    const access = mentionAccess(senders);
+    if (
+      !agent ||
+      !scope ||
+      !access ||
+      !owner ||
+      !isIssuedOwner(owner) ||
+      !pluginCallerActive(ctx)
+    )
+      throw new Error(
+        "Mention access needs an active plugin and a local agent you own",
+      );
+    const storageKey = instructionAccessKey(key);
+    const previous = this.storage.get(storageKey);
+    const current = () =>
+      pluginCallerActive(ctx) &&
+      this.instructionScope(key) === scope &&
+      this.storage.get(storageKey) === previous;
+    if (access.length) {
+      const approved = await reviewMentionAccess(
+        this,
+        ctx,
+        {
+          key,
+          agent: agent.name,
+          community: agent.relay,
+          plugin: owner.id,
+          senders: access,
+        },
+        current,
+        () => this.notify(),
+      );
+      if (!approved || !current()) return false;
+    } else if (this.activeMentionGrant(key)?.plugin !== owner.id) return false;
+    await grantStoreOf(this).set(
+      storageKey,
+      access.length
+        ? JSON.stringify({
+            scope,
+            plugin: owner.id,
+            revision: owner.revision,
+            senders: access,
+          })
+        : null,
+    );
+    this.notify();
+    return true;
   }
   executionBinding(key: AgentKey) {
     if (!this.liveMember(key)) throw new Error("No such agent on this device");
@@ -1203,6 +1317,8 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
+    grantStores.set(this, storage);
+    this.storage = protectMentionGrants(storage);
     const recovered = agentPageRecovered();
     this.mentionListeners = new MentionListeners(storage, recovered);
     this.sessionAdmissions = createSessionAdmissions(
@@ -1501,6 +1617,13 @@ export class AgentsService extends Service implements Agents {
         if (unknown.length)
           await channels?.resolve?.(unknown, { signal, viewerLookup: false });
       },
+      sharedInstruction: (agent, event) =>
+        allowsChannelInstruction(
+          this.activeMentionGrant(agent.key)?.senders,
+          agent.pubkey,
+          event,
+          this.channelOf(agent, event),
+        ),
       dm: (agent, event) => this.dm(agent, event),
       unattended: (agent, event, live) => {
         const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
@@ -8898,6 +9021,8 @@ export class AgentsService extends Service implements Agents {
     else if (!next) {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
+      if (this.storage.get(instructionAccessKey(key)))
+        await grantStoreOf(this).set(instructionAccessKey(key), null);
       // The home record lasts until the last membership is removed.
       for (const preference of this.sharedChannels.keys()) {
         if (!preference.startsWith(`${SHARED_CHANNELS_PREFIX}${key}:`))

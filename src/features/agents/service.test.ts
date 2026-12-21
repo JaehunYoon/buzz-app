@@ -10,6 +10,8 @@ import { AcpProcess } from "../agent-harness/acp/process";
 import { forwardRef, lazy, memo } from "react";
 import { GOOSE } from "../../bundled/goose/goose";
 import { fakeSpawn } from "../../bundled/goose/goose-testing";
+import { instructionAccessKey } from "./instruction-access";
+import { pendingMentionAccess } from "./mention-review";
 import { bundledOwner, issuedOwner } from "../../plugins/provenance";
 import type { ModelRouteRequest } from "./model-routes";
 import { UnattestedProfile } from "../relay/identity-archives";
@@ -17416,6 +17418,103 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(app.run.mock.calls[0]?.[0].agent.notes?.(channel)).toEqual([
       prefix + "x".repeat(2000 - prefix.length),
     ]);
+  });
+
+  it("requires owner consent and a live plugin for channel access", async () => {
+    let enabled = true;
+    const app = await setup({
+      identities: [echo],
+      channelInstructions: true,
+      pluginActive: () => enabled,
+    });
+    const identity = { id: "example.sharing", revision: "one" };
+    const forged = app.ctx.extend({ pluginOwner: identity }).agents;
+    await expect(
+      forged.requestMentionAccess?.(bot, "members"),
+    ).rejects.toThrow();
+    const plugin = app.ctx.extend({
+      pluginOwner: issuedOwner({ ...identity }),
+    }).agents;
+    await expect(
+      plugin.storage.set(instructionAccessKey(bot), "members"),
+    ).rejects.toThrow();
+    await expect(
+      plugin.storage.add(instructionAccessKey(bot), "members"),
+    ).rejects.toThrow();
+    await expect(
+      plugin.requestMentionAccess?.(bot, ["invalid"]),
+    ).rejects.toThrow();
+    const declined = plugin.requestMentionAccess?.(bot, "members");
+    pendingMentionAccess(app.service)?.decide(false);
+    expect(await declined).toBe(false);
+    expect(plugin.mentionAccess?.(bot)).toEqual([]);
+    const pending = plugin.requestMentionAccess?.(bot, "members");
+    enabled = false;
+    pendingMentionAccess(app.service)?.decide(true);
+    expect(await pending).toBe(false);
+    enabled = true;
+    expect(plugin.mentionAccess?.(bot)).toEqual([]);
+    const approved = plugin.requestMentionAccess?.(bot, "members");
+    pendingMentionAccess(app.service)?.decide(true);
+    expect(await approved).toBe(true);
+    expect(plugin.mentionAccess?.(bot)).toBe("members");
+    await app.service.remove(bot);
+    expect(app.service.storage.get(instructionAccessKey(bot))).toBeNull();
+  });
+
+  it("applies the owner's saved sharing choice to direct channel mentions", async () => {
+    const storage = memoryStorage();
+    let enabled = true;
+    const app = await setup({
+      identities: [echo],
+      storage,
+      channelInstructions: true,
+      pluginActive: () => enabled,
+    });
+    app.confirm(channel, [viewer, bot, author.pubkey], "stream");
+    const ask = (text: string) => {
+      const event = eventDto(
+        message(author, channel, text, nowSeconds(), [["p", bot]]),
+      );
+      app.emit({ events: [event], channelId: channel });
+      return event;
+    };
+    ask("before");
+    await settle();
+    expect(app.run).not.toHaveBeenCalled();
+    const owner = issuedOwner({ id: "example.sharing", revision: "one" });
+    const plugin = app.ctx.extend({ pluginOwner: owner }).agents;
+    const access = [author.pubkey];
+    const requested = plugin.requestMentionAccess?.(bot, access);
+    access.push(viewer);
+    const review = pendingMentionAccess(app.service);
+    expect(review?.senders).toEqual([author.pubkey]);
+    review?.decide(true);
+    expect(await requested).toBe(true);
+    const event = ask("allowed");
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const delivery = app.run.mock.calls[0]?.[0];
+    expect(delivery?.trigger).toMatchObject({ type: "mention", event });
+    expect(delivery?.sharedInstruction?.()).toBe(true);
+    enabled = false;
+    expect(delivery?.sharedInstruction?.()).toBe(false);
+    ask("disabled");
+    await settle();
+    expect(app.run).toHaveBeenCalledOnce();
+    enabled = true;
+    const restarted = await setup({
+      identities: [echo],
+      storage,
+      channelInstructions: true,
+    });
+    expect(
+      restarted.ctx.extend({ pluginOwner: owner }).agents.mentionAccess?.(bot),
+    ).toEqual([author.pubkey]);
+    await plugin.requestMentionAccess?.(bot, []);
+    expect(delivery?.sharedInstruction?.()).toBe(false);
+    ask("after removal");
+    await settle();
+    expect(app.run).toHaveBeenCalledOnce();
   });
 
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {

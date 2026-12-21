@@ -1,3 +1,9 @@
+import {
+  admitInstructions,
+  instructionSession,
+  sharedInstructionSession,
+  instructionHandle,
+} from "../../features/agents/instruction-access";
 import { readSubthread } from "../../features/relay/subthread";
 import {
   mcpFingerprint,
@@ -52,14 +58,10 @@ import {
   unverifiedSynced,
 } from "../../features/agents/agent-config";
 import {
-  mentionAuthority,
-  workflowOf,
-} from "../../features/agents/owner-attestation";
-import {
   promptSections,
   type TranscriptTurn,
 } from "../../features/agents/activity-transcript";
-import { type AgentReads, workflowMarked } from "../../features/agents/reads";
+import type { AgentReads } from "../../features/agents/reads";
 import {
   ownerLabel,
   ownerRows,
@@ -1490,14 +1492,12 @@ export class ClaudeRuntime {
       trigger,
       agent,
       config: raw,
-      channelId,
       model,
       effort,
       route: chooseModel,
       synced,
       team,
       workingUntil,
-      current,
       wakeText,
       ignored,
       signal,
@@ -1527,31 +1527,16 @@ export class ClaudeRuntime {
     // for the owner.
     const wake = trigger.type !== "mention" ? trigger : undefined;
     // Claude runs commands as you; mentions need owner or delegated authority.
-    if (trigger.type === "mention") {
-      // A workflow's mention waits out a reconnect; the check below decides.
-      const ready = workflowMarked(trigger.event, agent.owner)
-        ? this.readyReads
-        : undefined;
-      const reads = ready
-        ? await ready(
-            agent,
-            signal,
-            channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
-          )
-        : this.reads(agent.key);
-      if (ready) {
-        signal.throwIfAborted();
-        if (current && !current()) return ignored?.();
-      }
-      const authority = await mentionAuthority(
-        trigger.event,
-        agent.owner,
-        workflowOf(reads, agent.pubkey),
-      );
-      if (authority !== "owner") return ignored?.(authority);
-    }
+    const access = await admitInstructions(
+      delivery,
+      () => this.reads(agent.key),
+      this.readyReads,
+    );
+    if (!access) return;
+    const { shared, current } = access;
+
     signal.throwIfAborted();
-    if (settings.scope === "community" && !reserved)
+    if (!shared && settings.scope === "community" && !reserved)
       return this.controls.admit(
         `${agent.key}/${COMMUNITY_SESSION}`,
         delivery,
@@ -1584,7 +1569,7 @@ export class ClaudeRuntime {
     // Frozen with the policy: a scope change while this waits must not move
     // its prompt to another conversation than the one it is delivered to.
     const native = await this.key(
-      settings.scope,
+      shared ? "thread" : settings.scope,
       agent,
       event,
       channel,
@@ -1607,9 +1592,15 @@ export class ClaudeRuntime {
             signal,
           )
         : undefined;
-    const key = route
-      ? scopedSessionKey("thread", channel, route.parent)
-      : native.key;
+    const key = shared
+      ? instructionSession(
+          channel,
+          route?.parent ?? native.source.root ?? event.id,
+          event.pubkey,
+        )
+      : route
+        ? scopedSessionKey("thread", channel, route.parent)
+        : native.key;
     const source = route
       ? { channelId: channel, root: route.parent }
       : native.source;
@@ -1761,12 +1752,13 @@ export class ClaudeRuntime {
             topLevel,
             fresh,
             solo,
-            () => !interrupted && (!current || current()),
+            () => !interrupted && current(),
             route,
           );
           acceptProject = turn.acceptProject;
           const text = turnPrompt({
             ...turn,
+            sharedInstruction: shared,
             agent: agent.key,
             channelLevel: topLevel && !solo,
             ...(wake
@@ -1840,7 +1832,7 @@ export class ClaudeRuntime {
         };
         submitted = true;
         delivered = entry.sessions.deliver(key, text, event.created_at, {
-          current: () => !interrupted && (!current || current()),
+          current: () => !interrupted && current(),
           ...(wake
             ? {
                 refresh: async (fresh = false) => {
@@ -2684,7 +2676,13 @@ export class ClaudeRuntime {
         const toolContext = conversation
           ? entry.contexts.get(conversation)
           : undefined;
-        const handle = toolContext?.handle ?? entry.handle;
+        const activeHandle = toolContext?.handle ?? entry.handle;
+        const handle =
+          activeHandle &&
+          instructionHandle(
+            activeHandle,
+            sharedInstructionSession(conversation),
+          );
         const client = () =>
           handle &&
           appClient(handle, {

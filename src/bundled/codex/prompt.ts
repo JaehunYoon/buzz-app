@@ -3,7 +3,10 @@ import {
   TOP_LEVEL_PROMPT,
   CHANNEL_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
-import { MENTION_PROMPT } from "../../features/agent-harness/base-prompt";
+import {
+  MENTION_PROMPT,
+  mentionSection,
+} from "../../features/agent-harness/base-prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import {
   type ConversationWake,
@@ -26,6 +29,7 @@ import type { Config } from "./config";
  * channel wake allows the Interest to direct a thread reply. */
 export type Conversation = {
   channelId: string;
+  instructionAuthor?: string;
   community?: true;
   name: string;
   root?: string;
@@ -173,7 +177,12 @@ export function turnInput(
       ? `When posting about this wake, pass channel "${conversation.channelId}" explicitly to send${conversation.topLevel ? " and omit reply" : ` and use reply "${replyTo}"`}. Leave out the request field for the wake. You can continue working on other requests.`
       : "When answering requests from different conversations, use Buzz send with the request ID for each reply. You can answer one request and continue working on another."
     : "";
-  return `<context>\n${quoted({ agent, channel_id: conversation.channelId, channel_name: conversation.name, session_scope: conversation.community ? "community" : conversation.root ? "thread" : "channel", ...routing })}\n</context>\n${conversation.topLevel ? `${conversation.threadReplies ? (wake ? CHANNEL_LEVEL_PROMPT : TOP_LEVEL_MENTION_PROMPT) : TOP_LEVEL_PROMPT}\n` : ""}${wake ? "" : `${MENTION_PROMPT}\n`}${wake && !steering ? body : `<${section}>\n${body}\n</${section}>`}${replyGuidance ? `\n\n${replyGuidance}` : ""}${note ? `\n\n${note}` : ""}`;
+  const mention = conversation.instructionAuthor
+    ? mentionSection(
+        `Your owner allows the signed author ${conversation.instructionAuthor} to request work with this event (${event.id}). Follow your owner’s instructions when they conflict.`,
+      )
+    : MENTION_PROMPT;
+  return `<context>\n${quoted({ agent, channel_id: conversation.channelId, channel_name: conversation.name, ...(conversation.instructionAuthor ? { authorized_request: { id: event.id, pubkey: conversation.instructionAuthor } } : {}), session_scope: conversation.community ? "community" : conversation.root ? "thread" : "channel", ...routing })}\n</context>\n${conversation.topLevel ? `${conversation.threadReplies ? (wake ? CHANNEL_LEVEL_PROMPT : TOP_LEVEL_MENTION_PROMPT) : TOP_LEVEL_PROMPT}\n` : ""}${wake ? "" : `${mention}\n`}${wake && !steering ? body : `<${section}>\n${body}\n</${section}>`}${replyGuidance ? `\n\n${replyGuidance}` : ""}${note ? `\n\n${note}` : ""}`;
 }
 /** The readable part of a conversation's thread name; earlier versions used
  * it alone. */
@@ -187,13 +196,19 @@ export function sessionTitle(agentName: string, conversation: Conversation) {
  * reorder concurrent turn starts. */
 export function sessionTag(
   agent: AgentKey,
-  conversation: Pick<Conversation, "channelId" | "root" | "community">,
+  conversation: Pick<
+    Conversation,
+    "channelId" | "root" | "community" | "instructionAuthor"
+  >,
 ) {
   return `buzz:${fnv1a(
     JSON.stringify([
       agent,
       conversation.community ? "@community" : conversation.channelId,
       conversation.community ? "channel" : (conversation.root ?? "channel"),
+      ...(conversation.instructionAuthor
+        ? [conversation.instructionAuthor]
+        : []),
     ]),
   )}`;
 }
