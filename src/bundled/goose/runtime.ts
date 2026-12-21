@@ -1,3 +1,8 @@
+import {
+  admitInstructions,
+  instructionSession,
+  sessionInstructionHandle,
+} from "../../features/agents/instruction-access";
 import { GooseVoiceSettings } from "./voice-settings";
 import { openVoice, seatBound, VOICE_STOP_TIMEOUT_MS } from "./voice";
 import type { PRESET } from "../../features/agents/recommended";
@@ -39,20 +44,18 @@ import {
   addedKey,
   turnNote,
 } from "../../buzz-mcp/session-tools";
-import {
-  mentionAuthority,
-  type Agent,
-  type AgentHandle,
-  type AgentVoiceSeat,
-  type Agents,
-  type Delivery,
-  type StandaloneTurn,
-  type TurnResult,
+import type {
+  Agent,
+  AgentHandle,
+  AgentVoiceSeat,
+  Agents,
+  Delivery,
+  StandaloneTurn,
+  TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
 import { failureTags } from "../../features/agents/failure-words";
 import { launchModel } from "../../features/agents/model-routes";
-import { workflowOf } from "../../features/agents/owner-attestation";
 import {
   agentFolders,
   conversationFolder,
@@ -67,9 +70,8 @@ import {
 import type { TranscriptTurn } from "../../features/agents/activity-transcript";
 import {
   ownerReads,
-  readyAgentReads,
+  readyReadsFor,
   type AgentReads,
-  workflowMarked,
 } from "../../features/agents/reads";
 import {
   followRecommended,
@@ -333,6 +335,10 @@ export class GooseRuntime {
     entry.sessions.reconfigure(true);
     pending.resolve();
   }
+  private readonly readyReads = readyReadsFor({
+    relay: (key) => this.relay(key),
+    conversationReads: (key) => this.reads(key),
+  });
   private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
   private readonly views = new Map<
@@ -945,14 +951,12 @@ export class GooseRuntime {
       trigger,
       agent,
       config: raw,
-      channelId,
       team,
       model,
       effort,
       route: chooseModel,
       synced,
       workingUntil,
-      current,
       wakeText,
       ignored,
       signal,
@@ -979,32 +983,15 @@ export class GooseRuntime {
     const wake = trigger.type !== "mention" ? trigger : undefined;
     const resumed = trigger.type === "mention" && !!trigger.resumed;
     // goose runs commands as you; mentions need owner or delegated authority.
-    if (trigger.type === "mention") {
-      // A workflow's mention waits out a reconnect; the check below decides.
-      const ready = workflowMarked(trigger.event, agent.owner);
-      const reads = ready
-        ? await readyAgentReads(
-            this.relay(agent.key),
-            agent,
-            signal,
-            channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
-            undefined,
-            () => this.reads(agent.key),
-          )
-        : this.reads(agent.key);
-      if (ready) {
-        signal.throwIfAborted();
-        if (current && !current()) return ignored?.();
-      }
-      const authority = await mentionAuthority(
-        trigger.event,
-        agent.owner,
-        workflowOf(reads, agent.pubkey),
-      );
-      if (authority !== "owner") return ignored?.(authority);
-      signal.throwIfAborted();
-    }
-    if (this.settings(raw).scope === "community" && !reserved)
+    const access = await admitInstructions(
+      delivery,
+      () => this.reads(agent.key),
+      this.readyReads,
+    );
+    if (!access) return;
+    const { shared, current } = access;
+    signal.throwIfAborted();
+    if (!shared && this.settings(raw).scope === "community" && !reserved)
       return this.controls.admit(
         `${agent.key}/${COMMUNITY_SESSION}`,
         delivery,
@@ -1027,16 +1014,9 @@ export class GooseRuntime {
     // community, or one still listing its channels, does not know yet: it
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
-    await readyAgentReads(
-      this.relay(agent.key),
-      agent,
-      signal,
-      channel,
-      "This turn",
-      () => this.reads(agent.key),
-    );
+    await this.readyReads(agent, signal, channel, "This turn");
     signal.throwIfAborted();
-    if (current && !current()) return ignored?.();
+    if (!current()) return ignored?.();
     // Frozen for the turn: its key, prompt, tools and posts all follow it.
     const solo = await soloChat(
       () => this.relay(agent.key),
@@ -1049,6 +1029,13 @@ export class GooseRuntime {
     const turn = turnOf(trigger, delivery, channel, solo);
     if (!turn) return ignored?.();
     const { event, topLevel } = turn;
+    const sharedKey = shared
+      ? instructionSession(
+          channel,
+          threadReference(event)?.rootId ?? event.id,
+          event.pubkey,
+        )
+      : undefined;
     const gateway = offered && (await this.routed(entry, offered));
     if (offered && !admittedDeferred) signal.throwIfAborted();
     // A wake run without the gateway says so beside its prompt in Activity:
@@ -1075,7 +1062,7 @@ export class GooseRuntime {
         fresh,
         resumed,
         solo,
-        admitted,
+        sharedKey ?? admitted,
         current,
       );
       acceptProject = turn.acceptProject;
@@ -1086,6 +1073,7 @@ export class GooseRuntime {
       };
       const said = turnPrompt({
         ...shown,
+        sharedInstruction: shared,
         agent: agent.key,
         channelLevel: topLevel && !solo,
         ...woken,
@@ -1105,7 +1093,7 @@ export class GooseRuntime {
       };
     };
     const prepared =
-      this.settings(raw).scope === "community"
+      !shared && this.settings(raw).scope === "community"
         ? undefined
         : await prompt(false);
     const key = prepared?.key ?? COMMUNITY_SESSION;
@@ -1133,7 +1121,7 @@ export class GooseRuntime {
         : prior && (same ? prior.handed : prior.settled);
     let delivered!: ReturnType<AgentSessions["deliver"]>;
     let interrupted = false;
-    const valid = () => !interrupted && (!current || current());
+    const valid = () => !interrupted && current();
     let submitted = false;
     const handoff = this.controls.deliver(
       `${agent.key}/${key}`,
@@ -1280,7 +1268,7 @@ export class GooseRuntime {
           ...options,
           ...(chooseModel ? { route: chooseModel } : {}),
           ...activity,
-          ...(wake ? { current } : {}),
+          ...(wake || shared ? { current: valid } : {}),
           // Built again as it is handed over: a wake, to read what is
           // current; a session closed since, for what the new one has not
           // been shown; and a message whose session took other section
@@ -2155,7 +2143,7 @@ export class GooseRuntime {
       _pinned,
       normalCompletionReason,
     ) => {
-      const handle = entry.handle;
+      const handle = sessionInstructionHandle(entry.handle, conversation);
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
       // its work signal alone ends its calls.

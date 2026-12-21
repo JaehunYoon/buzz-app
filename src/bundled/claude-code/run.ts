@@ -21,6 +21,7 @@ export const claudeRun = (
   | "models"
   | "sessionAdmission"
   | "invocationRouting"
+  | "channelInstructions"
   | "supportsGuardedWake"
   | "sessionControls"
   | "run"
@@ -30,6 +31,7 @@ export const claudeRun = (
   | "resumes"
   | "readFile"
 > => ({
+  channelInstructions: true,
   supportsGuardedWake: true,
   sessionAdmission: true,
   invocationRouting: true,

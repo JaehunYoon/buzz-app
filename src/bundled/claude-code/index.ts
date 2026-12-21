@@ -7,7 +7,7 @@ import { repositoriesContext } from "../../features/communities/repositories";
 import { isTauri } from "@tauri-apps/api/core";
 import { type ComponentType, createElement } from "react";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
-import { ownerReads, readyAgentReads } from "../../features/agents/reads";
+import { ownerReads, readyReadsFor } from "../../features/agents/reads";
 import { withProviderWords } from "../../features/agents/failure-words";
 import { PROTECTED_NEEDS, refusedByBuzz } from "./auth";
 import {
@@ -229,15 +229,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     (key) => !!agents.executionBinding(key),
     undefined,
     undefined,
-    (agent, signal, channelId) =>
-      readyAgentReads(
-        agents.relay(agent.key),
-        agent,
-        signal,
-        channelId,
-        undefined,
-        () => agents.conversationReads?.(agent.key),
-      ),
+    readyReadsFor(agents),
     // A session control's route, as the runner decides a turn's.
     (key) => {
       const route = routeFor(key);

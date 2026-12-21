@@ -6,7 +6,7 @@ import { usageOn } from "../../features/agents/standalone-sessions";
 // conversation. Pi answers with the in-process Buzz tools.
 import { isTauri } from "@tauri-apps/api/core";
 import { pubkeyOf } from "../../features/agents/membership";
-import { ownerReads, readyAgentReads } from "../../features/agents/reads";
+import { ownerReads, readyReadsFor } from "../../features/agents/reads";
 import { repositoriesContext } from "../../features/communities/repositories";
 import type { PluginModule } from "../../plugins/api";
 import { PiLogoIcon } from "../../shared/design-system/icons";
@@ -58,15 +58,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // Without a Pi upstream in this build, every agent keeps its own
     // providers, as the runner sends every turn without the gateway.
     upstreamFor(HARNESS) ? GATEWAY_SEAM : undefined,
-    (agent, signal, channelId, what) =>
-      readyAgentReads(
-        agents.relay(agent.key),
-        agent,
-        signal,
-        channelId,
-        what,
-        () => agents.conversationReads?.(agent.key),
-      ),
+    readyReadsFor(agents),
     (key) => agents.relay(key)?.snapshot().scope,
   );
   runtime.usageOn = usageOn(ctx.settingsCards);
@@ -120,6 +112,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // through a gateway. Only opening Pi setup should install or start Pi.
   const available = { readiness: "ready" } as const;
   agents.register<Config>({
+    channelInstructions: true,
     supportsGuardedWake: true,
     id: TYPE_ID,
     hooks: { events: ["beforeTool", "afterTool"] },

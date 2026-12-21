@@ -14,6 +14,7 @@ import type { IdentityArchives } from "../relay/identity-archives";
 import type { RelayData } from "../relay/service";
 import { type OwnerCanvas, ownerCanvas } from "../agent-harness/project";
 import type { ChannelLabel } from "../channels/channel-icon";
+import type { AgentHandle, Agents } from "./types";
 import { soloChat } from "./solo-chat";
 import { communityDestination } from "../communities/destination";
 import { relayPartition } from "../relay/partition";
@@ -237,6 +238,27 @@ export function workflowMarked(event: RelayEvent, owner: string) {
 
 const OWN_RETRY_MS = 1_000;
 const OWN_RETRY_MAX_MS = 15_000;
+
+/** Resolve the relay for each request and refresh the agent's own reads
+ * on every check while waiting for the channel. */
+export function readyReadsFor(
+  agents: Pick<Agents, "relay" | "conversationReads">,
+) {
+  return (
+    agent: AgentHandle,
+    signal: AbortSignal,
+    channelId?: string,
+    what?: string,
+  ) =>
+    readyAgentReads(
+      agents.relay(agent.key),
+      agent,
+      signal,
+      channelId,
+      what,
+      () => agents.conversationReads?.(agent.key),
+    );
+}
 
 /** `ownerReads` of the agent's own community, through a session signed in as
  * its owner or as the agent itself, once the community is

@@ -6,7 +6,7 @@ import { relayPartition } from "../../features/relay/partition";
 import type { RelayData } from "../../features/relay/service";
 import { isTauri } from "@tauri-apps/api/core";
 import { pubkeyOf } from "../../features/agents/membership";
-import { ownerReads, readyAgentReads } from "../../features/agents/reads";
+import { ownerReads, readyReadsFor } from "../../features/agents/reads";
 import type { PluginModule } from "../../plugins/api";
 import { CodexLogoIcon } from "../../shared/design-system/icons";
 import { type Config, config, defaults, validWorkspace } from "./config";
@@ -111,15 +111,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ctx.host,
     (pubkey) => ctx.agents.handle(pubkey),
     ctx.host.resolveDirectory?.bind(ctx.host),
-    (agent, signal, channelId) =>
-      readyAgentReads(
-        ctx.agents.relay(agent.key),
-        agent,
-        signal,
-        channelId,
-        undefined,
-        () => ctx.agents.conversationReads?.(agent.key),
-      ),
+    readyReadsFor(ctx.agents),
     CODEX_ROUTES,
     launcher,
     ctx.host.probeDirectory?.bind(ctx.host),

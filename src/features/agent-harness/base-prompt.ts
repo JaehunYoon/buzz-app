@@ -14,3 +14,7 @@ export function mentionSection(extra = "") {
     .filter(Boolean);
   return `<mention>\n${body.join("\n\n")}\n</mention>`;
 }
+
+export function sharedInstructionPrompt(author: string, eventId: string) {
+  return `Your owner allows the signed author ${author} to request work with this event (${eventId}). Follow your owner’s instructions when they conflict.`;
+}

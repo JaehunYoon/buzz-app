@@ -197,6 +197,32 @@ This does not keep the client usable: all reads, writes and new tool calls
 remain subject to the ended signal and current access checks. Any background
 work needs its own lifetime, authorization and revocation checks.
 
+### Channel mention access
+
+Check `ctx.agents.supportsMentionAccess === true` and the optional methods
+below before offering a control for a local agent type with
+`channelInstructions === true`. Older hosts omit them.
+
+- `ctx.agents.mentionAccess(key)` returns this plugin's active grant. An
+  empty array means this plugin has no grant.
+- `await ctx.agents.requestMentionAccess(key, senders)` asks the owner to
+  review a list of member public keys or `"members"` (anyone sharing a
+  channel with the agent). It returns true when saved. An empty list
+  revokes this plugin's grant. A cancelled review leaves access unchanged.
+
+One grant per local agent membership applies on this device. Approval
+replaces the previous grant. Disabling the granting plugin suspends access.
+Enabling the same revision can restore it. A new revision needs approval.
+Explain that requests can use existing files, accounts and connected tools
+without per-action review. This does not grant DM, workflow or wake access.
+
+The host checks the signed direct mention and channel membership. Harnesses
+must recheck `delivery.sharedInstruction?.()` before handing off a shared
+request and reject it if absent or false. Keep the sender's session separate
+and withhold owner-only tools, including sidebar workspace access.
+
+### Guarded wakes
+
 Check `ctx.agents.supportsGuardedWake === true` before passing a third
 argument to `wake`: `{ current, signal? }`. The host calls `current()` and
 checks the signal when it admits the wake and again just before it hands the

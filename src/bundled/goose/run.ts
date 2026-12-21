@@ -12,6 +12,7 @@ export const gooseRun = (
 ): Pick<
   AgentType<Config>,
   | "sessionControls"
+  | "channelInstructions"
   | "supportsGuardedWake"
   | "run"
   | "runOnce"
@@ -21,6 +22,7 @@ export const gooseRun = (
   | "resumes"
   | "readFile"
 > => ({
+  channelInstructions: true,
   supportsGuardedWake: true,
   sessionControls: {
     scope: (agent) => config(agent.config).scope,

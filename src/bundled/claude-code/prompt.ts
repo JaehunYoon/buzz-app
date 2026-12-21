@@ -6,7 +6,10 @@ import {
   CHANNEL_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
 import type { EventData } from "../../features/relay/events";
-import { mentionSection } from "../../features/agent-harness/base-prompt";
+import {
+  mentionSection,
+  sharedInstructionPrompt,
+} from "../../features/agent-harness/base-prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import {
   type ConversationWake,
@@ -93,6 +96,7 @@ export type Channel = Readonly<{
   dm?: boolean;
 }>;
 export type TurnInput = Readonly<{
+  sharedInstruction?: boolean;
   /** The agent's membership key, which finds its sessions among others' in a
    * shared workspace. */
   agent: string;
@@ -210,7 +214,15 @@ export function turnPrompt(input: TurnInput) {
   parts.push(
     section(
       "context",
-      [...lines, `Agent: ${input.agent}`, hint, reply].join("\n"),
+      [
+        ...lines,
+        `Agent: ${input.agent}`,
+        ...(input.sharedInstruction
+          ? [sharedInstructionPrompt(event.pubkey, event.id)]
+          : []),
+        hint,
+        reply,
+      ].join("\n"),
     ),
   );
   if (input.project) parts.push(input.project);

@@ -39,6 +39,7 @@ import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthoriz
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
 import { MessagePreviewProvider } from "../features/conversation/MessagePreviewContent";
 import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
+import { MentionAccessReview } from "../features/agents/MentionAccessReview";
 import { CreationReview } from "../bundled/agents/CreationReview";
 import { UpdateReview } from "../bundled/agents/UpdateReview";
 import { TeamUpdateReview } from "../bundled/agents/TeamUpdateReview";
@@ -1045,6 +1046,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         />
         <ShellNotices notices={services.notices} plugins={plugins} />
         <MediaMenuDownloadNotice />
+        <MentionAccessReview agents={services.agents} />
         <CreationReview agents={services.agents} />
         <UpdateReview agents={services.agents} />
         <TeamUpdateReview agents={services.agents} />
