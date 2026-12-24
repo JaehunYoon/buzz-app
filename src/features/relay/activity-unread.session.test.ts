@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityApiHost } from "./activity-api";
+import { RelayReadTooLarge } from "./errors";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks, LiveProvenance, OwnFilter, OwnSink } from "./live";
 import { overrideActive } from "./read-state-model";
@@ -2578,6 +2579,7 @@ function behindBusyChannels(flags?: unknown, heldList?: Promise<void>) {
     /** Holds each read of edits until it resolves. */
     heldEdits: undefined as Promise<void> | undefined,
     fails: false,
+    maxIds: Number.POSITIVE_INFINITY,
     /** Holds each read by id until it resolves. */
     held: undefined as Promise<void> | undefined,
     /** Extra events returned on reads by id. */
@@ -2619,6 +2621,7 @@ function behindBusyChannels(flags?: unknown, heldList?: Promise<void>) {
           return channels;
         if (!filter.ids) return [];
         if (relay.fails) throw new Error("unavailable");
+        if (filter.ids.length > relay.maxIds) throw new RelayReadTooLarge();
         return [root, reply, dm, solo, read, ...relay.extra].filter((event) =>
           filter.ids?.includes(event.id),
         );
@@ -3020,6 +3023,30 @@ it("missed messages are read one pass at a time, and only new ones until the nex
     rootId: queuedRoot.id,
     unread: true,
   });
+});
+
+it("by-id retention splits oversized batches on RelayReadTooLarge and stops at a single oversized id", async () => {
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  h.show();
+  h.upstream.maxIds = 0;
+  await h.session.unread.ensure();
+  // Every read too large: halves 4 -> 2 -> 1 and stops instead of flooding.
+  await vi.waitFor(() =>
+    expect(h.byId.map((ids) => ids.length)).toEqual([4, 2, 1]),
+  );
+
+  // When chunks of 2 fit, splitting recovers all missed unread conversations.
+  h.byId.length = 0;
+  h.upstream.maxIds = 2;
+  await h.session.unread.refresh();
+  await vi.waitFor(() =>
+    expect(h.unread()).toMatchObject([
+      { channelId: "chat", preview: "quiet result" },
+      { channelId: DM, preview: "quiet hello" },
+      { channelId: CHANNEL, preview: "quiet answer" },
+    ]),
+  );
+  expect(h.byId.map((ids) => ids.length)).toEqual([4, 2, 2]);
 });
 
 it("edits give way to message reads, and are not read after a repair that evicts", async () => {
