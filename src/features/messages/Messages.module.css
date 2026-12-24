@@ -3981,12 +3981,13 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .previewBody > :is(.text, .plainText) {
   margin: 0;
 }
-/* The caller measures and clips the whole preview. No nested scrollers. */
+/* Default previews leave clipping to the caller. Collapsible previews
+   keep the document's horizontal scrolling for wide tables. */
 .previewBody .text pre code {
   max-height: none;
   overflow: visible;
 }
-.previewBody .text table {
+.previewBody:not([data-collapsible]) .text table {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: clip;
@@ -5642,7 +5643,7 @@ html[data-keyboard-navigation]
   align-self: stretch;
   min-width: 0;
 }
-.detailsPreview[data-clipped] .detailsClip {
+.detailsPreview[data-expand-on-click] .detailsClip {
   cursor: pointer;
 }
 .detailsClip .text > * {
@@ -5652,7 +5653,16 @@ html[data-keyboard-navigation]
     var(--text-message) *
     var(--text-message--line-height)
   );
-  overflow: hidden;
+  overflow: var(--details-overflow, hidden);
+}
+/* Focusing a clipped link can scroll its block before the preview opens.
+   Clip without creating a scroll container so the brief starts at the top
+   when folded again. Tables still need sideways scrolling. */
+.detailsClip .previewBody {
+  --details-overflow: clip;
+}
+.detailsClip .previewBody .text > table {
+  overflow-x: auto;
 }
 .detailsClip .text > p {
   display: -webkit-box;
@@ -5660,7 +5670,8 @@ html[data-keyboard-navigation]
   -webkit-line-clamp: var(--details-lines);
 }
 /* Past a parse limit, the body is one block of text: its first lines show. */
-.detailsClip > .plainText {
+.detailsClip > .plainText,
+.detailsClip > .previewBody > .plainText {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
@@ -5669,7 +5680,7 @@ html[data-keyboard-navigation]
     var(--text-message) *
     var(--text-message--line-height)
   );
-  overflow: hidden;
+  overflow: var(--details-overflow, hidden);
 }
 .detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
   margin-bottom: 0;
@@ -5684,6 +5695,10 @@ html[data-keyboard-navigation]
   + * {
   margin-top: 0;
 }
+/* After a note, peek at the forwarded label. Without a note, the label
+   is the brief and the copy supplies the peek. */
+.detailsClip .previewBody > blockquote:not(:only-child),
+.detailsClip .previewBody > blockquote:only-child > :last-child,
 .detailsClip
   .text
   > :is(
@@ -5692,13 +5707,22 @@ html[data-keyboard-navigation]
   ) {
   max-height: calc(var(--text-message) * var(--text-message--line-height));
   margin-block: var(--space-2) 0;
+  overflow: var(--details-overflow, hidden);
   mask-image: linear-gradient(to bottom, black, transparent);
 }
 .detailsClip
   .text
   > :not(:first-child):not(:first-child + *):not(
     :is(h1, h2, h3, h4, h5, h6):first-child + * + *
-  ) {
+  ),
+/* A note with its own peek already fills the brief. */
+  .detailsClip
+  .previewBody
+  > .text:has(
+    > :first-child:not(:is(h1, h2, h3, h4, h5, h6)) + *,
+    > :is(h1, h2, h3, h4, h5, h6):first-child + * + *
+  )
+  + blockquote {
   display: none;
 }
 .detailsMore {
