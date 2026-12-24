@@ -197,7 +197,8 @@ if that desktop app is up and running.
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
     Settings and also available in **Personal space**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles and, on relays that support it, **Make maintainer**.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the

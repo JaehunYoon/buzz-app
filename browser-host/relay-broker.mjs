@@ -1687,6 +1687,13 @@ export function relayBrokerPlugin({
                     ? info.name
                     : undefined,
                 icon: info?.icon,
+                supported_extensions:
+                  Array.isArray(info?.supported_extensions) &&
+                  info.supported_extensions.includes(
+                    "buzz-community-maintainers",
+                  )
+                    ? ["buzz-community-maintainers"]
+                    : undefined,
               });
             const gifSearchPath = relayKlipySearchPath(info);
             if (gifSearchPath)

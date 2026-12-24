@@ -25,6 +25,7 @@ import {
   ShieldIcon,
   MinusIcon,
   UserIcon,
+  WrenchIcon,
 } from "../../shared/design-system/icons/index";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -47,6 +48,8 @@ import { SearchField } from "../../shared/design-system/ui/SearchField";
 import {
   allowedActions,
   changeMember,
+  MAINTAINER,
+  reflects,
   mintInvite,
   type Action,
   type Member,
@@ -70,6 +73,7 @@ import styles from "./CommunityAdmin.module.css";
 import { DIRECT_MEMBER_ADD_ENABLED } from "./features";
 import { canShareInvite, shareInvite } from "./shareInvite";
 import { InviteLinks } from "./InviteLinks";
+import { useMaintainerGrants } from "./maintainer-grants";
 
 const DAY = 24 * 60 * 60;
 const NEVER = "never";
@@ -198,6 +202,9 @@ function Members({
   }, [members, session, profileGeneration]);
   const refresh = membership.refresh;
   const role = membershipState.role;
+  const grantsSupported = useMaintainerGrants(
+    role === "owner" || role === "admin" ? community : undefined,
+  );
   const stale = !!readError;
   // No new command may start from a roster that is stale or being re-read.
   const locked = stale || refreshing;
@@ -219,6 +226,8 @@ function Members({
       setError(STALE);
       throw new Error(STALE);
     }
+    // The roster this command is issued against, and the community it goes to.
+    const before = membershipState.version;
     setBusy(true);
     setError("");
     setNotice("");
@@ -230,8 +239,8 @@ function Members({
         throw reason;
       }
       setNotice("Change accepted by the relay.");
-      // Stay busy until the shared roster reflects the write, so no stale row acts.
-      await refresh();
+      // Stay busy until the writer's roster reflects the change, so no stale row acts.
+      await refresh(reflects(change), community, before);
     } finally {
       setBusy(false);
     }
@@ -298,14 +307,34 @@ function Members({
     !!pending &&
     !!target &&
     !locked &&
-    allowedActions(role, target, target.pubkey === viewer).includes(
-      pending.action,
-    );
+    allowedActions(
+      role,
+      target,
+      target.pubkey === viewer,
+      grantsSupported,
+    ).includes(pending.action);
   const verb = {
     promote: "Make admin",
     demote: "Make member",
+    "appoint-maintainer": "Make maintainer",
+    "remove-maintainer": "Remove maintainer",
     remove: "Remove",
   } as const;
+  const change = (member: Member, action: Action): MemberChange =>
+    action === "remove"
+      ? { action: "remove", pubkey: member.pubkey }
+      : action === "appoint-maintainer" || action === "remove-maintainer"
+        ? {
+            action: "grant",
+            pubkey: member.pubkey,
+            grant: MAINTAINER,
+            enabled: action === "appoint-maintainer",
+          }
+        : {
+            action: "role",
+            pubkey: member.pubkey,
+            role: action === "promote" ? "admin" : "member",
+          };
   return (
     <MembershipContent
       selectedMethod={selectedMethod}
@@ -348,7 +377,12 @@ function Members({
               // A stale list must not offer another destructive command.
               const actions = stale
                 ? []
-                : allowedActions(role, member, member.pubkey === viewer);
+                : allowedActions(
+                    role,
+                    member,
+                    member.pubkey === viewer,
+                    grantsSupported,
+                  );
               const label = name(member.pubkey);
               const picture = profiles.get(member.pubkey)?.picture;
               return (
@@ -366,6 +400,9 @@ function Members({
                       )}
                       {member.role === "admin" && (
                         <ShieldIcon className="shrink-0 text-accent" />
+                      )}
+                      {member.grants.includes(MAINTAINER) && (
+                        <WrenchIcon className="shrink-0 text-subtle" />
                       )}
                     </p>
                   </div>
@@ -392,8 +429,10 @@ function Members({
                                   <ShieldIcon size={14} />
                                 ) : action === "demote" ? (
                                   <UserIcon size={14} />
-                                ) : (
+                                ) : action === "remove" ? (
                                   <MinusIcon size={14} />
+                                ) : (
+                                  <WrenchIcon size={14} />
                                 )}
                               </MenuIcon>
                               {verb[action]}
@@ -405,6 +444,7 @@ function Members({
                   )}
                   <span className="shrink-0 text-caption text-subtle">
                     {member.role[0]?.toUpperCase() + member.role.slice(1)}
+                    {member.grants.includes(MAINTAINER) ? " · Maintainer" : ""}
                     {member.pubkey === viewer ? " · You" : ""}
                   </span>
                 </li>
@@ -428,7 +468,11 @@ function Members({
                 ? "They lose access to this community until they are invited again."
                 : pending.action === "promote"
                   ? "Admins can invite people and remove members."
-                  : "They will no longer be able to invite people or manage members."
+                  : pending.action === "appoint-maintainer"
+                    ? "They get the Maintainer grant. Their community role stays Member."
+                    : pending.action === "remove-maintainer"
+                      ? "They lose the Maintainer grant. Their community role stays Member."
+                      : "They will no longer be able to invite people or manage members."
           }
           pending={busy}
           initialFocus={pending.action === "remove" ? undefined : proceed}
@@ -446,16 +490,7 @@ function Members({
                 loading={busy}
                 disabled={busy || !confirmable}
                 onClick={() =>
-                  void apply(
-                    pending.action === "remove"
-                      ? { action: "remove", pubkey: pending.member.pubkey }
-                      : {
-                          action: "role",
-                          pubkey: pending.member.pubkey,
-                          role:
-                            pending.action === "promote" ? "admin" : "member",
-                        },
-                  )
+                  void apply(change(pending.member, pending.action))
                     .then(() => setPending(null))
                     .catch(() => setPending(null))
                 }
