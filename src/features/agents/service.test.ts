@@ -1250,6 +1250,120 @@ it("keeps a team's imported members when the team cannot be saved, and changes n
   expect(service.snapshot().teams).toEqual(teams);
 });
 
+it("ignores shared channel switches copied through an older client's model save", async () => {
+  const subject: Subject = {
+    owner: viewer,
+    community: "https://relay.example.test",
+    subject: bot,
+    channel,
+    type: "buzz.agent.settings",
+  };
+  const { service, ctx } = await setup({
+    identities: [echo],
+    binding: () => ({ settings: { mode: "synced", subject } }),
+    syncedSettings: {
+      schema: { model: "string" },
+      withSynced: (config, settings) => ({ ...config, ...settings }),
+    },
+  });
+  onTestFinished(() => ctx.fiber.dispose());
+  const { configStore } = internals(service);
+  // Stable 1.0.21 keeps unknown fields even when the owner edits another
+  // member's revision. Neither signature is consent to change the switches.
+  const sharedChannels = { minimizeMentions: true, keepExpandedForOwner: true };
+  for (const [model, pubkey] of [
+    ["a", other],
+    ["b", viewer],
+  ] as const) {
+    configStore.applyRead(subject, configStore.capture(subject), {
+      kind: "head",
+      event: event(model, {
+        kind: 45010,
+        pubkey,
+        tags: [["op", "update"]],
+        content: JSON.stringify({
+          version: 1,
+          settings: { model },
+          sharedChannels,
+        }),
+      }),
+    });
+    expect(service.find(bot)?.config).toMatchObject({ model });
+    expect(service.find(bot)?.sharedChannels).toBeUndefined();
+  }
+});
+
+it("refuses to save mention switches while desktop agent storage is unavailable", async () => {
+  const local = memoryStorage();
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const storage = await loadAgentStorage(local, {
+    load: async () => {
+      throw new Error("denied");
+    },
+    set: local.set,
+  });
+  error.mockRestore();
+  vi.stubGlobal("isTauri", true);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const { service, ctx } = await setup({ storage, identities: [echo] });
+  onTestFinished(() => ctx.fiber.dispose());
+  await expect(
+    service.setSharedChannels(bot, {
+      minimizeMentions: true,
+      keepExpandedForOwner: false,
+    }),
+  ).rejects.toThrow(/storage/i);
+  expect(service.find(bot)?.sharedChannels).toBeUndefined();
+});
+
+it("keeps local shared channel settings through a harness save, restart and switch", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage, identities: [echo] });
+  const writing = runnerGate();
+  const pending = runnerGate();
+  const write = storage.set;
+  vi.spyOn(storage, "set").mockImplementationOnce(async (...args) => {
+    writing.resolve();
+    await pending.promise;
+    return write(...args);
+  });
+  expect(first.service.find(bot)?.sharedChannels).toBeUndefined();
+  const value = { minimizeMentions: true, keepExpandedForOwner: true };
+  // Save the open form before the switch has finished writing.
+  const toggle = first.service.setSharedChannels(bot, value);
+  await writing.promise;
+  expect(first.service.find(bot)?.sharedChannels).toBeUndefined();
+  const save = first.service.save(bot, { config: { workspace: "/tmp/agent" } });
+  pending.resolve();
+  await Promise.all([toggle, save]);
+  await first.ctx.fiber.dispose();
+  const next = await setup({
+    storage,
+    identities: [echo, { ...echo, pubkey: sibling }],
+  });
+  expect(next.service.find(sibling)?.sharedChannels).toBeUndefined();
+  expect(next.service.find(bot)?.config).not.toHaveProperty("sharedChannels");
+  expect(next.service.find(bot)).toMatchObject({
+    sharedChannels: value,
+    config: { workspace: "/tmp/agent" },
+  });
+  next.plugin.agents.register({
+    ...next.type,
+    id: "second",
+    title: "Second",
+  });
+  await next.service.retype(bot, "example/second", {
+    config: { reply: "New" },
+  });
+  expect(next.service.find(bot)).toMatchObject({
+    sharedChannels: value,
+    config: { reply: "New" },
+  });
+  await next.ctx.fiber.dispose();
+});
+
 it("saves MCP servers without config sync for a type with no synced settings", async () => {
   const { service } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

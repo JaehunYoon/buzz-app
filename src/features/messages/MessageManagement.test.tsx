@@ -546,7 +546,7 @@ it("reports a refused title change after the menu closes", async () => {
   expect(await screen.findByText(/message was deleted/)).toBeVisible();
 });
 
-it("omits title actions on ineligible messages and conversations", async () => {
+it("offers title actions only on eligible messages and conversations", async () => {
   const h = await fixture();
   cleanup();
   const { session } = h.owner;
@@ -583,10 +583,11 @@ it("omits title actions on ineligible messages and conversations", async () => {
   const view = render(draw({}));
   fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
   await screen.findByRole("menuitem", { name: "Minimize" });
+  view.rerender(draw({ threadTitle: true, content: "Two\nlines" }));
+  expect(screen.getByRole("menuitem", { name: "Show in full" })).toBeVisible();
   for (const change of [
     { threadRootId: "root" },
     { relayedFrom: { agent: h.peer.pubkey, verified: true } },
-    { threadTitle: true, content: "Two\nlines" },
     { audience: "details" },
     { messageData: "{}" },
     { messageData: "{}", threadTitle: true },

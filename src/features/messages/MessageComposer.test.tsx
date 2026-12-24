@@ -101,6 +101,7 @@ import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { AgentsContext } from "../agents/react";
+import { outgoingMentionPolicy } from "../../bundled/agents/mention-policy";
 import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
 import { SETTLE_MS } from "./ComposerLinkPreviews";
@@ -2640,6 +2641,99 @@ const firstMentionTool = {
   snapshot: () => firstMentionTools,
   subscribe: () => () => {},
 };
+
+it.each([
+  "stream",
+  "forum",
+  "off",
+  "other owner",
+  "agents only",
+  "unknown profile",
+] as const)(
+  "signs a thread title only for owner mentions in shared channels (%s)",
+  async (scenario) => {
+    const peer = keypair();
+    const held = deferred<{
+      message: OutgoingMessage;
+      session: RelaySession;
+    }>();
+    const agent = {
+      ...first,
+      key: first.pubkey,
+      owner: "",
+      type: "test/agent",
+      sharedChannels: {
+        minimizeMentions: scenario !== "off",
+        keepExpandedForOwner: scenario !== "stream",
+      },
+    };
+    const snapshot = { status: "ready", agents: [agent] };
+    const agents = {
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      types: () => empty,
+      joinable: () => empty,
+      sessionState: () => "unavailable",
+      find: (key: string) => (key === first.pubkey ? agent : undefined),
+    } as unknown as Agents;
+    const empty: never[] = [];
+    const policy = outgoingMentionPolicy(agents, () => h.owner.session);
+    const h = await mountUploadComposer({
+      agents,
+      channelType: scenario === "forum" ? "forum" : "stream",
+      members: [first.pubkey, peer.pubkey],
+      profiles:
+        scenario === "unknown profile"
+          ? []
+          : [
+              profile(peer, {
+                name: "Mika",
+                is_agent: scenario === "agents only",
+              }),
+            ],
+      extensions: {
+        ...titleExtensions(policy.requestTitle),
+        ...(scenario === "forum" && {
+          sendGates: {
+            subscribe: () => () => {},
+            snapshot: () => [
+              {
+                id: "hold",
+                key: "test/hold",
+                pluginId: "test",
+                revision: "1",
+                hold(message: OutgoingMessage, session: RelaySession) {
+                  held.resolve({ message, session });
+                  return true;
+                },
+              },
+            ],
+          },
+        }),
+        tools: firstMentionTool,
+        inline: { snapshot: () => empty, subscribe: () => () => {} },
+      },
+    });
+    agent.owner =
+      scenario === "other owner" ? peer.pubkey : (h.owner.session.viewer ?? "");
+    h.fill("Review the plan\nCheck the dates");
+    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    fireEvent.click(h.send());
+    if (scenario === "forum") {
+      const { session, message } = await held.promise;
+      await publishOutgoing(session, message);
+    }
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const event = h.publish.mock.calls.at(-1)?.[0];
+    expect(event?.tags).toContainEqual(["p", first.pubkey]);
+    expect(event?.tags.filter(([name]) => name === "thread-title")).toEqual(
+      scenario === "stream" || scenario === "forum"
+        ? [["thread-title", "1"]]
+        : [],
+    );
+  },
+);
 
 /** Runs work in the commit that holds the composer, and its cleanup in the
  * commit that closes it, after the composer's own layout cleanup. */

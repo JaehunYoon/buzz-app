@@ -27,6 +27,7 @@ import {
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
   RECORD_PREFIX,
+  SHARED_CHANNELS_PREFIX,
   STORAGE_KEY,
   type SaveOnto,
   StaleWrite,
@@ -53,6 +54,7 @@ export function isAgentKey(key: string) {
     key.startsWith(AUTO_RESUMED_PREFIX) ||
     key.startsWith(TURN_FAILURES_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    key.startsWith(SHARED_CHANNELS_PREFIX) ||
     key.startsWith(WAKES_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
@@ -92,6 +94,9 @@ export const agentPageRecovered = () => recovered;
 export function agentStorage(): AgentStore {
   return loaded ?? localStore();
 }
+
+/** After recovery, existing native values win over this window's writes. */
+export const usingAgentStorageFallback = () => isTauri() && !loaded;
 
 /** A window without native storage cannot know which agents are bound. */
 export function executionStorage(fallback: AgentStore): AgentStore {
