@@ -840,10 +840,6 @@ export function ChannelInventory({
    * so the menu never hangs off a hidden row and focus comes back to it. */
   const [actingOn, setActingOn] = useState<string>();
   const pluginHiddenRows = useRef(new Map<string, object>());
-  const kitState = useSyncExternalStore(
-    queries.channelKit.subscribe,
-    queries.channelKit.snapshot,
-  );
   const hiddenDms = useHiddenDms(scope, queries, list);
   const promotedDm = useBestieConversation(queries);
   // Promotion is presentation, not hiding. Clear an earlier local removal so
@@ -3160,16 +3156,6 @@ export function ChannelInventory({
               "its new section"
             }.`}
         </p>
-        {/* The sidebar mounts the one automatic relay-recovery notice.
-              Other failures need the user and keep their own message and Retry. */}
-        {kitState.status === "error" && !kitState.transient && (
-          <p role="alert">
-            {kitState.error}{" "}
-            <Button onClick={() => void queries.channelKit.refresh()}>
-              Retry templates
-            </Button>
-          </p>
-        )}
         {setupNotices.map((notice) => (
           <ToastNotice
             key={notice.id}

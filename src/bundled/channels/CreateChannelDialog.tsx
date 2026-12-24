@@ -7,6 +7,11 @@ import {
   type ChannelTemplate,
 } from "../../features/channel-templates/local";
 import {
+  loadCatalog,
+  useCatalogOutage,
+} from "../../features/channel-templates/catalog";
+import { CatalogStatus } from "../../features/channel-templates/CatalogStatus";
+import {
   channelDefaults,
   projectDefault,
   projectTemplateId,
@@ -125,6 +130,8 @@ function OpenCreateChannelDialog({
   const [loadingDefaults, setLoadingDefaults] = useState(loadDefaults);
   const [defaultsError, setDefaultsError] = useState("");
   const [defaultsAttempt, setDefaultsAttempt] = useState(0);
+  const outage = useCatalogOutage(session);
+  const defaultsNotice = defaultsError || outage.stalled;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry reloads the same workspace.
   useEffect(() => {
     if (!loadDefaults) return;
@@ -132,12 +139,9 @@ function OpenCreateChannelDialog({
     setLoadingDefaults(true);
     setDefaultsError("");
     void (async () => {
-      await session.channelKit.refresh();
-      const kit = session.channelKit.snapshot();
-      if (kit.status !== "ready")
-        throw new Error(kit.error ?? "Workspace defaults could not load.");
+      const entries = await loadCatalog(session.channelKit);
       const preferred = projectDefault(
-        kit.entries,
+        entries,
         await projectTemplateId(initialGroup),
         session.sidebarPreferences.snapshot().data?.legacyTemplates?.[
           initialGroup
@@ -146,7 +150,7 @@ function OpenCreateChannelDialog({
       );
       if (!active || !preferred) return;
       setWorkspaceTemplate({
-        ...channelDefaults(preferred, kit.entries),
+        ...channelDefaults(preferred, entries),
         name: "Workspace defaults",
         teams: [],
       });
@@ -177,6 +181,9 @@ function OpenCreateChannelDialog({
     (item) => item.id === (chosenTemplate ?? workspaceTemplate?.id),
   );
   const templateId = template?.id ?? "";
+  // Creation waits for the workspace's defaults unless a choice replaces them.
+  const needsDefaults =
+    chosenTemplate === undefined && (loadingDefaults || !!defaultsError);
   const usesWorkspaceDefaults = !!template && template === workspaceTemplate;
   // A template names agents and teams' members; which are the owner's agents in
   // this community is the shared selection's call, under the policy session
@@ -280,9 +287,7 @@ function OpenCreateChannelDialog({
     visibility: privateChannel ? "private" : "public",
   });
   const invalid =
-    Object.values(errors).some(Boolean) ||
-    unresolved ||
-    (chosenTemplate === undefined && (loadingDefaults || !!defaultsError));
+    Object.values(errors).some(Boolean) || unresolved || needsDefaults;
 
   const dirty =
     name !== "" ||
@@ -549,32 +554,35 @@ function OpenCreateChannelDialog({
               }}
             />
           )}
-          {defaultsError && chosenTemplate === undefined && (
-            <p role="alert">
-              {defaultsError}{" "}
-              <Button
-                size="xs"
-                onClick={() => setDefaultsAttempt(defaultsAttempt + 1)}
-              >
-                Retry
-              </Button>{" "}
-              <Button size="xs" onClick={() => setTemplateId("")}>
-                Use no template
-              </Button>
-            </p>
-          )}
-          {(templates.length > 0 || loadingDefaults) && (
-            <div ref={templateField} style={{ display: "contents" }}>
+          {(templates.length > 0 || loadingDefaults || defaultsError) && (
+            <div ref={templateField} className={styles.templateField}>
               <Select
                 label="Template"
                 variant="field"
                 value={templateId}
                 description={
-                  loadingDefaults && chosenTemplate === undefined
-                    ? "Loading workspace defaults…"
-                    : checkingAgents
-                      ? "Checking which of its agents are in this community…"
-                      : templateNote
+                  needsDefaults ? (
+                    defaultsNotice ? (
+                      <Button
+                        variant="link"
+                        size="inline"
+                        // Sits on the description's line and edge.
+                        style={{
+                          margin:
+                            "calc(-1 * var(--space-half)) calc(-1 * var(--space-1))",
+                        }}
+                        onClick={() => setTemplateId("")}
+                      >
+                        Use no template
+                      </Button>
+                    ) : (
+                      "Loading workspace defaults…"
+                    )
+                  ) : checkingAgents ? (
+                    "Checking which of its agents are in this community…"
+                  ) : (
+                    templateNote
+                  )
                 }
                 error={
                   (unresolved && !checkingAgents) ||
@@ -614,6 +622,13 @@ function OpenCreateChannelDialog({
                   setError("");
                 }}
               />
+              {needsDefaults && (defaultsNotice || outage.retrying) && (
+                <CatalogStatus
+                  className={styles.templateStatus}
+                  error={defaultsNotice}
+                  onRetry={() => setDefaultsAttempt(defaultsAttempt + 1)}
+                />
+              )}
             </div>
           )}
           {usesWorkspaceDefaults && template.canvas.trim() && (
