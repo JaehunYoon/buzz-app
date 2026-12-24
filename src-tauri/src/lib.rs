@@ -1146,8 +1146,82 @@ fn register_spellcheck_default() {
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
 }
 
+// macOS apps default to 256 open files; each running program uses about three descriptors.
+#[cfg(unix)]
+fn raised_nofile_soft_limit(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    if soft == libc::RLIM_INFINITY {
+        return None;
+    }
+    let target = if hard == libc::RLIM_INFINITY {
+        4096
+    } else {
+        hard.min(4096)
+    };
+    (soft < target).then_some(target)
+}
+
+#[cfg(unix)]
+fn raise_nofile_soft_limit() {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limits` is a valid writable rlimit structure.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } != 0 {
+        eprintln!(
+            "Could not read the open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    let Some(soft) = raised_nofile_soft_limit(limits.rlim_cur, limits.rlim_max) else {
+        return;
+    };
+    limits.rlim_cur = soft;
+    // SAFETY: `limits` preserves the hard limit returned by getrlimit.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) } != 0 {
+        eprintln!(
+            "Could not raise the open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod nofile_limit_tests {
+    use super::raised_nofile_soft_limit;
+
+    #[test]
+    fn raises_a_low_limit_to_4096_with_an_unlimited_hard_limit() {
+        assert_eq!(
+            raised_nofile_soft_limit(256, libc::RLIM_INFINITY),
+            Some(4096)
+        );
+    }
+
+    #[test]
+    fn caps_the_new_limit_at_a_lower_hard_limit() {
+        assert_eq!(raised_nofile_soft_limit(256, 1024), Some(1024));
+    }
+
+    #[test]
+    fn leaves_a_soft_limit_above_4096_unchanged() {
+        assert_eq!(raised_nofile_soft_limit(8192, libc::RLIM_INFINITY), None);
+    }
+
+    #[test]
+    fn leaves_an_unlimited_soft_limit_unchanged() {
+        assert_eq!(
+            raised_nofile_soft_limit(libc::RLIM_INFINITY, libc::RLIM_INFINITY),
+            None
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(unix)]
+    raise_nofile_soft_limit();
     // One process-wide TLS provider before any client exists. Otherwise the
     // updater installs ring on its first check, and reqwest clients and
     // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
