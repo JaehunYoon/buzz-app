@@ -149,6 +149,10 @@ export const soloRegionFixture: BundledPlugin = {
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
+      const tallRegion = new URL(location.href).searchParams.has("tall-region");
+      const teamRowChat = new URL(location.href).searchParams.has(
+        "team-row-chat",
+      );
       const independentWorkspaces = new URL(location.href).searchParams.has(
         "independent-workspaces",
       );
@@ -244,11 +248,13 @@ export const soloRegionFixture: BundledPlugin = {
         ui,
         id,
         nonExpandable = false,
+        rows,
       }: Pick<SoloRegionProps, "ui"> & {
         id: string;
         nonExpandable?: boolean;
+        rows?: ReactNode;
       }) {
-        const [expanded, setExpanded] = useState(nonExpandable);
+        const [expanded, setExpanded] = useState(nonExpandable || !!rows);
         const [selected, select] = useState(false);
         const [openControl, setOpenControl] = useState<string>();
         const [loggingCall, setLoggingCall] = useState(false);
@@ -407,6 +413,7 @@ export const soloRegionFixture: BundledPlugin = {
                 ) : undefined
               }
             >
+              {rows}
               <button type="button">
                 {nonExpandable
                   ? "Linked doc"
@@ -474,9 +481,47 @@ export const soloRegionFixture: BundledPlugin = {
             throw new Error(
               "Independent source must not receive chat composition",
             );
+          // A source can retain a keyed conversation across roster changes.
+          const chats = (
+            first
+              ? [first, ...[...live].filter((id) => id !== first)]
+              : [...live]
+          )
+            .filter((id) => !removed.includes(id))
+            .map((id) => (
+              <div
+                key={id}
+                style={hidden.includes(id) ? { display: "none" } : undefined}
+              >
+                <ui.Conversation
+                  channelId={id}
+                  {...(withdrawableActions && {
+                    menuActions: menuActions("chat"),
+                  })}
+                >
+                  {(c) => (
+                    <ui.Card>
+                      <c.Menu>
+                        <c.Link label={c.name} />
+                        {wrapActions ? (
+                          <span className="pointer-events-none absolute end-0 top-0">
+                            <c.Actions />
+                          </span>
+                        ) : (
+                          <c.Actions />
+                        )}
+                      </c.Menu>
+                    </ui.Card>
+                  )}
+                </ui.Conversation>
+              </div>
+            ));
           return (
             <>
               {stateFixture && <SavedState state={state} />}
+
+              {/* Puts the view's rows well below where the host drew them. */}
+              {tallRegion && <div style={{ height: 900 }} />}
               {(hitTargets || independentWorkspaces) && (
                 <Workspaces
                   ui={ui}
@@ -491,7 +536,13 @@ export const soloRegionFixture: BundledPlugin = {
               )}
               {(headerAccessories ||
                 teamRowChannelGroup ||
-                channelMenuAction) && <ChannelGroup ui={ui} id="alpha" />}
+                channelMenuAction) && (
+                <ChannelGroup
+                  ui={ui}
+                  id="alpha"
+                  rows={teamRowChat ? chats : undefined}
+                />
+              )}
               {(headerAccessories || teamRowNonExpandable) && (
                 <ChannelGroup
                   ui={ui}
@@ -499,42 +550,7 @@ export const soloRegionFixture: BundledPlugin = {
                   nonExpandable={teamRowNonExpandable}
                 />
               )}
-              {/* A source can retain a keyed conversation across roster changes. */}
-              {(first
-                ? [first, ...[...live].filter((id) => id !== first)]
-                : [...live]
-              )
-                .filter((id) => !removed.includes(id))
-                .map((id) => (
-                  <div
-                    key={id}
-                    style={
-                      hidden.includes(id) ? { display: "none" } : undefined
-                    }
-                  >
-                    <ui.Conversation
-                      channelId={id}
-                      {...(withdrawableActions && {
-                        menuActions: menuActions("chat"),
-                      })}
-                    >
-                      {(c) => (
-                        <ui.Card>
-                          <c.Menu>
-                            <c.Link label={c.name} />
-                            {wrapActions ? (
-                              <span className="pointer-events-none absolute end-0 top-0">
-                                <c.Actions />
-                              </span>
-                            ) : (
-                              <c.Actions />
-                            )}
-                          </c.Menu>
-                        </ui.Card>
-                      )}
-                    </ui.Conversation>
-                  </div>
-                ))}
+              {!teamRowChat && chats}
               {composing && ui.Chats && <ui.Chats all={!hitTargets} />}
             </>
           );

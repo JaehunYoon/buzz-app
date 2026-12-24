@@ -307,7 +307,8 @@ export function TeamRowChannelGroup({
       <TeamRowControlsContext value={controls}>
         {children}
       </TeamRowControlsContext>
-      <div ref={slot} className={styles.teamRowSlot} />
+      {/* Only a plugin's view draws into the slot. */}
+      <div ref={slot} className={styles.teamRowSlot} data-plugin-list="" />
     </div>
   );
 }
