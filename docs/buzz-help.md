@@ -904,8 +904,10 @@ Open **All plugins** and choose the **Explore plugins** gear beside **Your plugi
 Choose **Installed**, where you can turn plugins off, update them, or add a plugin
 from a Git repository or a local folder. This view shows plugins you added and
 bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
-several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
-you approve or decline.
+several (or choose **Select all**) to review and install them together.
+When an agent asks for a plugin change, choose **Review** or **Decline** in
+its message on the device that received the request. If a plugin replaces
+the channel or thread history, waiting requests appear above the composer.
 
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed

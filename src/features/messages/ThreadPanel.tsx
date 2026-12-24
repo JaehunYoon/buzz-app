@@ -24,6 +24,7 @@ import {
   isVerifiedRelay,
   relayedRuns,
 } from "./activity-groups";
+import { WorkspacePluginRequests } from "../conversation/WorkspacePluginRequests";
 import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { GutterMarkRun } from "./GutterMarkRun";
@@ -3504,6 +3505,9 @@ function ThreadMessages({
         />
       )}
       {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && !localOnly && extensions?.messages && (
+        <WorkspacePluginRequests registry={extensions.messages} rows={rows} />
+      )}
       {body && unavailableNotice}
       {body && readStatus}
 
