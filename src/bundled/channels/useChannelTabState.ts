@@ -1187,11 +1187,17 @@ export function useChannelTabState(
       update((s) => {
         // A closed panel tab forgets its pane.
         const ids = new Set(entries.map(panelTabId));
-        const mainEntries = s.mainEntries?.filter((id) => ids.has(id));
+        const kept = s.mainEntries?.filter((id) => ids.has(id));
         return {
           ...s,
           entries,
-          mainEntries: mainEntries?.length ? mainEntries : undefined,
+          // Unchanged panes keep their list, so saving tabs isn't a change.
+          mainEntries:
+            kept?.length === s.mainEntries?.length
+              ? s.mainEntries
+              : kept?.length
+                ? kept
+                : undefined,
         };
       }),
     [update],
@@ -1410,7 +1416,11 @@ export function useChannelTabState(
         const left = entryPane(state.mainEntries, entry) !== pane;
         const others = (state.mainEntries ?? []).filter((item) => item !== id);
         const placed = pane === "main" ? [...others, id] : others;
-        const mainEntries = placed.length ? placed : undefined;
+        const mainEntries = !left
+          ? state.mainEntries
+          : placed.length
+            ? placed
+            : undefined;
         return {
           ...state,
           mainEntries,
@@ -1683,6 +1693,10 @@ export function useChannelTabState(
     () => snapshot()[key]?.mainSelected,
     [key, snapshot],
   );
+  const getMainEntries = useCallback(
+    () => snapshot()[key]?.mainEntries,
+    [key, snapshot],
+  );
   const getSelection = useCallback(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
@@ -1698,6 +1712,7 @@ export function useChannelTabState(
       getEntries,
       getSelected,
       getMainSelected,
+      getMainEntries,
       getSelection,
       threadVisits,
       detailVisits,
@@ -1727,6 +1742,7 @@ export function useChannelTabState(
       key,
       getSelected,
       getMainSelected,
+      getMainEntries,
       getSelection,
       threadVisits,
       detailVisits,

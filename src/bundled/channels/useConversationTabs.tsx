@@ -398,14 +398,18 @@ export function useConversationTabs({
   }
   const selectOpening = useCallback(
     (next: Opening | undefined, pane?: TabPane) => {
-      if (next && (pane ? pane === "main" : inMain(next))) {
+      // Read now, not from the render: pages open tabs from effects that depend
+      // on this, and a tab changing panes must not run them again.
+      const main = (entry: Opening) =>
+        mainPane && entryPane(tabState.getMainEntries(), entry) === "main";
+      if (next && (pane ? pane === "main" : main(next))) {
         tabState.selectMain(panelTabId(next));
         return;
       }
       opening.current = next;
       tabState.select(next ? panelTabId(next) : "thread");
     },
-    [inMain, tabState.select, tabState.selectMain],
+    [mainPane, tabState.getMainEntries, tabState.select, tabState.selectMain],
   );
   const open = useCallback(
     (next: Opening | undefined, append = false, pane?: TabPane) => {
