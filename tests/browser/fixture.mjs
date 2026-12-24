@@ -124,6 +124,7 @@ export const test = base.extend({
   threadUnreadNewerRows: [0, { option: true }],
   exactMessages: [false, { option: true }],
   openSearch: [false, { option: true }],
+  inlineSearchReply: [false, { option: true }],
   searchAuthor: [false, { option: true }],
   soloChannels: [[], { option: true }],
   // Ordinary channels whose composer sends, as Solo chats' do.
@@ -252,6 +253,7 @@ export const test = base.extend({
       threadUnreadNewerRows,
       exactMessages,
       openSearch,
+      inlineSearchReply,
       searchAuthor,
       soloChannels,
       sendChannels,
@@ -891,6 +893,7 @@ export const test = base.extend({
         ),
       );
     let searchTarget;
+    let exact;
     if (openSearch) {
       const root = sign(
         9,
@@ -912,7 +915,6 @@ export const test = base.extend({
       histories.set(`primary/${OPEN_CHANNEL}`, [root]);
       targetEvents.push(searchTarget);
     }
-    let exact;
     if (exactMessages) {
       const exactChannelId = guestChannelId ?? "alpha";
       const root = histories.get(`primary/${exactChannelId}`)[2];
@@ -1109,6 +1111,26 @@ export const test = base.extend({
           ),
         );
       }
+    }
+    if (inlineSearchReply) {
+      const history = histories.get("primary/alpha");
+      const root = history.find((event) => event.content === "Thread root 0");
+      if (!root) throw new Error("Inline Search reply requires threadUnread");
+      searchTarget = sign(
+        9,
+        [
+          ["h", "alpha"],
+          ["e", root.id, "", "reply"],
+        ],
+        "crew-search inline reply",
+        userKey,
+        root.created_at + 1,
+      );
+      targetEvents.push(searchTarget);
+      threadReplies.set(root.id, [
+        ...(threadReplies.get(root.id) ?? []),
+        searchTarget,
+      ]);
     }
     if (threadUnread) {
       const history = histories.get("primary/alpha");

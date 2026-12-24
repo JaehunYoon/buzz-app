@@ -395,6 +395,29 @@ test.describe("Inline", () => {
     await expect(side(page).getByRole("tab")).toHaveCount(1);
   });
 
+  test("Open link from a message menu focuses the inline thread reply box", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    const message = app.append(
+      "primary",
+      "alpha",
+      `See <buzz://message?channel=alpha&id=${root.id}&thread=${root.id}>`,
+    );
+    const link = page
+      .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
+      .getByRole("link", { name: /Alpha$/ });
+    await link.focus();
+    await link.press("Shift+F10");
+    await page
+      .getByRole("menuitem", { name: "Open link", exact: true })
+      .click();
+    await expect(thread(page)).toBeVisible();
+    await expect(reply(thread(page))).toBeFocused();
+  });
+
   test("a thread link in a side-pane thread opens beside it; the same link in the conversation opens inline", async ({
     page,
     app,

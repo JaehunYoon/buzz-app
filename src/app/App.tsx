@@ -1545,10 +1545,15 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           }}
           finalFocus={() => {
             // Only a return to the visit Settings covered restores the prior
-            // focus; a destination opened from Settings starts at main.
-            const returning =
-              services.navigation.snapshot().entry.id ===
-              settingsReturnEntry.current;
+            // focus; a newly opened conversation places its own focus.
+            const { entry, attempt } = services.navigation.snapshot();
+            const returning = entry.id === settingsReturnEntry.current;
+            if (
+              !returning &&
+              attempt.focus !== "preserve" &&
+              entry.target.kind === "conversation"
+            )
+              return false;
             const previous = parkedKey
               ? settingsOpeningFocus.current
               : settingsFocus.current;
