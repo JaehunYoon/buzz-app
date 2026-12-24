@@ -395,10 +395,14 @@ it("opens only locally readable preview links through the caller or session navi
   };
   let revoked = false;
   const refer = vi.fn();
-  const media = vi.fn(() => undefined);
+  const assistant = "b".repeat(64);
+  const picture = "https://example.org/assistant.png";
+  const media = vi.fn((url: string) =>
+    url === picture ? "/small-avatar.png" : undefined,
+  );
   const session = {
     viewer,
-    media,
+    media: () => undefined,
     scope: `https://example.org:${viewer}`,
     channels: {
       list: () => list,
@@ -426,6 +430,7 @@ it("opens only locally readable preview links through the caller or session navi
                 "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
             },
           ],
+          [assistant, { name: "Sky", isAgent: true as const, picture }],
         ])
       }
       scope={`https://other.example.org:${viewer}`}
@@ -435,7 +440,7 @@ it("opens only locally readable preview links through the caller or session navi
           [
             "Please see [](https://example.org/public) before Friday.",
             "[1](buzz://channel/general)",
-            "@Morgan in #general",
+            "@Morgan and @Sky in #general",
             "[web](https://example.org/docs)",
             "[private](https://example.org/open/channel/private)",
             "[unknown](buzz://unknown)",
@@ -446,7 +451,7 @@ it("opens only locally readable preview links through the caller or session navi
         // Folding a linked thumbnail leaves its link label empty.
         attachmentSeams: ["Please see [".length],
         attachments: [{ url: "https://example.org/i.png", kind: "image" }],
-        mentions: [viewer],
+        mentions: [viewer, assistant],
       }}
       media={media}
       onOpenLink={onOpenLink}
@@ -461,8 +466,13 @@ it("opens only locally readable preview links through the caller or session navi
     "buzz://channel/general",
   );
   expect(view.container).toHaveTextContent("Morgan");
-  expect(view.container.querySelector("img")).toBeNull();
-  expect(media).not.toHaveBeenCalled();
+  const avatars = view.container.querySelectorAll("img");
+  expect(avatars).toHaveLength(2);
+  expect(avatars[0]?.getAttribute("src")).toMatch(/^data:image\/gif/);
+  expect(avatars[1]).toHaveAttribute("src", "/small-avatar.png");
+  expect(media).toHaveBeenCalledWith(picture, "small");
+  expect(media.mock.calls.every(([url]) => url === picture)).toBe(true);
+  expect(screen.queryByRole("button")).toBeNull();
   await user.hover(channel);
   await user.tab();
   expect(channel).toHaveFocus();

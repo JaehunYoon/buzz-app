@@ -21,8 +21,8 @@ export type MessageBodyProps = Pick<
   | "onOpenLink"
   | "canOpenLink"
 > & {
-  /** Host-only Markdown with native links, masked spoilers and no media
-   * or plugin renderers. Requires MessageBody.supportsPreview === true. */
+  /** Host-only Markdown with native links, inert mention avatars and masked
+   * spoilers. No message media or plugin renderers. Requires MessageBody.supportsPreview === true. */
   preview?: true | undefined;
   /** Clamps the ordinary body. Preview callers own clipping and link focus. */
   lines?: number | undefined;
@@ -72,6 +72,7 @@ export function PluginMessageBody({
         scope={session?.scope ?? scope}
         participantProfiles={participantProfiles}
         media={noMedia}
+        mentionMedia={media}
         onOpenLink={onOpenLink}
         interactive={false}
         previewLink={link}

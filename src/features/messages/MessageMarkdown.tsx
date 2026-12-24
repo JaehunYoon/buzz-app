@@ -571,6 +571,7 @@ export function MessageMarkdown({
   communityOrigin,
   extensions,
   media,
+  mentionMedia,
   onOpenLink,
   canOpenLink,
   participantProfiles,
@@ -586,6 +587,10 @@ export function MessageMarkdown({
   communityOrigin?: string | undefined;
   extensions?: ConversationExtensions | undefined;
   media(url: string, size?: MediaSize): string | undefined;
+  /** A preview may resolve profile pictures while disabling message media. */
+  mentionMedia?:
+    | ((url: string, size: "small") => string | undefined)
+    | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
@@ -622,6 +627,7 @@ export function MessageMarkdown({
         communityOrigin={communityOrigin}
         extensions={extensions}
         media={media}
+        mentionMedia={mentionMedia}
         onOpenLink={onOpenLink}
         canOpenLink={canOpenLink}
         participantProfiles={participantProfiles}
@@ -649,6 +655,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   communityOrigin,
   extensions,
   media,
+  mentionMedia = media,
   onOpenLink,
   canOpenLink,
   participantProfiles,
@@ -806,8 +813,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           onOpen={clickable ? onOpenLink : undefined}
           signed={signed}
           handles={frozenHandles}
-          hideAvatar={!!previewLink}
-          media={media}
+          media={mentionMedia}
         />
       );
     };
@@ -965,6 +971,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     communityOrigin,
     extensions,
     media,
+    mentionMedia,
     onOpenLink,
     canOpenLink,
     profiles,

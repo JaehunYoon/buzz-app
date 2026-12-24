@@ -1538,7 +1538,9 @@ it shows a neutral label without parsing the message. This limit applies
 before extracting a brief and counts a forward's note and copy together.
 Links with blank labels are omitted.
 
-Preview mounts no plugin renderers, media, copy controls
+Person and agent tags can show a loaded profile picture. Remote avatars use
+the supplied `media` resolver at small size. Tags stay noninteractive.
+Preview mounts no plugin renderers, message media, copy controls
 or hover cards. Links use local access evidence without requesting lookups.
 On activation, `onOpenLink` can handle a link by returning true. Otherwise
 Buzz routes valid internal destinations in the session and leaves ordinary
