@@ -15,6 +15,7 @@ import closeRequest from "../../../src-tauri/src/close-request.js?raw";
 import switchTabRequest from "../../../src-tauri/src/switch-tab-request.js?raw";
 import { Context } from "@deepseek-ai/cordis";
 import {
+  InlinePanelScope,
   PanelWorkspace,
   usePanelTabHost,
   usePanelTabTitle,
@@ -108,34 +109,91 @@ function Fixture({
 const tabs = () => screen.getByRole("tablist", { name: "Panel tabs" });
 const tab = (name: string) => within(tabs()).getByRole("tab", { name });
 
-test("a plugin panel names its tab with panels.useTabTitle, and renders without one outside a tab", () => {
+test("inline profiles open detail tabs without renaming the conversation", async () => {
+  const user = userEvent.setup();
+  render(
+    <PanelWorkspace
+      value="chat"
+      select={() => {}}
+      items={[
+        {
+          id: "chat",
+          label: "Chat",
+          content: (
+            <InlinePanelScope title={() => {}}>
+              <Profile authorized />
+            </InlinePanelScope>
+          ),
+        },
+      ]}
+    />,
+  );
+  await user.click(screen.getByText("Open log"));
+  expect(tab("Harness log")).toHaveAttribute("aria-selected", "true");
+  await user.click(
+    screen.getByRole("button", { name: "Close Harness log tab" }),
+  );
+  expect(tab("Chat")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("Open log")).toBeVisible();
+});
+
+test.each([false, "", 0])(
+  "a workspace with label content %j keeps its accessible name",
+  (labelContent) => {
+    render(
+      <PanelWorkspace
+        value="chat"
+        select={() => {}}
+        items={[{ id: "chat", label: "Chat", labelContent, content: null }]}
+      />,
+    );
+    expect(
+      within(tab("Chat")).getByText(labelContent === 0 ? "0" : "Chat"),
+    ).toBeVisible();
+  },
+);
+
+test("a plugin panel names its tab with panels.useTabTitle, and renders without one outside a tab", async () => {
   const ctx = new Context();
   ctx.provide("pluginStatus", {
     isActive: () => true,
     subscribe: () => () => {},
   });
   const { useTabTitle } = new PanelsService(ctx);
+  const actions = [{ label: "Open build", run() {} }];
   function Build({ id }: { id: string }) {
-    useTabTitle?.(`#${id}`);
+    useTabTitle?.(id, undefined, actions);
     return <p>Build {id}</p>;
   }
-  const { rerender } = render(
+  const workspace = (id: string, rich = true) => (
     <PanelWorkspace
       value="ci"
       select={() => {}}
-      items={[{ id: "ci", label: "CI", content: <Build id="1" /> }]}
-    />,
+      items={[
+        {
+          id: "ci",
+          label: "CI",
+          labelContent: rich && <strong>Builds</strong>,
+          close() {},
+          content: <Build id={id} />,
+        },
+      ]}
+    />
   );
-  expect(tab("#1")).toBeInTheDocument();
-  rerender(
-    <PanelWorkspace
-      value="ci"
-      select={() => {}}
-      items={[{ id: "ci", label: "CI", content: <Build id="2" /> }]}
-    />,
-  );
-  expect(tab("#2")).toBeInTheDocument();
-  expect(within(tabs()).queryByRole("tab", { name: "CI" })).toBeNull();
+  const { rerender } = render(workspace("#1"));
+  expect(tab("#1")).toHaveTextContent("#1");
+  rerender(workspace("#2"));
+  expect(tab("#2")).toHaveTextContent("#2");
+  expect(screen.queryByText("Builds")).toBeNull();
+  rerender(workspace("   "));
+  expect(tab("CI")).toHaveTextContent("Builds");
+  expect(screen.getByRole("button", { name: "Close CI tab" })).toBeVisible();
+  rerender(workspace("", false));
+  expect(tab("CI")).toHaveTextContent("CI");
+  fireEvent.contextMenu(tab("CI"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Open build" }),
+  ).toBeVisible();
   cleanup();
   render(<Build id="3" />);
   expect(screen.getByText("Build 3")).toBeInTheDocument();

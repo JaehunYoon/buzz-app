@@ -381,6 +381,13 @@ channel icon visible on hover and focus. Older hosts omit the marker and ignore
 `expandable`, so they still show a disclosure button; plugins targeting older
 hosts should keep `expanded` `false` and ignore `onToggle` when not expandable.
 
+When `ctx.conversation.workspaceSlots?.labelContent === true`, a page can pass
+`labelContent` to `ui.Workspace` for a noninteractive main tab label, such as
+a document name and a publication badge. Keep the full accessible name in
+`label`. Older hosts use that string alone. For a long name, use a flex row
+with `minWidth: 0`, set `overflow: "hidden"` and `textOverflow: "ellipsis"` on
+the name, and set `flexShrink: 0` on the badge. Embedded readers have no tab.
+
 Check `ctx.conversation.workspaceSlots?.headerActions === true` when you
 render, before passing `headerActions` to `ui.Workspace`. The Channels
 workspace renders those controls in the main tab's toolbar, before the
@@ -1424,6 +1431,19 @@ Handle failures as follows:
 - Call `ctx.panels.useTabTitle(label, icon?, actions?)` inside a panel to set
   its tab title. Optional `{ label, run }` actions appear in its context menu
   while the panel is mounted. Keep the actions array stable across renders.
+  When `ctx.panels.supportsInlineTitle === true`, the same hook names an
+  inline sheet or dialog. Only the text applies there. For example, a build
+  viewer can show the current build number as it loads. Call the hook once
+  in the mounted panel and pass an empty string while the name is unknown or
+  access is lost. A nonblank name replaces any rich tab label. Clearing it
+  restores the original label and keeps the mounted panel's tab actions.
+  Unmounting removes the override and its actions.
+  On older hosts without the marker, inline calls can rename an enclosing
+  tab. `PanelProps` does not tell you the placement. If the same component
+  can open inline or in a tab and you cannot tell which, omit the hook on
+  those hosts and rely on the registered title in both places. A known
+  tab-only component can still call `ctx.panels.useTabTitle?.(label)` with
+  a nonblank name on older hosts.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
 
 ### Menu items

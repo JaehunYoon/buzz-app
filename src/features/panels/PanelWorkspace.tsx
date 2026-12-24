@@ -24,6 +24,7 @@ import type { TabDragHost } from "./useTabDrag";
 export type PanelWorkspaceItem = {
   id: string;
   label: string;
+  labelContent?: ReactNode;
   icon?: ReactNode;
   content: ReactNode;
   /** Increment when an opening returns to this existing tab. */
@@ -65,13 +66,63 @@ export function usePanelTabHost() {
   return useContext(TabHost);
 }
 
+const InlineTitle = createContext<((label?: string) => void) | null>(null);
+
+export function useInlinePanelTitle(target: string | undefined) {
+  // A reader survives direct panel-to-panel navigation. Never render the
+  // previous target's name while its layout effect is being cleaned up.
+  const [panelTitle, setPanelTitle] = useState<{
+    target: string;
+    label: string;
+  }>();
+  const namePanel = useCallback(
+    (label?: string) => {
+      setPanelTitle(target && label ? { target, label } : undefined);
+    },
+    [target],
+  );
+  return {
+    label:
+      panelTitle && panelTitle.target === target ? panelTitle.label : undefined,
+    namePanel,
+  };
+}
+
+/** A layer owns its heading, even when rendered inside another tab. */
+export function InlinePanelScope({
+  title,
+  children,
+}: {
+  title: (label?: string) => void;
+  children: ReactNode;
+}) {
+  // Keep the surrounding host available for detail tabs such as transcripts.
+  return <InlineTitle value={title}>{children}</InlineTitle>;
+}
+
+// Built-in panels can name a tab while keeping their own in-body heading
+// and registered sheet label. The plugin hook also names inline readers.
+export function usePluginPanelTitle(
+  ...args: Parameters<typeof usePanelTabTitle>
+) {
+  usePanelTabTitle(...args);
+  const inline = useContext(InlineTitle);
+  const label = args[0];
+  useLayoutEffect(() => {
+    if (!inline) return;
+    inline(label?.trim() || undefined);
+    return () => inline();
+  }, [inline, label]);
+}
+
 export function usePanelTabTitle(
   label: string,
   icon?: ReactNode,
   actions?: readonly TabAction[],
 ) {
   const host = usePanelTabHost();
-  const title = host?.title;
+  const inline = useContext(InlineTitle);
+  const title = inline ? undefined : host?.title;
   const owner = host?.owner;
   useLayoutEffect(() => {
     if (!title || !owner) return;
@@ -226,10 +277,12 @@ export function PanelWorkspace({
   const selected = selectedLocal?.id ?? value;
   const tabs = items.flatMap((item) => {
     const title = titles[item.id];
+    const label = title?.label?.trim();
     return [
       {
         ...item,
-        ...title,
+        label: label || item.label,
+        labelContent: label ? undefined : item.labelContent,
         icon: title?.icon ?? item.icon ?? <BrowserIcon size="1rem" />,
         actions: title?.actions
           ? [...title.actions, ...(item.actions ?? [])]
@@ -504,6 +557,8 @@ export function PanelWorkspace({
               items={tabs.map((tab) => ({
                 value: tab.id,
                 label: tab.label,
+                labelContent:
+                  "labelContent" in tab ? tab.labelContent : undefined,
                 icon: tab.icon,
                 panelId: panelId(tab.id),
                 attentionRequest:
@@ -625,7 +680,11 @@ function TabScope({
     () => ({ owner, activate, title, register, slots }),
     [owner, activate, title, register, slots],
   );
-  return <TabHost.Provider value={value}>{children}</TabHost.Provider>;
+  return (
+    <TabHost value={value}>
+      <InlineTitle value={null}>{children}</InlineTitle>
+    </TabHost>
+  );
 }
 function LocalSlot({
   id,
