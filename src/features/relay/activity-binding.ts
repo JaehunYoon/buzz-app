@@ -22,6 +22,7 @@ import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { ChannelLifecycleCapability } from "./channel-lifecycle";
 import type { RelayEvent } from "./events";
+import { relayedFromClaim } from "./relayed-from";
 import type { CarryoverChannel } from "./unread";
 import type { OwnFilter, OwnSink } from "./live";
 
@@ -132,9 +133,14 @@ function liveObserver(
       seen.add(message.id);
       if (seen.size > SEEN_LIMIT)
         seen.delete(seen.values().next().value as string);
+      const relayed = message.own && !!relayedFromClaim(event);
       store.observe(
         message.own
-          ? { ...message, sentHere: sentHere(message.id) }
+          ? {
+              ...message,
+              relayed,
+              sentHere: !relayed && sentHere(message.id),
+            }
           : {
               ...message,
               listsThread:

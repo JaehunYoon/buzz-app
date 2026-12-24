@@ -4206,3 +4206,74 @@ it("a tagged message resurfacing a hidden DM shares the one-second mention check
     mention: 1,
   });
 });
+
+it.each(["here", "another desktop"])(
+  "relayed posts from %s keep a listed chat unread without fetching Activity",
+  async (origin) => {
+    vi.useFakeTimers();
+    const h = listed([conversationRow(CHANNEL, { unread: true })]);
+    h.relay.read({ rows: [], totals: null, marker: "100.6" });
+    await vi.advanceTimersByTimeAsync(0);
+    const row = () =>
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`);
+    expect(row()?.unread).toBe(true);
+    expect(h.session.relayActivity?.snapshot().status).toBe("ready");
+    const before = h.relay.reads().length;
+    h.relay.read({ rows: [], totals: null, marker: "100.7" });
+    h.relay.read({ rows: [], totals: null, marker: "100.8" });
+    const send = async (content: string, ...tags: string[][]) => {
+      const count = h.published.length;
+      h.session.outbox?.send({
+        kind: 9,
+        content,
+        tags: [["h", CHANNEL], ...tags],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.published).toHaveLength(count + 1);
+      const event = h.published[count];
+      if (!event) throw new Error("Expected an outbox post");
+      return event;
+    };
+    for (const content of ["first", "second"]) {
+      const claim = ["relayed-from", hex("e")];
+      const event =
+        origin === "here"
+          ? await send(content, claim)
+          : signed(h.viewer, {
+              kind: 9,
+              content,
+              tags: [["h", CHANNEL], claim],
+            });
+      h.receive([event], { phase: "live", channelId: CHANNEL });
+      expect(row()).toMatchObject({ unread: true, preview: { id: event.id } });
+      await vi.advanceTimersByTimeAsync(800);
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.relay.reads().slice(before)).toEqual([]);
+    h.receive([await send("my own")], { phase: "live", channelId: CHANNEL });
+    expect(row()?.unread).toBe(false);
+  },
+);
+
+it("a relayed broadcast can reveal an unlisted thread in an unread channel", async () => {
+  vi.useFakeTimers();
+  const h = listed([conversationRow(CHANNEL, { unread: true })]);
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  await vi.advanceTimersByTimeAsync(0);
+  const root = hex("d");
+  const reply = message(h.viewer, CHANNEL, "update", 20, [
+    ["relayed-from", hex("e")],
+    ["e", root, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  h.relay.read({
+    rows: [threadRow(root, CHANNEL, { unread: true, preview: reply.id })],
+    totals: totals({ channel: 1, thread: 1 }),
+    marker: "100.7",
+  });
+  h.receive([reply], { phase: "live", channelId: CHANNEL });
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(
+    h.session.relayActivity?.snapshot().rows.get(`thread:${root}`)?.unread,
+  ).toBe(true);
+});

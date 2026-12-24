@@ -245,8 +245,10 @@ export type LiveActivityMessage = Readonly<{
   broadcast: boolean;
   agents: boolean;
   own: boolean;
-  /** Your own message, sent from this client. */
+  /** Your own message, sent from this client and not relayed for an agent. */
   sentHere?: boolean;
+  /** An agent posted through your account, on any device. */
+  relayed?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;
   /** Someone else's reply to a message of yours, or in a thread you follow. */
@@ -2318,9 +2320,12 @@ export class ActivityStore {
     const checkOwn =
       message.own &&
       !message.agents &&
-      (this.reading !== undefined ||
-        this.status !== "ready" ||
-        this.list.needsOwnPostCheck(message));
+      (message.relayed
+        ? // It reads nothing, but can add a thread to the list.
+          this.list.targets(message).length < messageTargets(message).length
+        : this.reading !== undefined ||
+          this.status !== "ready" ||
+          this.list.needsOwnPostCheck(message));
     if (this.list.observe(message, at).length) {
       for (const entry of covering)
         Object.assign(entry, capturePreview(this.list.rowFor(entry.intent)));
