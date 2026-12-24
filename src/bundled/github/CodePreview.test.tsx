@@ -1,7 +1,24 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CodeUnpreviewable, type Code, type CodeReader } from "./code";
+import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import {
+  CodeUnpreviewable,
+  createCodeReader,
+  type Code,
+  type CodeReader,
+} from "./code";
+import { gitHubCli } from "./gh";
 import {
   CodeLinkLabel,
   CodePanel,
@@ -158,6 +175,65 @@ it("shows the whole file in the panel with the linked lines marked", async () =>
   expect(
     screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href"),
   ).toBe(`${base}/blob/main/src/a.ts#L12-L14`);
+});
+
+it("only lets the code panel ask the host to make room", async () => {
+  let room: AbortSignal | undefined;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    room = options.makeRoom.signal;
+    return new Promise<never>(() => {});
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 404 })),
+  );
+  const code = createCodeReader(gitHubCli({ spawn }));
+  const url = `${base}/blob/main/src/a.ts#L1-L3`;
+  card(url, code);
+  expect(
+    await screen.findByText(/Buzz is running as many programs/),
+  ).toBeTruthy();
+  expect(room).toBeUndefined();
+  cleanup();
+
+  const panel = (shown: boolean) => (
+    <PaneShownScope shown={shown}>
+      <CodePanel target={url} close={() => {}} reader={code} />
+    </PaneShownScope>
+  );
+  const view = render(panel(false));
+  expect(
+    await screen.findByText(/Buzz is running as many programs/),
+  ).toBeTruthy();
+  expect(room).toBeUndefined();
+
+  view.rerender(panel(true));
+  await vi.waitFor(() => expect(room?.aborted).toBe(false));
+  view.rerender(panel(false));
+  expect(room?.aborted).toBe(true);
+});
+
+it("keeps the code panel's file when it is hidden and shown again", async () => {
+  // Any second read would replace the file with its failure.
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ path: "src/a.ts", ref: "main", text: "const a;" })
+    .mockRejectedValue(new Error("read again"));
+  const panel = (shown: boolean) => (
+    <PaneShownScope shown={shown}>
+      <CodePanel
+        target={`${base}/blob/main/src/a.ts`}
+        close={() => {}}
+        reader={{ read }}
+      />
+    </PaneShownScope>
+  );
+  const view = render(panel(true));
+  expect(await screen.findByTitle("src/a.ts")).toBeTruthy();
+  await act(async () => view.rerender(panel(false)));
+  await act(async () => view.rerender(panel(true)));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("says when the lines are gone, or why a file can't be read, and drops unpreviewable files from the rail", async () => {

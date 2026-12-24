@@ -11,7 +11,12 @@ import {
 } from "../../features/agents/attention-sources";
 import type { Agent, AgentAttention } from "../../features/agents/service";
 import type { AttentionValue } from "../../features/agents/attention";
-import { GitHubError, type GitHubCli } from "./gh";
+import {
+  PROCESS_LIMIT,
+  type Host,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import { GhProcessLimit, gitHubCli, GitHubError, type GitHubCli } from "./gh";
 import { createManualChecks } from "./manual-checks";
 import { createPullStates } from "./pull-states";
 import { gitHubPulls } from "./service";
@@ -170,12 +175,13 @@ const asks = (app: ReturnType<typeof setup>, login: string) =>
 function setup(
   initial: Pull | null = answer(),
   present?: AttentionSource["present"],
+  hostSpawn?: Host["spawn"],
 ) {
   let gh = initial;
   let texts = true;
   let members: readonly string[] | null = [];
   /** GitHub through gh, as the store reads it. */
-  const github = vi.fn(
+  const mockGithub = vi.fn(
     async (query: string, variables: Record<string, unknown>) => {
       if (membershipRead(query)) {
         if (!members) throw new Error("gh did not answer");
@@ -187,6 +193,9 @@ function setup(
       return respond(gh, query, variables);
     },
   );
+  const github = hostSpawn
+    ? (gitHubCli({ spawn: hostSpawn }) ?? mockGithub)
+    : mockGithub;
   const states = createPullStates(github as unknown as GitHubCli);
   const woke = vi.fn();
   /** Each wake's text as sent, with the status line `woke` leaves out. */
@@ -321,6 +330,7 @@ function setup(
     isManual: manual.has,
   });
   const tool = tools[0] as AddedTool;
+  let toolSignal: AbortSignal | undefined;
   const call = (
     args: Record<string, unknown>,
     topLevel = false,
@@ -332,14 +342,21 @@ function setup(
       type: "interest",
       instructions: "Land the pull request",
     };
+    toolSignal = new AbortController().signal;
     return tool.call(
-      { key, pubkey: agent, attention: attention(key) } as BuzzClient,
+      {
+        key,
+        pubkey: agent,
+        attention: attention(key),
+        signal: toolSignal,
+      } as BuzzClient,
       topLevel ? { channel: "c", topLevel } : { channel: "c", root },
       { interest: "pr", ...args },
     );
   };
   return {
     call,
+    toolSignal: () => toolSignal,
     records,
     save,
     attention: attention(agent),
@@ -355,10 +372,11 @@ function setup(
     /** The text of each wake, in order. */
     texts: () =>
       woke.mock.calls.map(([, wake]) => (wake as { text: string }).text),
-    github,
+    github: mockGithub,
     /** GitHub's listings of pull requests, not feedback text. */
     listings: () =>
-      github.mock.calls.filter(([, variables]) => !("ids" in variables)).length,
+      mockGithub.mock.calls.filter(([, variables]) => !("ids" in variables))
+        .length,
     states,
     /** What other plugins use. */
     pulls: gitHubPulls(states, undefined, manual),
@@ -999,6 +1017,18 @@ describe("github_watch_pr", () => {
     app.dispose();
   });
 
+  it("names the process limit in its hour warning", async () => {
+    const app = setup();
+    await app.call({ url });
+    app.github.mockRejectedValue(new GhProcessLimit());
+    await vi.advanceTimersByTimeAsync(61 * POLL_MS);
+    expect(app.texts()).toEqual([
+      expect.stringContaining("Buzz was running too many programs."),
+    ]);
+    expect(app.texts()[0]).not.toMatch(/check that gh is signed in/i);
+    app.dispose();
+  });
+
   it("lets a read still in flight when the plugin stops do nothing", async () => {
     const old = setup();
     await old.call({ url });
@@ -1633,6 +1663,23 @@ allow org:example-org author:/^ada_/`);
     expect(await app.call({ url }, true)).toContain(
       "no longer in the conversation that asked before",
     );
+    app.dispose();
+  });
+
+  it("says the host is out of processes, not that gh needs a sign-in", async () => {
+    const starts: (HostProcessOptions | undefined)[] = [];
+    const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+      starts.push(options);
+      throw PROCESS_LIMIT;
+    });
+    const app = setup(answer(), undefined, spawn);
+    const failed = app.call({ url });
+    await expect(failed).rejects.toThrow(/as many programs as it can/);
+    await expect(failed).rejects.not.toThrow(/sign/i);
+    expect(starts).toHaveLength(2);
+    expect(starts[0]?.makeRoom).toBeUndefined();
+    expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+    expect(starts[1]?.makeRoom?.signal).not.toBe(app.toolSignal());
     app.dispose();
   });
 });

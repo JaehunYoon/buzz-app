@@ -1,9 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { usePanelShown } from "../../features/panels/pane-shown";
 import {
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { LinkLabelContext } from "../../features/conversation/LinkLabelContext";
@@ -43,19 +45,24 @@ const span = ({ start, end }: LineRange) =>
   start === end ? `line ${start}` : `lines ${start}–${end}`;
 
 /** The file a link names. */
-function useCode(reader: CodeReader, link: CodeLink) {
+function useCode(reader: CodeReader, link: CodeLink, waiting = false) {
   const [code, setCode] = useState<Code | Error>();
+  const done = useRef<CodeLink>(undefined);
   useEffect(() => {
+    // Showing the panel again keeps the file it already has.
+    if (done.current === link) return;
     // A read for an earlier link, or after unmount, shows nothing.
-    let live = true;
-    reader.read(link).then(
-      (read) => live && setCode(read),
-      (failure) => live && setCode(readable(failure)),
+    const controller = new AbortController();
+    reader.read(link, { waiting, signal: controller.signal }).then(
+      (read) => {
+        if (controller.signal.aborted) return;
+        done.current = link;
+        setCode(read);
+      },
+      (failure) => !controller.signal.aborted && setCode(readable(failure)),
     );
-    return () => {
-      live = false;
-    };
-  }, [reader, link]);
+    return () => controller.abort();
+  }, [reader, link, waiting]);
   return code;
 }
 
@@ -316,7 +323,7 @@ export function CodePanel({
 }: PanelProps & { reader: CodeReader }) {
   // The panel matches only code links.
   const link = useMemo(() => parseCodeLink(target) as CodeLink, [target]);
-  const code = useCode(reader, link);
+  const code = useCode(reader, link, usePanelShown());
   const read = code instanceof Error ? undefined : code;
   const name = read?.path.split("/").at(-1) ?? link.segments.at(-1) ?? "File";
   usePanelTabTitle(name);

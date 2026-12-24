@@ -4,7 +4,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { callAttentionTool } from "../../buzz-mcp/attention";
 import type { AttentionSource } from "../../features/agents/attention-sources";
-import type { GitHubCli } from "./gh";
+import { GhProcessLimit, type GitHubCli } from "./gh";
 import type { Feedback, PullStates } from "./pull-states";
 import {
   pullOf,
@@ -381,10 +381,15 @@ export function watchPulls(
                 emit(text);
               } catch {}
             };
-            if (watch.failures === FAILURE_WARNING)
+            if (watch.failures === FAILURE_WARNING) {
+              const reason =
+                read?.error instanceof GhProcessLimit
+                  ? "Buzz was running too many programs."
+                  : "Check that gh is signed in and can see it.";
               tell(
-                `${pull.url} could not be read with gh, or you could not be woken, for ${FAILURE_WARNING} minutes. The watch keeps trying for a day before it ends; check that gh is signed in and can see it.`,
+                `${pull.url} could not be read with gh, or you could not be woken, for ${FAILURE_WARNING} minutes. The watch keeps trying for a day before it ends. ${reason}`,
               );
+            }
             if ((watch.failures ?? 0) >= FAILURE_LIMIT) {
               tell(
                 `Stopped watching ${pull.url}: it could not be read with gh, or you could not be woken, for a day. Call github_watch_pr again to retry.`,
@@ -508,6 +513,7 @@ export function watchPulls(
           maxAge: 0,
           level: "feedback",
           wantsText: (id) => !!prior?.seen && !prior.seen.includes(id),
+          ...(client.signal ? { signal: client.signal } : {}),
         })
         .catch((error: Error) => ({ state: undefined, error }));
       if (disposed) throw new Error("The GitHub plugin has stopped");
@@ -515,6 +521,8 @@ export function watchPulls(
         typeof found.state === "object" && !found.error
           ? snapshotOf(found.state, prior?.seen, isManual)
           : undefined;
+      if (!snapshot && found.error instanceof GhProcessLimit)
+        throw new Error(found.error.message);
       if (!snapshot)
         throw new Error(
           `Could not read the pull request with gh${found.error ? `: ${found.error.message}` : ""}. Check that gh is installed, signed in, and can see it.`,
