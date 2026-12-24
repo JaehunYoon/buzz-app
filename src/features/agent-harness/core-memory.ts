@@ -128,6 +128,32 @@ export async function recentNotesSection(
   return body ? `<recent-notes>\n${body}\n</recent-notes>` : "";
 }
 
+/** The recent-notes section, or undefined when either date could not be read. */
+export async function recentNotesSectionResult(
+  read: (slug: string) => Promise<MemoryListing>,
+  now = new Date(),
+): Promise<string | undefined> {
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const notes = await Promise.all(
+    [yesterday, now].map(async (day) => {
+      const slug = `mem/notes/${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+      try {
+        const listing = await read(slug);
+        const entry = listing.entries.find((item) => item.slug === slug);
+        if (!entry && listing.partial) return undefined;
+        const body = entry?.body.trim();
+        return body ? `<note slug="${slug}">\n${tail(body)}\n</note>` : "";
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  if (notes.some((note) => note === undefined)) return undefined;
+  const body = notes.filter(Boolean).join("\n");
+  return body ? `<recent-notes>\n${body}\n</recent-notes>` : "";
+}
+
 const pad = (value: number) => String(value).padStart(2, "0");
 
 /** The last `NOTE_LIMIT` bytes of `text`, cut where a character starts. */
