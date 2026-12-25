@@ -34,7 +34,12 @@ type Pull = ReturnType<typeof answer>;
 /** A pull request as GitHub holds it. */
 const answer = ({
   head = "1111111111",
-  checks = [] as { name: string; conclusion: string | null }[],
+  checks = [] as {
+    name: string;
+    conclusion: string | null;
+    /** When it finished; long ago unless given. */
+    at?: string;
+  }[],
   comments = [] as Comment[],
   reviews = [] as (Comment & { inline: (Comment & { path: string })[] })[],
   state = "OPEN",
@@ -109,11 +114,17 @@ function respond(
                     : "SUCCESS",
                   contexts: {
                     totalCount: checks.length,
-                    nodes: checks.map(({ name, conclusion }) => ({
+                    nodes: checks.map(({ name, conclusion, at }) => ({
                       __typename: "CheckRun",
                       name,
                       status: conclusion ? "COMPLETED" : "IN_PROGRESS",
                       conclusion,
+                      // Long ago, so done ones are done.
+                      ...(query.includes("completedAt") && {
+                        completedAt: conclusion
+                          ? (at ?? "2000-01-01T00:00:00Z")
+                          : null,
+                      }),
                     })),
                   },
                 },
@@ -855,6 +866,75 @@ describe("github_watch_pr", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(next.woke).toHaveBeenCalledTimes(1);
     next.dispose();
+  });
+
+  /** A check that finishes now. */
+  const done = (name: string, conclusion = "SUCCESS") => ({
+    name,
+    conclusion,
+    at: new Date().toISOString(),
+  });
+  const going = (name: string) => ({ name, conclusion: null });
+  /** A push whose first read lists only the check that finishes at once. */
+  const pushed = async () => {
+    const app = setup(answer({ checks: [going("unit")] }));
+    await app.call({ url });
+    const dco = done("dco");
+    app.gh(answer({ head: "2222222222", checks: [dco] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    return { app, dco };
+  };
+
+  it.each([
+    ["pass", "SUCCESS", [/^CI passed on 222222222 [^\n]*$/]],
+    // A failure is told at once, and that it was the last once that holds.
+    ["fail", "FAILURE", [/^CI failed on 222222222 /, /^CI finished /]],
+  ])(
+    "waits for the checks listed after the first one finished, which %s",
+    async (_, conclusion, told) => {
+      const { app, dco } = await pushed();
+      const rest = (checks: ReturnType<typeof answer>["checks"]) =>
+        app.gh(answer({ head: "2222222222", checks: [dco, ...checks] }));
+      rest([going("unit")]);
+      await vi.advanceTimersByTimeAsync(SPACING_MS);
+      expect(app.woke).not.toHaveBeenCalled();
+      rest([done("unit", conclusion)]);
+      await vi.advanceTimersByTimeAsync(2 * SPACING_MS);
+      expect(app.texts()).toEqual(
+        told.map((text) => expect.stringMatching(text)),
+      );
+      app.dispose();
+    },
+  );
+
+  it("waits again for a check listed late that had finished earlier", async () => {
+    const { app, dco } = await pushed();
+    const late = { ...done("unit"), at: "2000-01-01T00:00:00Z" };
+    app.gh(answer({ head: "2222222222", checks: [dco, late] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.texts()).toEqual([expect.stringMatching(/^CI passed/)]);
+    app.dispose();
+  });
+
+  it("tells CI passed once checks have stayed done, though the app restarts meanwhile", async () => {
+    const { app, dco } = await pushed();
+    app.dispose();
+    const next = setup(answer({ head: "2222222222", checks: [dco] }));
+    await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+    expect(next.texts()).toEqual([expect.stringMatching(/^CI passed/)]);
+    next.dispose();
+  });
+
+  it("does not take checks as done while no newer read says so", async () => {
+    const { app } = await pushed();
+    // gh stops answering, so the one read is all there is.
+    app.github.mockImplementation(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(3 * POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    app.dispose();
   });
 
   it("tells that CI finished when the failed check was the first one listed", async () => {

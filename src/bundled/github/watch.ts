@@ -30,6 +30,11 @@ export type PullSnapshot = Readonly<{
   /** Whether every check on the head is done, and none is still expected,
    * but for those `waiting`. */
   settled: boolean;
+  /** When the newest of the head's finished checks finished, in ms. */
+  doneAt?: number | undefined;
+  listed?: number | undefined;
+  /** When this was read, in ms. */
+  readAt?: number | undefined;
   /** Whether the failed checks are all that finished there, so the rest may
    * be yet to start. */
   alone?: boolean | undefined;
@@ -100,6 +105,10 @@ export type Watch = Readonly<{
   pendingHead?: string | undefined;
   since?: number | undefined;
   stuck?: string | undefined;
+  /** The head whose checks were all done, with when the newest finished, and
+   * the first read that saw that. */
+  doneAs?: string | undefined;
+  doneSince?: number | undefined;
   /** New feedback not yet sent, while more may follow. */
   pending?: readonly Feedback[] | undefined;
   /** When feedback last arrived, in ms. */
@@ -120,6 +129,13 @@ export const DAILY_WAKES = 48;
 const DAY_MS = 24 * 60 * 60_000;
 /** Checks pending this long on one head are stuck. */
 export const STUCK_MS = 3 * 60 * 60_000;
+/** Checks all done this recently may not be all there are: after a push, one
+ * can finish before GitHub lists the rest. So they must stay done this long,
+ * between two reads... */
+export const DONE_MS = 50_000;
+/** ...unless the newest finished this long ago, a margin that also covers a
+ * clock that runs fast. */
+export const LONG_DONE_MS = 5 * 60_000;
 /** Merge states in which GitHub can merge it once nothing else is in the
  * way: BLOCKED and UNSTABLE clear through branch protection, which
  * auto-merge waits on. */
@@ -171,7 +187,22 @@ export function step(
   const pendingHead = snapshot.running ? snapshot.head : undefined;
   const merge =
     snapshot.merge === "UNKNOWN" ? (watch.merge ?? "UNKNOWN") : snapshot.merge;
-  const known = { ...snapshot, merge };
+  const readAt = snapshot.readAt ?? now;
+  const doneAs = snapshot.settled
+    ? `${snapshot.head}:${snapshot.doneAt ?? ""}:${snapshot.listed ?? ""}`
+    : undefined;
+  const doneSince = !doneAs
+    ? undefined
+    : doneAs === watch.doneAs
+      ? // Never later than this read, should the clock be set back.
+        Math.min(watch.doneSince ?? readAt, readAt)
+      : readAt;
+  // Everything below takes CI as done only once it has stayed so.
+  const settled =
+    doneSince !== undefined &&
+    (readAt - doneSince >= DONE_MS ||
+      readAt - (snapshot.doneAt ?? readAt) >= LONG_DONE_MS);
+  const known = { ...snapshot, merge, settled };
   const merging = progress(known);
   // A watch saved before it followed the way to merging already told what
   // that was.
@@ -188,8 +219,7 @@ export function step(
   // Checks running again, or waiting on a person again, on the head it was
   // told about.
   const rechecking =
-    (!snapshot.settled || snapshot.waiting.length > 0) &&
-    prior.head === snapshot.head;
+    (!settled || snapshot.waiting.length > 0) && prior.head === snapshot.head;
   const { decision } = snapshot;
   const failures = failuresTold(prior, snapshot);
   const next: Watch = {
@@ -217,6 +247,8 @@ export function step(
       decision === "APPROVED" ||
       (decision !== "CHANGES_REQUESTED" && !!prior.approved),
     merge,
+    doneAs,
+    doneSince,
     pendingHead,
     since: !pendingHead
       ? undefined
@@ -231,22 +263,20 @@ export function step(
   // unannounced: that review comes as feedback.
   const unapproved =
     decision === "REVIEW_REQUIRED" &&
+    (settled || !snapshot.settled) &&
     (!pendingHead || now - (next.since ?? now) >= STUCK_MS);
   // A failed head that turns green after a rerun is news too.
   const result = `${snapshot.head}:${snapshot.failed.length ? "failed" : "passed"}`;
   // The failure it was told of early may be one that is meant to fail until
   // someone acts, so the rest finishing is what it can go on.
   // A pass is told by its result.
-  const ended = snapshot.settled && !snapshot.alone;
+  const ended = settled && !snapshot.alone;
   const finished =
     ended && snapshot.failed.length > 0 && next.unfinished === snapshot.head;
   const news: News = {
     // A failure is told while other checks run, and once more when they have
     // finished.
-    ci:
-      failures.unheard ||
-      finished ||
-      (snapshot.settled && result !== next.reported),
+    ci: failures.unheard || finished || (settled && result !== next.reported),
     onlyFinished: finished && !failures.unheard,
     stuck:
       !!pendingHead &&
@@ -269,6 +299,10 @@ export function step(
     return { watch: next };
   // An answer to the agent's own call is not a wake, so it waits for none.
   const told = paced ? [...woken, now] : woken;
+  // Where only failures have finished, no pass or finish follows the wait, so
+  // the wake reads as GitHub has it rather than saying others may be pending.
+  const shown =
+    snapshot.settled && snapshot.alone ? { ...known, settled: true } : known;
   return {
     approved: next.approved,
     watch: {
@@ -294,9 +328,9 @@ export function step(
       woken: told,
     },
     wake: [
-      wakeText(watch.url, known, news, pending),
+      wakeText(watch.url, shown, news, pending),
       "",
-      status(known),
+      status(shown),
       ...(paced && told.length >= DAILY_WAKES
         ? [
             "",
@@ -590,6 +624,8 @@ export function snapshotOf(
     viewer: feedback.viewer,
     head,
     ...ciOf(state, feedback.checks, isManual),
+    doneAt: state.doneAt,
+    listed: state.listed,
     ids: seen
       ? feedback.ids.filter((id) => known.has(id) || read.has(id))
       : feedback.ids,

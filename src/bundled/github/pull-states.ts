@@ -129,6 +129,10 @@ export type PullState = Readonly<{
   /** Whether a check on the head is still running or expected, even where
    * one that failed already makes the combined checks a failure. */
   running?: boolean | undefined;
+  /** When the newest of the head's finished checks finished, in ms. */
+  doneAt?: number | undefined;
+  /** How many checks the head lists. */
+  listed?: number | undefined;
   /** The names of the head's checks that failed, in an older run too, as
    * `checks` counts them. */
   failed?: readonly string[] | undefined;
@@ -366,8 +370,8 @@ const STATE = `state title isDraft mergeStateStatus headRefOid
 reviewDecision latestOpinionatedReviews(first:50){nodes{state} pageInfo{hasNextPage}}
 commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
 __typename
-... on CheckRun{name status conclusion}
-... on StatusContext{context state}}}}}}}`;
+... on CheckRun{name status conclusion completedAt}
+... on StatusContext{context state createdAt}}}}}}}`;
 const ISSUE = "state stateReason title";
 // Every inline comment, a reply on an old thread too, comes with a newly
 // submitted review; pending ones are not yet sent.
@@ -452,11 +456,13 @@ const checkOf = (node: Node) =>
         name: str(node.context),
         done: !["PENDING", "EXPECTED"].includes(str(node.state)),
         failed: FAILED.has(str(node.state)),
+        at: str(node.createdAt),
       }
     : {
         name: str(node.name),
         done: node.status === "COMPLETED",
         failed: FAILED.has(str(node.conclusion)),
+        at: str(node.completedAt),
       };
 
 type Check = ReturnType<typeof checkOf>;
@@ -479,7 +485,12 @@ function checksIn(rollup: StatusRollup) {
   const checks = contextsIn(rollup).map(checkOf);
   const running = checks.some((check) => !check.done);
   const waits = ["PENDING", "EXPECTED"].includes(str(rollup?.state));
+  const finished = checks.flatMap((check) =>
+    check.done && check.at ? [Date.parse(check.at)] : [],
+  );
   return {
+    ...(finished.length > 0 && { doneAt: Math.max(...finished) }),
+    listed: checks.length,
     settled: checks.length > 0 && !running && isComplete(rollup) && !waits,
     running: running || waits,
     failed: named(checks.filter((check) => check.failed)),
@@ -903,6 +914,8 @@ const same = (a: PullState | "failed" | undefined, b: PullState | "failed") =>
     a.head === b.head &&
     a.settled === b.settled &&
     a.running === b.running &&
+    a.doneAt === b.doneAt &&
+    a.listed === b.listed &&
     sameList(a.failed, b.failed) &&
     JSON.stringify(a.feedback) === JSON.stringify(b.feedback) &&
     JSON.stringify(a.details) === JSON.stringify(b.details));

@@ -1077,7 +1077,9 @@ pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for
-the others to finish, and once more when they have. Plugins can name checks that
+the others to finish, and once more when they have. Checks can finish before the
+rest are listed, so when they finished only moments ago the agent hears that CI
+is done a minute or two later. Plugins can name checks that
 wait on a person, such as an approval gate. When only those are left, the agent
 hears whether CI passed and what it still waits on, and the pull request isn't
 called ready to merge yet.

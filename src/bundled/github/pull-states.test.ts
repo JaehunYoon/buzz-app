@@ -1200,11 +1200,11 @@ const text = (ids: string[]) => ({
   ),
 });
 type Variables = Record<string, unknown>;
-const ghFor = (answer: () => Record<string, unknown>) =>
-  mockGh(async (_query: string, variables: Variables) =>
+const ghFor = (answer: (query: string) => Record<string, unknown>) =>
+  mockGh(async (query: string, variables: Variables) =>
     "ids" in variables
       ? text(variables.ids as string[])
-      : { viewer: { login: "baxen" }, ...answer() },
+      : { viewer: { login: "baxen" }, ...answer(query) },
   );
 /** The feedback items held for `url`. */
 const itemsOf = (states: ReturnType<typeof createPullStates>, url: string) => {
@@ -1265,6 +1265,43 @@ it("is not settled while a check runs, more are unread, or the rollup waits", as
     const { state } = await states.read(pull, { maxAge: 0 });
     expect(state).toMatchObject({ settled: false });
   }
+});
+
+it("tells when the newest finished check finished, and notices that change", async () => {
+  const at = (second: number) => `2000-01-01T00:00:0${second}Z`;
+  let last = 1;
+  let asked = "";
+  const older: unknown[] = [];
+  const states = createPullStates(
+    ghFor((query) => {
+      asked = query;
+      return {
+        r0: full({
+          checks: [
+            { name: "lint", status: "COMPLETED", completedAt: at(1) },
+            {
+              __typename: "StatusContext",
+              state: "SUCCESS",
+              createdAt: at(last + 1),
+            },
+            { name: "e2e", status: "IN_PROGRESS", completedAt: null },
+            ...older,
+          ] as never,
+        }),
+      };
+    }),
+  );
+  const { state } = await states.read(pull, { maxAge: 0 });
+  expect(state).toMatchObject({ doneAt: Date.parse(at(2)), listed: 3 });
+  // GitHub answers only the fields asked for.
+  expect(asked).toMatch(/CheckRun\{[^}]*completedAt/);
+  expect(asked).toMatch(/StatusContext\{[^}]*createdAt/);
+  last = 3;
+  await states.read(pull, { maxAge: 0 });
+  expect(states.get(pull)).toMatchObject({ doneAt: Date.parse(at(4)) });
+  older.push({ name: "docs", status: "COMPLETED", completedAt: at(0) });
+  await states.read(pull, { maxAge: 0 });
+  expect(states.get(pull)).toMatchObject({ listed: 4 });
 });
 
 it("tells a check still runs after another failed, and when none does", async () => {

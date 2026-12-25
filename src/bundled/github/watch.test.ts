@@ -6,6 +6,8 @@ import {
   QUIET_MS,
   SPACING_MS,
   step,
+  DONE_MS,
+  LONG_DONE_MS,
   STUCK_MS,
   type Feedback,
   type PullSnapshot,
@@ -30,6 +32,8 @@ const snap = (over: Partial<PullSnapshot> = {}): PullSnapshot => ({
   viewer: "baxen",
   head: "1111111111aaaa",
   settled: false,
+  // Checks that finished long ago, so done ones are done.
+  doneAt: -60 * 60_000,
   running: false,
   waiting: [],
   failed: [],
@@ -190,6 +194,98 @@ describe("step", () => {
     const recovered = step(rerun.watch, waiting, 4 * T);
     expect(news(recovered.wake)).toMatch(/^CI passed/);
     expect(step(recovered.watch, waiting, 5 * T).wake).toBeUndefined();
+  });
+
+  it("takes checks that just finished as done once two reads apart agree", () => {
+    const base = step(watch, snap({ running: true }), 0).watch;
+    const at = (readAt: number, doneAt = T) =>
+      snap({
+        settled: true,
+        decision: "APPROVED",
+        merge: "BLOCKED",
+        doneAt,
+        readAt,
+      });
+    const first = step(base, at(T), T);
+    expect(first.wake).toBeUndefined();
+    expect(first.watch.reported).toBeUndefined();
+    // Looking again later at the same read is not another read, however
+    // late, as after the computer slept.
+    expect(step(first.watch, at(T), T + DONE_MS).wake).toBeUndefined();
+    expect(step(first.watch, at(T), T + 2 * LONG_DONE_MS).wake).toBeUndefined();
+    expect(
+      step(first.watch, at(T + DONE_MS - 1), T + DONE_MS).wake,
+    ).toBeUndefined();
+    const told = step(first.watch, at(T + DONE_MS), T + DONE_MS);
+    expect(news(told.wake)).toMatch(/^CI passed .*\n\n.*looks ready to merge/);
+    // Another check finishing in between starts the wait again.
+    expect(
+      step(first.watch, at(T + DONE_MS, T + 10), T + DONE_MS).wake,
+    ).toBeUndefined();
+    // So does another check listed, or another head, finishing no later.
+    for (const changed of [{ listed: 9 }, { head: "2222222222bbbb" }]) {
+      const next = { ...at(T + DONE_MS), ...changed };
+      expect(step(first.watch, next, T + DONE_MS).wake).toBeUndefined();
+    }
+    // A clock set back during the wait starts it again from the new time.
+    const back = step(first.watch, at(0), 0);
+    expect(step(back.watch, at(DONE_MS), DONE_MS).wake).toBeDefined();
+    // A rerun that finished between reads leaves it ready, not ready anew.
+    expect(step(told.watch, at(3 * T, 3 * T), 3 * T).watch.ready).toBe(true);
+    // A clock behind GitHub's holds nothing for longer.
+    const ahead = step(base, at(T, 100 * T), T);
+    expect(step(ahead.watch, at(2 * T, 100 * T), 2 * T).wake).toBeDefined();
+    // Checks long done are told at once, unless the clock is only a bit fast.
+    expect(step(base, at(T, T - LONG_DONE_MS), T).wake).toBeDefined();
+    expect(step(base, at(T, T - DONE_MS), T).wake).toBeUndefined();
+  });
+
+  it("names what CI waits on when the only finished check just failed", () => {
+    const base = step(watch, snap({ running: true }), 0).watch;
+    const failed = snap({
+      settled: true,
+      alone: true,
+      failed: ["unit"],
+      waiting: ["review-gate"],
+      doneAt: T,
+      readAt: T,
+    });
+    const told = step(base, failed, T).wake;
+    expect(news(told)).toMatch(
+      /> unit\nStill waiting on a person:\n> review-gate$/,
+    );
+    expect(told).not.toContain("pending");
+  });
+
+  it("does not tell a lost approval ahead of the result of checks just done", () => {
+    const approved = step(
+      watch,
+      snap({ settled: true, decision: "APPROVED", merge: "BLOCKED" }),
+      0,
+    ).watch;
+    const dismissed = snap({
+      head: "2222222222",
+      settled: true,
+      decision: "REVIEW_REQUIRED",
+      merge: "BLOCKED",
+      doneAt: T,
+      readAt: T,
+    });
+    const early = step(approved, dismissed, T);
+    expect(early.wake).toBeUndefined();
+    const later = step(early.watch, { ...dismissed, readAt: 2 * T }, 2 * T);
+    expect(news(later.wake)).toMatch(/^CI passed .*\n\n.*no longer approved/);
+  });
+
+  it("does not repeat to a watch saved before the wait what it was told", () => {
+    const saved: Watch = {
+      ...watch,
+      seen: [],
+      merge: "CLEAN",
+      head: "1111111111aaaa",
+      reported: "1111111111aaaa:passed",
+    };
+    expect(step(saved, snap({ settled: true }), T).wake).toBeUndefined();
   });
 
   it("batches new feedback until it has been quiet", () => {
@@ -438,7 +534,11 @@ describe("step", () => {
     expect(news(step(base, behind, T).wake)).toBe(
       `${url} is approved and green, but must catch up with its base before it can merge.`,
     );
-    // Not before then, nor in the merge queue, which catches it up.
+    // Not before then, with checks only just done, nor in the merge queue,
+    // which catches it up.
+    expect(
+      step(base, { ...behind, doneAt: T, readAt: T }, T).wake,
+    ).toBeUndefined();
     expect(
       step(base, { ...behind, decision: "REVIEW_REQUIRED" }, T).wake,
     ).toBeUndefined();
