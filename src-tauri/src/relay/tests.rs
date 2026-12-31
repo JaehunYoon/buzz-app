@@ -2538,11 +2538,18 @@ fn file_downloads_need_a_safe_name_and_bounded_raw_bytes() {
             "{name}"
         );
     }
-    let name = "Ada%20%F0%9F%A4%96.agent.png";
-    assert_eq!(
-        save(name, InvokeBody::Json(serde_json::json!({}))),
-        "File body must be raw bytes"
-    );
+    for name in [
+        "Ada%20%F0%9F%A4%96.agent.png",
+        "Crew.team.png",
+        "Crew.team.json",
+    ] {
+        assert_eq!(
+            save(name, InvokeBody::Json(serde_json::json!({}))),
+            "File body must be raw bytes",
+            "{name}"
+        );
+    }
+    let name = "Ada.agent.png";
     assert_eq!(save(name, InvokeBody::Raw(Vec::new())), "Invalid file");
     assert_eq!(
         save(name, InvokeBody::Raw(vec![0; FILE_DOWNLOAD_MAX + 1])),
@@ -2599,6 +2606,9 @@ fn download_names_are_safe_and_collisions_do_not_overwrite() {
     assert_eq!(snapshot.file_name().unwrap(), "Ada.agent.png");
     let again = save_download(&dir, "Ada.agent.png", b"second").unwrap();
     assert_eq!(again.file_name().unwrap(), "Ada (1).agent.png");
+    save_download(&dir, "Crew.team.png", b"first").unwrap();
+    let again = save_download(&dir, "Crew.team.png", b"second").unwrap();
+    assert_eq!(again.file_name().unwrap(), "Crew (1).team.png");
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;

@@ -1,12 +1,13 @@
-// Browse: the agents this community's members have shared, each importable
-// as a new agent, and searchable by name, sharer, model and instructions. The
-// catalog is read a page at a time, and to its end while searching.
+// Browse: the agents and teams this community's members have shared, each
+// importable as a copy, and searchable by name, sharer, model or members, and
+// instructions. The catalog is read a page at a time, and to its end while searching.
 import type { AvatarPlayRequest } from "../../features/profiles/avatar-play";
 import {
   type ComponentProps,
   type ReactNode,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -25,7 +26,14 @@ import {
   sharedCatalog,
   useSharedCatalog,
 } from "../../features/agents/shared-catalog";
-import { searchSharedAgents } from "../../features/agents/shared-agent-search";
+import {
+  searchSharedAgents,
+  searchSharedTeams,
+} from "../../features/agents/shared-agent-search";
+import {
+  type SharedTeamListing,
+  sharedTeams,
+} from "../../features/agents/team-catalog";
 import { useSharerNames } from "../../features/agents/use-sharer-names";
 import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { ModelIcon } from "../../features/agents/ModelPicker";
@@ -64,7 +72,7 @@ import {
   canonicalPublicKey,
   formatPublicKey,
 } from "../../shared/identity/public-key";
-import { AgentCardBackdrop, AgentPortrait } from "./AgentCard";
+import { AgentCardBackdrop, AgentPortrait, TeamCardContent } from "./AgentCard";
 import { PackedAgentAvatar, PackedAvatarsTogether } from "./PackedAgentAvatar";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
@@ -91,14 +99,16 @@ type Importing = Readonly<{
   openSettings?: ((section: string) => void) | undefined;
 }>;
 
-export type SharedAgentSelection = {
-  agent: SharedAgent;
+type SelectedIn = {
   session: RelaySession;
   community: string | undefined;
 };
+export type SharedAgentSelection = SelectedIn & { agent: SharedAgent };
+export type SharedTeamSelection = SelectedIn & { listing: SharedTeamListing };
+export type SharedSelection = SharedAgentSelection | SharedTeamSelection;
 type Selection = {
   selectedId?: string | undefined;
-  onSelect(selection: SharedAgentSelection, trigger: HTMLButtonElement): void;
+  onSelect(selection: SharedSelection, trigger: HTMLButtonElement): void;
 };
 type Search = {
   /** What the Marketplace's search field holds. */
@@ -111,7 +121,7 @@ export function AgentBrowse({
 }: Selection & Search & { relay: RelayData }) {
   const connection = useRelayConnection(relay);
   if (connection.status !== "ready")
-    return <p>Connect to a community to browse shared agents.</p>;
+    return <p>Connect to a community to browse shared agents and teams.</p>;
   // A new session (another community) starts over from the first page.
   return (
     <SharedAgentList
@@ -163,22 +173,28 @@ function SharedAgentList({
     // A search cleared or left stops reading the rest of the catalog.
     return searching ? () => catalog.release() : undefined;
   }, [catalog, searching, attempt]);
-  const agents = sharedAgents(events);
+  // Kept while typing: each listing's text is checked as it is read.
+  const agents = useMemo(() => sharedAgents(events), [events]);
+  const listings = useMemo(() => sharedTeams(events), [events]);
   const sharers = useSharerNames(
     session,
-    agents.map((agent) => agent.owner),
+    [...agents, ...listings].map(({ owner }) => owner),
   );
-  const results = searchSharedAgents(agents, query, (pubkey) => {
+  const sharer = (pubkey: string) => {
     const profile = sharers.profile(pubkey);
     return (
       profile && [profile.name, profile.username].filter(Boolean).join(" ")
     );
-  });
+  };
+  const results = searchSharedAgents(agents, query, sharer);
+  const teams = searchSharedTeams(listings, query, sharer);
   const grid = useRef<HTMLDivElement>(null);
   // A selection made elsewhere, such as View on a published agent, scrolls to
   // its card once the card is here; one chosen in the grid is in view already.
   const shown = useRef<string>(undefined);
-  const present = results.some(({ agent }) => agent.id === selectedId);
+  const present =
+    results.some(({ agent }) => agent.id === selectedId) ||
+    teams.some(({ listing }) => listing.id === selectedId);
   useEffect(() => {
     if (!present || shown.current === selectedId) return;
     shown.current = selectedId;
@@ -189,22 +205,30 @@ function SharedAgentList({
   // "No match" waits for the whole catalog and for who shared it, so it is
   // never said of listings or creators not read yet.
   const answered = complete && sharers.settled && !sharers.failed;
-  const noMatch = searching && answered && !results.length;
+  const noMatch = searching && answered && !results.length && !teams.length;
   const problem = failed
     ? events.length
-      ? "Some shared agents didn’t load."
-      : "Couldn’t load shared agents."
+      ? "Some shared agents or teams didn’t load."
+      : "Couldn’t load shared agents and teams."
     : searching && sharers.failed
       ? "Couldn’t check who shared these agents."
       : undefined;
   return (
     <div className="flex flex-col gap-section-gap">
-      {loading && !events.length && <p role="status">Loading shared agents…</p>}
+      {loading && !events.length && (
+        <p role="status">Loading shared agents and teams…</p>
+      )}
       {searching && (
         <p role="status" className="sr-only">
           {answered || problem
-            ? `${results.length} ${results.length === 1 ? "agent" : "agents"}`
-            : "Searching all shared agents…"}
+            ? [
+                teams.length && plural(teams.length, "team"),
+                (results.length || !teams.length) &&
+                  plural(results.length, "agent"),
+              ]
+                .filter(Boolean)
+                .join(" and ")
+            : "Searching all shared agents and teams…"}
         </p>
       )}
       {problem && (
@@ -219,37 +243,95 @@ function SharedAgentList({
           </Button>
         </div>
       )}
-      {!searching && !loading && !failed && !agents.length && (
-        <p>No shared agents found in this community yet.</p>
-      )}
+      {!searching &&
+        !loading &&
+        !failed &&
+        !agents.length &&
+        !listings.length && (
+          <p>No shared agents or teams found in this community yet.</p>
+        )}
       {noMatch && (
         <EmptyState
           icon={<RobotIcon size={24} />}
-          title="No agents match"
+          title="No agents or teams match"
           description="Try another name, creator, or what it does."
         />
       )}
-      <div ref={grid} className={cardStyles.grid}>
-        {results.map(({ agent, positions }) => {
-          const sharer = sharers.profile(agent.owner)?.name;
-          return (
-            <SharedAgentCard
-              key={agent.id}
-              agent={agent}
-              community={community}
-              name={<MatchedLabel label={agent.name} positions={positions} />}
-              sharer={sharer}
-              // Who shared it tells apart agents with the same name.
-              aria-label={sharer ? `${agent.name}, by ${sharer}` : agent.name}
-              aria-current={selectedId === agent.id || undefined}
-              data-selected={selectedId === agent.id || undefined}
-              onClick={(event) => {
-                shown.current = agent.id;
-                onSelect({ agent, session, community }, event.currentTarget);
-              }}
-            />
-          );
-        })}
+      <div ref={grid} className="flex flex-col gap-section-gap">
+        {teams.length > 0 && (
+          <section aria-label="Teams">
+            <InlineHeader title="Teams" />
+            <div className={cardStyles.grid}>
+              {teams.map(({ listing, positions }) => {
+                const { id, owner, team } = listing;
+                const sharer = sharers.profile(owner)?.name;
+                return (
+                  <SurfaceButton
+                    key={id}
+                    className={cardStyles.card}
+                    aria-label={
+                      sharer ? `${team.name}, by ${sharer}` : team.name
+                    }
+                    aria-current={selectedId === id || undefined}
+                    data-selected={selectedId === id || undefined}
+                    onClick={(event) => {
+                      shown.current = id;
+                      onSelect(
+                        { listing, session, community },
+                        event.currentTarget,
+                      );
+                    }}
+                  >
+                    <TeamCardContent
+                      name={
+                        <MatchedLabel label={team.name} positions={positions} />
+                      }
+                      members={team.members.map((member) => ({
+                        ...member,
+                        community,
+                      }))}
+                      sharer={sharer}
+                    />
+                  </SurfaceButton>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {results.length > 0 && (
+          <section aria-label="Agents">
+            {teams.length > 0 && <InlineHeader title="Agents" />}
+            <div className={cardStyles.grid}>
+              {results.map(({ agent, positions }) => {
+                const sharer = sharers.profile(agent.owner)?.name;
+                return (
+                  <SharedAgentCard
+                    key={agent.id}
+                    agent={agent}
+                    community={community}
+                    name={
+                      <MatchedLabel label={agent.name} positions={positions} />
+                    }
+                    sharer={sharer}
+                    // Who shared it tells apart agents with the same name.
+                    aria-label={
+                      sharer ? `${agent.name}, by ${sharer}` : agent.name
+                    }
+                    aria-current={selectedId === agent.id || undefined}
+                    data-selected={selectedId === agent.id || undefined}
+                    onClick={(event) => {
+                      shown.current = agent.id;
+                      onSelect(
+                        { agent, session, community },
+                        event.currentTarget,
+                      );
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
       {!searching && !complete && !failed && events.length > 0 && (
         <Button disabled={loading} onClick={() => read(() => catalog.more())}>
@@ -341,27 +423,34 @@ export function SharedAgentPanel({
           />
         </SettingsGroup>
       </section>
-      <SharedAgentDetails agent={agent} />
+      <SharedInstructions value={agent.instructions} />
     </div>
   );
 }
 
-function SharedAgentDetails({ agent }: { agent: SharedAgent }) {
+/** What a shared agent or team will follow, cut short until asked for. */
+export function SharedInstructions({
+  value,
+  title = "Instructions",
+  subtitle,
+}: {
+  value: string;
+  title?: string;
+  subtitle?: ReactNode;
+}) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  const long =
-    agent.instructions.length > 320 ||
-    agent.instructions.split("\n").length > 5;
+  const long = value.length > 320 || value.split("\n").length > 5;
   return (
     <div className={styles.details}>
-      <InlineHeader title="Instructions" />
+      <InlineHeader title={title} subtitle={subtitle} />
       <section
         id={id}
         className={styles.instructions}
         data-collapsed={long && !expanded ? "" : undefined}
-        aria-label="Instructions"
+        aria-label={title}
       >
-        {agent.instructions || "No instructions included."}
+        {value || "No instructions included."}
       </section>
       {long && (
         <div className={styles.instructionsAction}>
@@ -380,7 +469,7 @@ function SharedAgentDetails({ agent }: { agent: SharedAgent }) {
 }
 
 /** Who shared it, by their profile; the key itself is a hover away. */
-function Sharer({
+export function Sharer({
   pubkey,
   session,
   community,
@@ -609,6 +698,109 @@ export function NoImportTypes({
   );
 }
 
+/** What a shared agent will run on here: a type's key, or "" while none is
+ * chosen, and that type's config. */
+export type SharedHarness = Readonly<{ type: string; config?: unknown }>;
+
+/** Those of `types` that would follow `instructions`: one that can't take any
+ * would drop them. */
+export const followingTypes = (
+  types: readonly RegisteredAgentType[],
+  instructions: string,
+) => (instructions.trim() ? types.filter((type) => type.adopt) : types);
+
+/** The first of `types` that can run `shared` as it was shared. */
+export function sharedHarness(
+  shared: SharedDefinition,
+  types: readonly RegisteredAgentType[],
+): SharedHarness {
+  for (const type of followingTypes(types, shared.instructions)) {
+    const config = type.importShared?.(shared);
+    if (config !== undefined) return { type: type.key, config };
+  }
+  return { type: "" };
+}
+
+/** Chooses the harness and model a shared agent is imported with. */
+export function HarnessChooser({
+  shared,
+  instructions,
+  types,
+  value,
+  disabled,
+  onChange,
+}: {
+  shared: SharedDefinition;
+  /** All it would follow, its team's too, as edited; only types that can are
+   * offered. */
+  instructions: string;
+  types: readonly RegisteredAgentType[];
+  value: SharedHarness;
+  disabled: boolean;
+  onChange(value: SharedHarness): void;
+}) {
+  const { type, config } = value;
+  const offered = followingTypes(types, instructions);
+  const chosen = offered.find((item) => item.key === type);
+  const unable = types.filter((item) => !offered.includes(item));
+  const Model = chosen?.CreateModel;
+  const choose = (key: string) => {
+    const next = types.find((item) => item.key === key);
+    onChange({
+      type: key,
+      config: next?.importShared?.(shared) ?? next?.defaults().config,
+    });
+  };
+  return (
+    <SettingsGroup>
+      <PreferenceRow
+        title="Harness"
+        subtitle={
+          !chosen && unable.length > 0
+            ? `${new Intl.ListFormat().format(unable.map((item) => item.title))} can’t follow instructions.`
+            : undefined
+        }
+        trailing={
+          <Select
+            // One that loses its chosen option picks its first value instead,
+            // which would swap the harness unasked.
+            key={offered.length}
+            label="Harness"
+            variant="compact"
+            align="end"
+            placeholder="Choose"
+            value={chosen ? type : ""}
+            disabled={disabled}
+            groups={[
+              {
+                label: "",
+                options: offered.map((item) => ({
+                  value: item.key,
+                  label: item.title,
+                })),
+              },
+            ]}
+            onValueChange={choose}
+          />
+        }
+      />
+      {Model && (
+        <PreferenceRow
+          title="Model"
+          trailing={
+            <Model
+              key={type}
+              config={config}
+              disabled={disabled}
+              onChange={(config) => onChange({ type, config })}
+            />
+          }
+        />
+      )}
+    </SettingsGroup>
+  );
+}
+
 export function SharedImportDialog({
   shared,
   agents,
@@ -625,27 +817,19 @@ export function SharedImportDialog({
 }) {
   const { snapshot, types: known } = useAgents(agents);
   const body = useRef<HTMLDivElement>(null);
-  const [initial] = useState(() => {
-    for (const type of types) {
-      const config = type.importShared?.(shared);
-      if (config !== undefined) return { key: type.key, config };
-    }
-    return undefined;
-  });
-  const [type, setType] = useState(initial?.key ?? "");
-  const [config, setConfig] = useState<unknown>(initial?.config);
+  const [initial] = useState(() => sharedHarness(shared, types));
+  const [{ type, config }, setHarness] = useState(initial);
   const [instructions, setInstructions] = useState(shared.instructions);
   const [pending, setPending] = useState(false);
   // Anything changed from what was shared; Undo brings it back.
   const edited =
-    type !== (initial?.key ?? "") ||
-    JSON.stringify(config) !== JSON.stringify(initial?.config) ||
+    type !== initial.type ||
+    JSON.stringify(config) !== JSON.stringify(initial.config) ||
     instructions !== shared.instructions;
   const undo = () => {
     // Undo goes with the edit; focus starts over at the first field.
     flushSync(() => {
-      setType(initial?.key ?? "");
-      setConfig(initial?.config);
+      setHarness(initial);
       setInstructions(shared.instructions);
       setError("");
     });
@@ -669,13 +853,9 @@ export function SharedImportDialog({
   } catch (reason) {
     refused = reason instanceof Error ? reason.message : String(reason);
   }
-  const chosen = types.find((item) => item.key === type);
-  const Model = chosen?.CreateModel;
-  const choose = (key: string) => {
-    const next = types.find((item) => item.key === key);
-    setType(key);
-    setConfig(next?.importShared?.(shared) ?? next?.defaults().config);
-  };
+  const chosen = followingTypes(types, instructions).find(
+    (item) => item.key === type,
+  );
   const run = async () => {
     if (!chosen || pending || refused) return;
     setPending(true);
@@ -764,44 +944,14 @@ export function SharedImportDialog({
             }
           />
         ) : (
-          <SettingsGroup>
-            <PreferenceRow
-              title="Harness"
-              trailing={
-                <Select
-                  label="Harness"
-                  variant="compact"
-                  align="end"
-                  placeholder="Choose"
-                  value={type}
-                  disabled={pending}
-                  groups={[
-                    {
-                      label: "",
-                      options: types.map((item) => ({
-                        value: item.key,
-                        label: item.title,
-                      })),
-                    },
-                  ]}
-                  onValueChange={choose}
-                />
-              }
-            />
-            {Model && (
-              <PreferenceRow
-                title="Model"
-                trailing={
-                  <Model
-                    key={type}
-                    config={config}
-                    disabled={pending}
-                    onChange={setConfig}
-                  />
-                }
-              />
-            )}
-          </SettingsGroup>
+          <HarnessChooser
+            shared={shared}
+            instructions={instructions}
+            types={types}
+            value={{ type, config }}
+            disabled={pending}
+            onChange={setHarness}
+          />
         )}
         <AgentInstructions
           value={instructions}

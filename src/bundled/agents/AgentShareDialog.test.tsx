@@ -917,7 +917,7 @@ it("updates a listing older than the agent, keeping it listed", async () => {
   share(session);
   expect(
     await screen.findByText(
-      "Your latest changes aren’t in the Marketplace yet.",
+      /^Your latest changes aren’t in the Marketplace yet\./,
     ),
   ).toBeInTheDocument();
   await user.click(
@@ -975,7 +975,7 @@ it("says an update failed when the listed head is not what it sent", async () =>
   );
   expect(
     await screen.findByText(
-      "Your latest changes aren’t in the Marketplace yet.",
+      /^Your latest changes aren’t in the Marketplace yet\./,
     ),
   ).toBeInTheDocument();
   expect(

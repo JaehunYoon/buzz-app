@@ -19,6 +19,7 @@ import { TURN_FAILURES_PREFIX } from "./lost-connection";
 import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
+import { TEAM_LISTINGS_KEY } from "./team-listings";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
   localStore,
@@ -75,6 +76,8 @@ export function isAgentKey(key: string) {
     key === SYNCED_TEAMS_KEY ||
     // Local teams' moves to their community, under way.
     key === TEAM_MOVES_KEY ||
+    // Where teams are listed in a Marketplace.
+    key === TEAM_LISTINGS_KEY ||
     // The device-wide defaults that blank agent settings inherit.
     key === "buzz.claude-code.provider-defaults.v1" ||
     key === "buzz.codex.provider-defaults.v1" ||

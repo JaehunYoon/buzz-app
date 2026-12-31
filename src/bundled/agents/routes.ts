@@ -116,6 +116,13 @@ export const agentTarget = (pubkey: string) =>
     route: { version: 1, params: { agent: pubkey } },
   }) as const;
 
+/** The Agents page with the team `id` open. */
+export const teamTarget = (id: string) =>
+  ({
+    ...agentTarget(""),
+    route: { version: 1, params: { team: id } },
+  }) as const;
+
 /** The Agents page with `pubkey` open on its Memory tab. */
 export const agentMemoryTarget = (pubkey: string) =>
   ({

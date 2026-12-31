@@ -10,6 +10,11 @@ import {
   isAgentCard,
 } from "./AgentCardAttachment";
 import {
+  isTeamCard,
+  TeamCardAttachment,
+  teamCardSizes,
+} from "./TeamCardAttachment";
+import {
   AgentCardLink,
   agentCardLinkId,
   createAgentCardReads,
@@ -90,6 +95,20 @@ export const apply: PluginModule["apply"] = (ctx) => {
     sizes: agentCardSizes,
     component: (props) => (
       <AgentCardAttachment
+        {...props}
+        agents={agents}
+        relay={relay}
+        navigator={navigator}
+      />
+    ),
+  });
+  ctx.conversation.registerAttachment({
+    id: "team-card",
+    title: "Team card",
+    matches: isTeamCard,
+    sizes: teamCardSizes,
+    component: (props) => (
+      <TeamCardAttachment
         {...props}
         agents={agents}
         relay={relay}

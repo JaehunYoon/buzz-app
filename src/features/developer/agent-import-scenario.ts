@@ -176,6 +176,12 @@ export function withImportScenario(agents: Agents): Agents {
       await pause();
       return { imported: [], failed: [], elsewhere: [], foreign: [] };
     },
+    importTeam: async (input, onMade) => {
+      if (!active()) return agents.importTeam(input, onMade);
+      await pause();
+      const { draft: id, name, instructions } = input;
+      return { id, name, instructions, members: [] };
+    },
   };
   return new Proxy(agents, {
     get: (target, name, receiver) =>

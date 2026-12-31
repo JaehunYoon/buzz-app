@@ -2,6 +2,7 @@
    grows, with its portrait beside its text. Its backdrop is the Marketplace
    card's. */
 .large {
+  container-type: inline-size;
   --profile-backdrop-mask: linear-gradient(to right, black, 25%, transparent);
   --profile-backdrop-filter: blur(40px) saturate(4);
   --profile-backdrop-scale: 2;
@@ -23,6 +24,15 @@
 .large .portrait {
   width: 8rem;
   height: 8rem;
+}
+.crew {
+  flex-shrink: 0;
+}
+/* A narrow column leaves no room for a row of portraits beside the text. */
+@container (max-width: 24rem) {
+  .crew {
+    display: none;
+  }
 }
 .text {
   display: flex;

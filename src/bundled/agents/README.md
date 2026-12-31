@@ -20,3 +20,17 @@ Development builds expose **Settings → Developer → Agent import**. **What Im
 On desktop, a one-to-one DM can show **Connect [agent name]** when its exact identity is available to import locally and its signed profile confirms you own it. Already managed or visibly online agents do not show this prompt. Saved harness, provider and model choices are preselected where supported; explicitly saved effort is preserved and can be changed later in agent settings. An unavailable runtime or harness without inline setup support requires choosing another harness; unsaved selections use that type’s defaults. Review the inline controls. **Connect** stays disabled until the harness resolves its provider and model, including usable defaults. Then choose **Connect**. Installation or sign-in uses the type’s existing setup dialog. Stop the old runtime first. The import retains the identity and conversation; supported instructions/workspace are adopted. No earlier message is resent.
 
 Channel and thread setup cards require a fresh mention sent while the conversation is open and confirmed delivered; historical mentions do not trigger them. Known-archived identities are excluded. The **X** in the card’s top-right corner saves a per-conversation dismissal for that identity.
+
+## Sharing teams
+
+Each team's card has a three dot menu (or right-click) with **Open settings**, **Share team** and **Delete agent team**.
+
+- **Share team** sends a team card to people or channels, or exports it as a `<name>.team.png` image or `<name>.team.json` file from the share dialog.
+- A shared team includes every agent's instructions and settings. Memories and chats stay with you. Agents that can't be shared, or aren't set up in this community, are left out, and the dialog says so.
+- To add a team, choose **Add team** on a team card in a message, or **New team** → **Import a team** and pick a `.team.png` or `.team.json` file. You review the team's and every agent's instructions and choose a harness for each agent before anything is added.
+- If an import stops partway, the dialog lists the agents already added. Try again to finish the same team without duplicates.
+- Everyone gets their own copy. Later changes don't sync.
+- **Delete agent team** removes the team. Its agents stay.
+- A shared team can have at most 50 agents.
+- **Publish to Marketplace** in the share dialog lists the team for everyone in your community. Publishing shows the team's and every agent's instructions to the whole community. Choose **Done** to publish, **Update Marketplace** after you change the team, and turn the switch off then choose **Done** to remove it. Deleting the team also removes its listing, as does **Remove from Marketplace** on your own listing in the Marketplace. A team too big to list can still be sent or exported.
+- To add a published team, select it in **Agents** → **Marketplace** and choose **Add team**.

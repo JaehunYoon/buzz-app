@@ -59,6 +59,8 @@ import {
   setDefaultAgent,
 } from "../../features/solo/default-agent";
 import { readView, writeView } from "../../shared/view-state";
+import type { EventData } from "../../features/relay/events";
+import { relayPartition } from "../../features/relay/partition";
 import type { RelayData } from "../../features/relay/service";
 import { keypair, signed } from "../../features/relay/testing";
 import type { CommunityReader } from "../../features/communities/service";
@@ -74,6 +76,7 @@ import { AgentSettings } from "../../app/AgentSettings";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { ShortcutsService } from "../../features/shortcuts/service";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
+import { teamSnapshotJson } from "../../features/agents/team-share";
 import { AgentsPage } from "./AgentsPage";
 
 vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
@@ -392,6 +395,12 @@ function setup(
         foreign: [],
       }),
     ),
+    importTeam: vi.fn<Agents["importTeam"]>(async ({ draft, name }) => ({
+      id: draft,
+      name,
+      instructions: "",
+      members: [],
+    })),
     save: vi.fn(async () => {}),
     previewRetype: vi.fn<Agents["previewRetype"]>(
       () =>
@@ -470,6 +479,7 @@ function setup(
       return () => held.delete(id);
     }),
     core: vi.fn(async () => undefined),
+    recordTeamListing: async () => {},
     removeTeam: vi.fn(async (id: string) => {
       snapshot = {
         ...snapshot,
@@ -1884,6 +1894,7 @@ it("imports an exported agent file as a new agent of the type that runs it", asy
     key: "test/scout",
     title: "Scout",
     defaults: () => ({ config: { model: "" } }),
+    adopt: (_: unknown, config: unknown) => config,
     importShared: (source: { runtime?: string; model: string }) =>
       source.runtime === "scout" ? { model: source.model } : undefined,
   } as unknown as RegisteredAgentType;
@@ -2414,28 +2425,71 @@ it("offers New team on Your teams with create and import, but no marketplace", a
   expect(screen.getByRole("form", { name: "New team" })).toBeInTheDocument();
 });
 
-it("hides Import a team when there is nothing to import, and keeps Import an agent for files", async () => {
+it("imports a team from a file when there is nothing else to import", async () => {
   const user = userEvent.setup();
-  const { agents } = setup([agent("Ada", 1)], { found: [] });
+  const { agents } = setup([agent("Ada", 1)], {
+    found: [],
+    more: [
+      {
+        key: "test/scout",
+        title: "Scout",
+        defaults: () => ({ config: {} }),
+        importShared: () => ({}),
+        adopt: (_: unknown, config: unknown) => config,
+      } as unknown as RegisteredAgentType,
+    ],
+  });
   await act(async () => {
     await agents.portable.mock.results[0]?.value;
   });
-  await user.click(screen.getByRole("tab", { name: "Your teams" }));
-  await user.click(screen.getByRole("button", { name: "New team" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Create a new team" }),
-  ).toBeInTheDocument();
-  expect(
-    screen.queryByRole("menuitem", { name: "Import a team" }),
-  ).not.toBeInTheDocument();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("tab", { name: "Your agents" }));
-  await user.click(screen.getByRole("button", { name: "New agent" }));
-  await user.click(
-    await screen.findByRole("menuitem", { name: "Import an agent" }),
+  await openImport(user);
+  const dialog = screen.getByRole("dialog", { name: "Import a team" });
+  const upload = (text: string) =>
+    user.upload(
+      within(dialog).getByLabelText("Choose file"),
+      new File([text], "Crew.team.json", { type: "application/json" }),
+    );
+  // An agent's file is not a team's.
+  await upload(JSON.stringify({ format: "buzz-agent-snapshot", version: 1 }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "Failed to read team snapshot file. Unsupported snapshot format.",
   );
-  const dialog = screen.getByRole("dialog", { name: "Import an agent" });
-  expect(within(dialog).getByLabelText("Choose file")).toBeInTheDocument();
+  await upload(
+    teamSnapshotJson({
+      name: "Crew",
+      instructions: "Bea leads.",
+      members: [
+        {
+          name: "Bea",
+          instructions: "Scout ahead.",
+          runtime: "scout",
+          model: "",
+        },
+      ],
+    }),
+  );
+  const confirmation = await screen.findByRole("dialog", { name: "Crew" });
+  expect(within(confirmation).getByDisplayValue("Bea leads.")).toBeVisible();
+  expect(within(confirmation).getByDisplayValue("Scout ahead.")).toBeVisible();
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Import" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Import a team" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(agents.importTeam).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      name: "Crew",
+      members: [expect.objectContaining({ type: "test/scout", name: "Bea" })],
+    }),
+    expect.any(Function),
+  );
+  expect(screen.getByRole("tab", { name: "Your teams" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 });
 
 it("offers a first agent from a file when discovery finds nothing", async () => {
@@ -2772,7 +2826,7 @@ it("keeps a team whose members are all here importable with no agents to list", 
     "true",
   );
   expect(
-    screen.getByRole("button", { name: /Night Shift/ }),
+    screen.getByRole("button", { name: "Night Shift" }),
   ).toBeInTheDocument();
 });
 
@@ -3542,7 +3596,9 @@ it("shows a synced team only where its members are, after switching communities"
   });
   const listed = () =>
     within(screen.getByRole("list", { name: "Teams" }))
-      .getAllByRole("button")
+      .getAllByRole("button", {
+        name: (name) => !name.startsWith("Actions for "),
+      })
       .map((card) => card.getAttribute("aria-label"));
   await user.click(screen.getByRole("tab", { name: "Your teams" }));
   expect(listed()).toEqual(["Sky crew", "Empty", "Stale"]);
@@ -3751,6 +3807,137 @@ it("focuses Your teams when a team is deleted elsewhere under its dialog", async
   await waitFor(() =>
     expect(screen.getByRole("tab", { name: "Your teams" })).toHaveFocus(),
   );
+});
+
+describe("a team card's menu", () => {
+  const crew = {
+    id: "crew",
+    name: "Crew",
+    instructions: "",
+    members: [agent("Ada", 1).pubkey],
+  };
+  const open = async (user: ReturnType<typeof userEvent.setup>) => {
+    const view = setup([agent("Ada", 1)], { teams: [crew] });
+    await user.click(screen.getByRole("tab", { name: "Your teams" }));
+    return view;
+  };
+  const card = () => screen.getByRole("button", { name: "Crew" });
+  const more = () => screen.getByRole("button", { name: "Actions for Crew" });
+  const choose = async (
+    user: ReturnType<typeof userEvent.setup>,
+    name: string,
+  ) => user.click(await screen.findByRole("menuitem", { name }));
+
+  it("opens the team's settings, and shares it once connected", async () => {
+    const user = userEvent.setup();
+    const { agents, relay, rerender } = await open(user);
+    await user.click(more());
+    await screen.findByRole("menu");
+    // Sharing needs a community to send to.
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Open settings", "Delete agent team"]);
+    await user.keyboard("{Escape}");
+
+    const { session } = createRelaySession(null);
+    const snapshot = { status: "ready" as const, generation: 1, session };
+    rerender(
+      <AgentsPage
+        agents={agents}
+        relay={{ ...relay, snapshot: () => snapshot } as RelayData}
+      />,
+    );
+    await user.click(more());
+    await choose(user, "Share team");
+    const dialog = await screen.findByRole("dialog", { name: "Share Crew" });
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(more()).toHaveFocus());
+
+    await user.click(more());
+    await choose(user, "Open settings");
+    expect(screen.getByRole("form", { name: "Edit Crew" })).toBeInTheDocument();
+  });
+
+  it("deletes the team from a right-click only once confirmed", async () => {
+    const user = userEvent.setup();
+    const { agents } = await open(user);
+    card().focus();
+    fireEvent.contextMenu(card());
+    await screen.findByRole("menu", { name: "Actions for Crew" });
+    await choose(user, "Delete agent team");
+    let dialog = await screen.findByRole("alertdialog", {
+      name: "Delete Crew?",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(agents.removeTeam).not.toHaveBeenCalled();
+    await waitFor(() => expect(card()).toHaveFocus());
+
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await choose(user, "Delete agent team");
+    dialog = await screen.findByRole("alertdialog", { name: "Delete Crew?" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete team" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Crew" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Your teams" })).toHaveFocus(),
+    );
+  });
+
+  it("keeps a failed delete in its dialog, and drops the error with it", async () => {
+    const user = userEvent.setup();
+    const { agents, change } = await open(user);
+    let fail!: () => void;
+    // As the service does: a local team leaves the list as its delete starts,
+    // and comes back when the write fails.
+    agents.removeTeam.mockImplementationOnce(async () => {
+      change({ teams: [] });
+      await new Promise<void>((resolve) => {
+        fail = resolve;
+      });
+      change({ teams: [crew] });
+      throw new Error("Could not save teams");
+    });
+    await user.click(more());
+    await choose(user, "Delete agent team");
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Delete Crew?",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete team" }),
+    );
+    // While pending, Escape doesn't close it.
+    await user.keyboard("{Escape}");
+    expect(dialog).toBeInTheDocument();
+    await act(async () => fail());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Could not save teams",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(more()).toHaveFocus());
+
+    await user.click(more());
+    await choose(user, "Delete agent team");
+    await screen.findByRole("alertdialog", { name: "Delete Crew?" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("closes the delete dialog when the team is deleted elsewhere", async () => {
+    const user = userEvent.setup();
+    const { change } = await open(user);
+    await user.click(more());
+    await choose(user, "Delete agent team");
+    await screen.findByRole("alertdialog", { name: "Delete Crew?" });
+    act(() => change({ teams: [] }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Your teams" })).toHaveFocus(),
+    );
+  });
 });
 
 it("shows an agent on another device read-only, and offers only Finish setup and Delete for an unfinished hosted one", async () => {
@@ -4028,7 +4215,9 @@ it("opens marketplace beside Your teams without a modal", async () => {
   await user.click(screen.getByRole("tab", { name: "Marketplace" }));
   expect(
     screen.getByRole("tabpanel", { name: "Marketplace" }),
-  ).toHaveTextContent("Connect to a community to browse shared agents.");
+  ).toHaveTextContent(
+    "Connect to a community to browse shared agents and teams.",
+  );
   expect(
     screen.queryByRole("dialog", { name: "Marketplace" }),
   ).not.toBeInTheDocument();
@@ -5297,6 +5486,7 @@ it("asks before a marketplace listing opens one of your agents over a draft", as
         title: "Shared",
         defaults: () => ({ config: {} }),
         importShared: () => ({}),
+        adopt: (_: unknown, config: unknown) => config,
         exportShared: () => ({
           model: "example-model",
           runtime: "test/shared",
@@ -6569,6 +6759,7 @@ it("opens a Marketplace tile in the profile pane and returns focus on close and 
         title: "Shared",
         defaults: () => ({ config: {} }),
         importShared: () => ({}),
+        adopt: (_: unknown, config: unknown) => config,
       } as unknown as RegisteredAgentType,
     ],
   });
@@ -6631,6 +6822,175 @@ it("opens a Marketplace tile in the profile pane and returns focus on close and 
   } finally {
     view.unmount();
     owner.dispose();
+  }
+});
+
+it("shows what a Marketplace team would follow, and adds it to Your teams", async () => {
+  const user = userEvent.setup();
+  const view = setup([], {
+    more: [
+      {
+        key: "test/shared",
+        id: "shared",
+        title: "Shared",
+        defaults: () => ({ config: {} }),
+        importShared: () => ({}),
+        adopt: (_: unknown, config: unknown) => config,
+      } as unknown as RegisteredAgentType,
+    ],
+  });
+  const owner = createRelaySession(null);
+  const session = {
+    ...owner.session,
+    read: vi.fn().mockResolvedValue([
+      {
+        id: "ab".repeat(32),
+        pubkey: "cd".repeat(32),
+        kind: 30178,
+        created_at: 1,
+        tags: [
+          ["d", "crew"],
+          ["shared", "true"],
+        ],
+        content: JSON.stringify({
+          v: 1,
+          name: "Night crew",
+          instructions: "Hand over at dawn.",
+          members: [
+            { display_name: "Ada", system_prompt: "Triage incidents." },
+            { display_name: "Bo", system_prompt: "Write the report." },
+          ],
+        }),
+      },
+    ]),
+  };
+  const snapshot = { status: "ready" as const, generation: 1, session };
+  const relay = { ...view.relay, snapshot: () => snapshot };
+  try {
+    view.rerender(<AgentsPage agents={view.agents} relay={relay} />);
+    await user.click(screen.getByRole("tab", { name: "Marketplace" }));
+    const tile = await screen.findByRole("button", { name: "Night crew" });
+    await user.click(tile);
+    const details = (name: string) => screen.getByRole("region", { name });
+    expect(details("Team instructions")).toHaveTextContent(
+      "Hand over at dawn.",
+    );
+    expect(details("Ada")).toHaveTextContent("Triage incidents.");
+    expect(details("Bo")).toHaveTextContent("Write the report.");
+    await user.click(
+      screen.getByRole("button", { name: "Close Night crew tab" }),
+    );
+    expect(tile).toHaveFocus();
+
+    await user.click(tile);
+    await user.click(screen.getByRole("button", { name: "Add team" }));
+    const dialog = screen.getByRole("dialog", { name: "Night crew" });
+    await user.click(within(dialog).getByRole("button", { name: "Import" }));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Your teams" })).toHaveFocus(),
+    );
+    expect(view.agents.importTeam).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        name: "Night crew",
+        members: [
+          expect.objectContaining({ name: "Ada" }),
+          expect.objectContaining({ name: "Bo" }),
+        ],
+      }),
+      expect.any(Function),
+    );
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
+it("lets only its owner take a team out of the Marketplace, whether or not they still have it", async () => {
+  const user = userEvent.setup();
+  const view = setup([]);
+  const relaySession = createRelaySession(null);
+  const [mine, theirs] = ["cd".repeat(32), "ef".repeat(32)];
+  const listed = (pubkey: string, name: string) => ({
+    id: pubkey,
+    pubkey,
+    kind: 30178,
+    created_at: 1,
+    tags: [
+      ["d", "crew"],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({
+      v: 1,
+      name,
+      members: [{ display_name: "Ada" }],
+    }),
+  });
+  let events = [listed(mine, "My crew"), listed(theirs, "Their crew")];
+  let refuse = true;
+  let sent: { event: EventData; delivery: string }[] = [];
+  const session = {
+    ...relaySession.session,
+    viewer: mine,
+    scope: relayPartition("https://relay.example", mine),
+    read: async ([filter]: readonly { authors?: readonly string[] }[]) =>
+      events.filter(({ pubkey }) => filter?.authors?.includes(pubkey) ?? true),
+    outbox: {
+      supports: () => true,
+      ready: async () => {
+        if (refuse) throw new Error("The relay is busy.");
+      },
+      send: (event: Pick<EventData, "kind" | "content" | "tags">) => {
+        const head = { ...listed(mine, ""), ...event, created_at: 2 };
+        events = [head, ...events.filter(({ pubkey }) => pubkey !== mine)];
+        sent = [{ event: head as EventData, delivery: "accepted" }];
+        return head.id;
+      },
+      snapshot: () => sent,
+      subscribe: () => () => {},
+      dismiss: async () => {},
+      acknowledge: async () => {},
+    },
+  };
+  const snapshot = { status: "ready" as const, generation: 1, session };
+  const relay = {
+    ...view.relay,
+    snapshot: () => snapshot,
+  } as unknown as RelayData;
+  const remove = { name: "Remove from Marketplace" };
+  const record = vi.spyOn(view.agents, "recordTeamListing");
+  try {
+    view.rerender(<AgentsPage agents={view.agents} relay={relay} />);
+    await user.click(screen.getByRole("tab", { name: "Marketplace" }));
+    await user.click(await screen.findByRole("button", { name: "Their crew" }));
+    expect(screen.getByRole("button", { name: "Add team" })).toBeVisible();
+    expect(screen.queryByRole("button", remove)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "My crew" }));
+    await user.click(screen.getByRole("button", remove));
+    const dialog = screen.getByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "The relay is busy.",
+    );
+    expect(record).not.toHaveBeenCalled();
+    refuse = false;
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "My crew" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("button", remove)).not.toBeInTheDocument();
+    // Left on record, it could stop the team being deleted while offline.
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      { community: "https://relay.example", owner: mine, d: "crew" },
+      false,
+    );
+    expect(screen.getByRole("button", { name: "Their crew" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Marketplace" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    relaySession.dispose();
   }
 });
 

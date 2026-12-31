@@ -345,12 +345,13 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
         .snapshot()
         .map((item) => item.pluginId)
         .sort(),
-      ["buzz.agents", "buzz.voice-notes"],
+      // An agent's card and a team's.
+      ["buzz.agents", "buzz.agents", "buzz.voice-notes"],
     );
     await services.plugins.change("disable", "buzz.voice-notes");
     assert.deepEqual(
       services.conversation.attachments.snapshot().map((item) => item.pluginId),
-      ["buzz.agents"],
+      ["buzz.agents", "buzz.agents"],
     );
     assert.equal(services.conversation.inline.snapshot().length, 1);
     const linkPlugins = () =>

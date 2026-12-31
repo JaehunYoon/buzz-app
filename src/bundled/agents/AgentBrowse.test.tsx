@@ -10,6 +10,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EventData, RelayEvent } from "../../features/relay/events";
 import { createRelayReader } from "../../features/relay/reader";
@@ -43,7 +44,9 @@ function AgentBrowse(
       <Catalog
         relay={props.relay}
         selectedId={selection?.agent.id}
-        onSelect={setSelection}
+        onSelect={(next) => {
+          if ("agent" in next) setSelection(next);
+        }}
       />
       {selection && (
         <section aria-label="Shared agent profile">
@@ -72,6 +75,7 @@ const echo = {
   title: "Echo",
   defaults: () => ({ config: { model: "default" } }),
   importShared: (source: { model: string }) => ({ model: source.model }),
+  adopt: (_, config) => config,
 } as RegisteredAgentType;
 const notes = { key: "test/notes", title: "Notes" } as RegisteredAgentType;
 const imported = { pubkey: "e".repeat(64), name: "Shared helper" } as Agent;
@@ -141,7 +145,7 @@ it("browses shared agents and opens read-only details", async () => {
   render(<AgentBrowse relay={community(read)} {...importing()} />);
   expect(await screen.findByText("Shared helper")).toBeVisible();
   expect(screen.getByText("test-model")).toBeVisible();
-  expect(read).toHaveBeenCalledWith([{ kinds: [30175], limit: 200 }], {
+  expect(read).toHaveBeenCalledWith([{ kinds: [30175, 30178], limit: 200 }], {
     signal: expect.any(AbortSignal),
   });
   fireEvent.click(screen.getByRole("button", { name: "Shared helper" }));
@@ -243,7 +247,9 @@ it("asks to connect while no community is ready", () => {
     />,
   );
   expect(
-    screen.getByText("Connect to a community to browse shared agents."),
+    screen.getByText(
+      "Connect to a community to browse shared agents and teams.",
+    ),
   ).toBeVisible();
 });
 
@@ -254,11 +260,15 @@ it("allows retrying a failed read without claiming the community is empty", asyn
     .mockResolvedValueOnce([]);
   render(<AgentBrowse relay={community(read)} {...importing()} />);
   expect(
-    screen.queryByText("No shared agents found in this community yet."),
+    screen.queryByText(
+      "No shared agents or teams found in this community yet.",
+    ),
   ).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(
-    await screen.findByText("No shared agents found in this community yet."),
+    await screen.findByText(
+      "No shared agents or teams found in this community yet.",
+    ),
   ).toBeVisible();
 });
 
@@ -366,7 +376,7 @@ it("starts over from the first page in another community", async () => {
   expect(await screen.findByText("Shared helper")).toBeVisible();
   expect(screen.queryByText("First 0")).not.toBeInTheDocument();
   expect(second).toHaveBeenCalledExactlyOnceWith(
-    [{ kinds: [30175], limit: 200 }],
+    [{ kinds: [30175, 30178], limit: 200 }],
     { signal: expect.any(AbortSignal) },
   );
 });
@@ -566,6 +576,45 @@ it("imports as the chosen type, and keeps the panel open with the error when it 
   expect(props.agents.port).toHaveBeenCalledWith(
     expect.objectContaining({ source: "shared", type: "test/echo" }),
   );
+});
+
+it("offers only harnesses that would follow the instructions as they are now", async () => {
+  // As Shared Compute: it runs agents, but takes no instructions.
+  const { adopt: _, ...mute } = {
+    ...echo,
+    key: "test/mute",
+    title: "Mute",
+  };
+  const props = importing([mute, echo]);
+  render(
+    <AgentBrowse
+      relay={community(vi.fn().mockResolvedValue([shared]))}
+      {...props}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Shared helper" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Shared helper" }));
+  const harness = () => dialog.getByRole("combobox", { name: "Harness" });
+  const instructions = dialog.getByRole("textbox", { name: "Instructions" });
+  expect(harness()).toHaveTextContent("Echo");
+  const user = userEvent.setup();
+  await user.click(harness());
+  expect(
+    (await screen.findAllByRole("option")).map((option) => option.textContent),
+  ).toEqual(["Echo"]);
+  await user.keyboard("{Escape}");
+
+  // With nothing to follow it can run the agent, until there is again.
+  await user.clear(instructions);
+  await user.click(harness());
+  await user.click(await screen.findByRole("option", { name: "Mute" }));
+  expect(dialog.getByRole("button", { name: "Import" })).toBeEnabled();
+  await user.type(instructions, "Help.");
+  // Nothing else is chosen in its place.
+  expect(harness()).toHaveTextContent("Choose");
+  expect(dialog.getByRole("button", { name: "Import" })).toBeDisabled();
+  expect(dialog.getByText("Mute can’t follow instructions.")).toBeVisible();
 });
 
 it("does not silently replace an unavailable shared runtime", async () => {
@@ -785,7 +834,9 @@ it("reloads a catalog refused while signed out once the organization signs in", 
   const relay = community(read);
   Object.assign(relay.snapshot().session, { recovery });
   render(<AgentBrowse relay={relay} {...importing()} />);
-  expect(await screen.findByText("Couldn’t load shared agents.")).toBeVisible();
+  expect(
+    await screen.findByText("Couldn’t load shared agents and teams."),
+  ).toBeVisible();
   act(() => recovery.retryAll());
   expect(await screen.findByText("Shared helper")).toBeVisible();
   expect(read).toHaveBeenCalledTimes(2);
@@ -845,8 +896,52 @@ it("searches the whole catalog by name, sharer and instructions", async () => {
 
   view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
   expect(
-    screen.getByRole("heading", { name: "No agents match" }),
+    screen.getByRole("heading", { name: "No agents or teams match" }),
   ).toBeVisible();
+});
+
+it("lists shared teams apart from agents, and finds them by what is in them", async () => {
+  const crew = {
+    ...shared,
+    id: "12".repeat(32),
+    kind: 30178,
+    tags: [
+      ["d", "crew"],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({
+      v: 1,
+      name: "Night crew",
+      instructions: "Hand over at dawn.",
+      members: [
+        { display_name: "Ada", system_prompt: "Triage incidents." },
+        { display_name: "Bo" },
+      ],
+    }),
+  };
+  const relay = community(
+    vi.fn().mockResolvedValue([shared, crew]),
+    directory({ [crew.pubkey]: { name: "Morgan" } }),
+  );
+  const view = render(<Catalog relay={relay} onSelect={vi.fn()} />);
+  const teams = await screen.findByRole("region", { name: "Teams" });
+  const agents = screen.getByRole("region", { name: "Agents" });
+  expect(within(teams).getAllByRole("button")).toEqual([
+    screen.getByRole("button", { name: "Night crew, by Morgan" }),
+  ]);
+  expect(within(agents).getAllByRole("button")).toEqual([
+    screen.getByRole("button", { name: "Shared helper, by Morgan" }),
+  ]);
+
+  for (const query of ["night", "ada", "incidents", "dawn"]) {
+    view.rerender(<Catalog relay={relay} query={query} onSelect={vi.fn()} />);
+    expect(screen.getAllByRole("button")).toEqual([
+      screen.getByRole("button", { name: "Night crew, by Morgan" }),
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent("1 team");
+  }
+  view.rerender(<Catalog relay={relay} query="morgan" onSelect={vi.fn()} />);
+  expect(screen.getByRole("status")).toHaveTextContent("1 team and 1 agent");
 });
 
 it("waits for the whole catalog before saying nothing matches", async () => {
@@ -873,15 +968,17 @@ it("waits for the whole catalog before saying nothing matches", async () => {
   await screen.findByText("Helper 0");
   view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("No agents or teams match"),
+  ).not.toBeInTheDocument();
   // A screen reader hears that it's still searching, not a count.
   expect(screen.getByRole("status")).toHaveTextContent(
-    "Searching all shared agents…",
+    "Searching all shared agents and teams…",
   );
   await act(async () => finish([]));
   expect(screen.getByRole("status")).toHaveTextContent("0 agents");
   expect(
-    screen.getByRole("heading", { name: "No agents match" }),
+    screen.getByRole("heading", { name: "No agents or teams match" }),
   ).toBeVisible();
 });
 
@@ -913,14 +1010,18 @@ it("waits for who shared them before saying nothing matches", async () => {
   await vi.waitFor(() => expect(lookups).toHaveLength(1));
   // The whole catalog is read; only the creator's name is still coming.
   await act(async () => {});
-  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("No agents or teams match"),
+  ).not.toBeInTheDocument();
 
   // A failed lookup says so, rather than that nothing matched.
   await act(async () => lookups[0]?.reject());
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Couldn’t check who shared these agents.",
   );
-  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("No agents or teams match"),
+  ).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await vi.waitFor(() => expect(lookups).toHaveLength(2));

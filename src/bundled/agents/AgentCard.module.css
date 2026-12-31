@@ -132,6 +132,12 @@ html[data-keyboard-navigation] .card:focus-visible {
 .card:is(button):hover {
   background: var(--surface-hover);
 }
+/* A team's card is a button, so its menu sits beside it, over its corner. */
+.teamCard {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
 /* A team's first members, overlapped in one portrait-sized row. */
 .crew {
   display: flex;

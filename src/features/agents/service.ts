@@ -222,7 +222,15 @@ import { channelTemplates, templateAgents } from "../channel-templates/local";
 import { moveHome, TeamMoves, type SyncState } from "./team-migration";
 import { NoTeamChannel, teamResultOf } from "./team-ops";
 import type { LocalAgentsSnapshot } from "./local";
-import { unshare } from "./agent-share";
+import { agentListing, unshare } from "./agent-share";
+import { bytes } from "./catalog-envelope";
+import { canonicalDetailsName } from "../relay/channel-details-protocol";
+import { teamListingAddress } from "./team-catalog";
+import {
+  recordTeamListing,
+  teamListings,
+  type TeamListing,
+} from "./team-listings";
 import {
   deleteAgentRecord,
   publishAgentRecord,
@@ -425,6 +433,8 @@ import type {
   SessionControlAction,
   SessionPlace,
   SessionState,
+  SharedAgentInput,
+  SharedTeamInput,
   TeamChange,
   TeamPort,
   TeamReadout,
@@ -486,6 +496,8 @@ const serializable = (value: unknown) => {
 };
 /** Bounds one cleanup attempt, whose relay steps otherwise wait on the outbox. */
 const CLEANUP_TIMEOUT_MS = 60_000;
+/** The longest agent name the native side takes. */
+const MAX_AGENT_NAME_BYTES = 256;
 /** Delete's confirmation waits this long for its owner-promotion count. */
 const PROMOTIONS_TIMEOUT_MS = 10_000;
 /** How long this device's own relay attention writes show before a set
@@ -1070,6 +1082,9 @@ export class AgentsService extends Service implements Agents {
   private readonly teamMoves: TeamMoves;
   /** Local teams with a move running. */
   private readonly moving = new Set<string>();
+  /** Agents a team import made whose settings are not saved yet, by its
+   * draft, community and place, so a retry finishes them. */
+  private readonly unsettled = new Map<string, AgentIdentity>();
   /** Local teams kept from moving, as while their editor has a draft: how
    * many holds each has. */
   private readonly held = new Map<string, number>();
@@ -4939,26 +4954,108 @@ export class AgentsService extends Service implements Agents {
         input.config,
         input.scope,
       );
+    return { agent: await this.addShared(input), notes: [] };
+  }
+
+  /** Refuses a shared agent that wouldn't follow its instructions or its
+   * team's, or whose name the native side refuses. */
+  private checkShared(
+    { type, name, instructions = "" }: SharedAgentInput,
+    teamInstructions = "",
+  ) {
+    if (!name.trim()) throw new Error("Name the agent");
+    if (bytes(name.trim()) > MAX_AGENT_NAME_BYTES)
+      throw new Error(`The agent name “${name.trim()}” is too long.`);
+    const kind = this.types().find((entry) => entry.key === type);
+    if ((teamInstructions + instructions).trim() && kind && !kind.adopt)
+      throw new Error(
+        `${kind.title} can’t follow instructions. Choose another harness for ${name.trim()}.`,
+      );
+  }
+
+  /** With `once`, a try that failed to save the new agent's settings throws,
+   * and the next with the same key finishes that agent. */
+  private async addShared(
+    input: SharedAgentInput,
+    binding?: Binding,
+    once?: string,
+  ) {
+    const { type, picture, instructions } = input;
+    this.checkShared(input);
     const name = input.name.trim();
-    if (!name) throw new Error("Name the agent");
-    const { picture, instructions } = input;
     // A shared agent has no key to keep; it is a new identity that carries
     // what was shared, as a brought-over one does.
-    const agent = await this.add(
+    return this.add(
       type,
-      async (native, destination, owner) => ({
-        agent: await native.create(destination, owner, type, name),
-        ...(instructions?.trim() ? { carry: { instructions } } : {}),
-      }),
+      async (native, destination, owner) => {
+        const earlier = once && this.unsettled.get(once);
+        const agent =
+          earlier && earlier.type === type
+            ? earlier
+            : await native.create(destination, owner, type, name);
+        if (once) this.unsettled.set(once, agent);
+        return {
+          agent,
+          ...(instructions?.trim() ? { carry: { instructions } } : {}),
+        };
+      },
       {
         picture,
         ...(input.config !== undefined ? { config: input.config } : {}),
-        ...(input.attention
-          ? { attention: input.attention, strict: true }
-          : {}),
+        ...(input.attention && { attention: input.attention }),
+        ...((input.attention || once) && { strict: true }),
       },
+      binding,
     );
-    return { agent, notes: [] };
+  }
+
+  async importTeam(
+    { members, ...team }: SharedTeamInput,
+    onMade: (index: number, agent: Agent) => void,
+  ) {
+    if (!this.native) throw new Error("Agents run only in the desktop app");
+    // Every member and the team land here, whatever is opened meanwhile.
+    const binding = this.selectedBinding();
+    const origin = this.selectedOrigin();
+    const settled = () => {
+      if (this.selectedOrigin() !== origin)
+        throw new Error("Community changed");
+    };
+    // Refuses, before any agent is made, a team Save would refuse.
+    if (!team.name.trim()) throw new Error("Name the team");
+    if (this.newTeamHome(origin)) {
+      // Synced, its config channel takes its name.
+      const channel = canonicalDetailsName(team.name);
+      if (!channel || [...channel].length > 120)
+        throw new Error("The team needs a name of 1–120 characters.");
+    }
+    for (const member of members)
+      if (typeof member !== "string")
+        this.checkShared(member, team.instructions);
+    const pubkeys: string[] = [];
+    for (const [index, member] of members.entries()) {
+      if (typeof member === "string") {
+        pubkeys.push(member);
+        continue;
+      }
+      settled();
+      const once = [team.draft, origin, index].join("\n");
+      let agent: Agent;
+      try {
+        agent = await this.addShared(member, binding, once);
+      } catch (cause) {
+        if (!this.unsettled.has(once)) throw cause;
+        throw new Error(
+          `${member.name} was added, but its settings and instructions could not be saved. Try again to finish.`,
+          { cause },
+        );
+      }
+      this.unsettled.delete(once);
+      onMade(index, agent);
+      pubkeys.push(agent.pubkey);
+    }
+    settled();
+    return this.saveTeam({ ...team, members: pubkeys });
   }
 
   /** Takes over an identity an earlier agent system saved. One deleted here
@@ -7326,7 +7423,11 @@ export class AgentsService extends Service implements Agents {
             : undefined,
         );
         unchecked?.push(...skipped);
-        await unshare(binding.session, binding.viewer, pubkey, signal);
+        await unshare(
+          binding.session,
+          agentListing(binding.viewer, pubkey),
+          signal,
+        );
         await deleteAgentRecord(
           binding.session,
           binding.viewer,
@@ -7811,7 +7912,11 @@ export class AgentsService extends Service implements Agents {
     const { pubkey } = agent;
     const { signal } = binding.controller;
     // Before its record goes, so a failure leaves it listed to Delete again.
-    await unshare(binding.session, binding.viewer, pubkey, signal);
+    await unshare(
+      binding.session,
+      agentListing(binding.viewer, pubkey),
+      signal,
+    );
     // An unfinished one may have published its profile before setup failed.
     await removeRelayAgent(
       binding.session,
@@ -7962,12 +8067,15 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           `Connect to ${hostOf({ relay: synced.community })} to delete this team`,
         );
+      await this.unlistTeam(synced.team);
       return config.removeTeam(id);
     }
     if (this.moving.has(id)) throw new Error(MOVING);
     // Held as moving until Delete settles, so no retry starts meanwhile.
     this.moving.add(id);
     try {
+      const local = this.teamList.find((team) => team.id === id);
+      if (local) await this.unlistTeam(local);
       // A copy this device's move created goes too. Without that proof the
       // relay team may be another app's, so it stays.
       const move = this.teamMoves.get(id);
@@ -7993,6 +8101,77 @@ export class AgentsService extends Service implements Agents {
       this.moving.delete(id);
       this.unheld.delete(id);
     }
+  }
+
+  async recordTeamListing(listing: TeamListing, listed: boolean) {
+    // The next start would drop it, and forget where the team is listed.
+    if (listed && usingAgentStorageFallback())
+      throw new Error(
+        "Agent storage is unavailable. Restart Buzz before publishing a team.",
+      );
+    await recordTeamListing(this.storage, listing, listed);
+  }
+
+  /** Takes a team's Marketplace listings down before it goes, as nothing
+   * lists it to unpublish from after. Each one on record must come down, but
+   * for one in the community the team is `movingTo`, where its listing stays,
+   * and one in a community the owner left, which can't be asked. */
+  private async unlistTeam(team: Team, movingTo?: string) {
+    const { viewer } = this.communities.snapshot();
+    const takeDown = async (origin: string, binding: Binding) => {
+      const address = await teamListingAddress(team, binding.viewer, origin);
+      await unshare(
+        binding.session,
+        address,
+        AbortSignal.any([
+          binding.controller.signal,
+          AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+        ]),
+      );
+    };
+    const recorded = new Set<string>();
+    await Promise.all(
+      teamListings(this.storage).map(async (listing) => {
+        const { community, owner, d } = listing;
+        if (owner !== viewer || community === movingTo) return;
+        const address = await teamListingAddress(team, owner, community);
+        const entry = this.bound.get(community);
+        if (address.d !== d || !entry) return;
+        recorded.add(community);
+        const host = hostOf({ relay: community });
+        if (!entry.binding)
+          throw new Error(
+            `Connect to ${host} to remove this team from its Marketplace first`,
+          );
+        try {
+          await takeDown(community, entry.binding);
+        } catch (error) {
+          throw new Error(
+            `Couldn't remove its Marketplace listing in ${host}: ${message(error).replace(/\.$/, "")}. Try again.`,
+          );
+        }
+        await this.recordTeamListing(listing, false);
+      }),
+    );
+    // Another device may have published it where its agents are. That isn't
+    // known here, so nothing waits for it.
+    for (const origin of new Set(
+      team.members.flatMap((p) => this.homesOf(p)),
+    )) {
+      const binding = this.bound.get(origin)?.binding;
+      if (!binding || origin === movingTo || recorded.has(origin)) continue;
+      void takeDown(origin, binding).catch((error: unknown) =>
+        console.warn("A team's Marketplace listing wasn't checked", error),
+      );
+    }
+  }
+
+  /** Tries again the moves that wait for a listing in `origin` to come down,
+   * now that it can be asked. */
+  private moveListedTeams(origin: string) {
+    if (!teamListings(this.storage).some((l) => l.community === origin)) return;
+    for (const home of this.communityConfigs.keys())
+      if (home !== origin) void this.moveTeams(home, true);
   }
 
   /** The communities where `pubkey` is one of the owner's agents a team
@@ -8059,6 +8238,10 @@ export class AgentsService extends Service implements Agents {
       try {
         // Saved first, so a rerun moves it to the same team.
         if (!move) await this.teamMoves.set(localId, { community: origin });
+        // Listed elsewhere, it was under an id only the local copy gives. Down
+        // before the relay has a copy, so agents never get the team twice
+        // while this waits.
+        await this.unlistTeam(local, origin);
         const id = await this.movedTeamId(localId, origin, binding.viewer);
         try {
           const done = await this.changeSyncedTeam(
@@ -8106,6 +8289,8 @@ export class AgentsService extends Service implements Agents {
             { base: { head: copy.revision, members: copy.members } },
           );
         }
+        // Again, for one published while this ran.
+        await this.unlistTeam(local, origin);
         // A draft begun meanwhile keeps the team here; its release moves it.
         if (this.held.has(localId)) {
           await journal();
@@ -10209,6 +10394,9 @@ export class AgentsService extends Service implements Agents {
       const home = originOf(homeOf(identity));
       if (home) origins.add(home);
     }
+    // One a team is listed in stays reachable to take the listing down.
+    for (const { community, owner } of teamListings(this.storage))
+      if (owner === viewer) origins.add(community);
     // Left, or left and joined again with a new session.
     for (const [origin, entry] of this.bound)
       if (!origins.has(origin) || this.communities.open(origin) !== entry.relay)
@@ -10361,6 +10549,7 @@ export class AgentsService extends Service implements Agents {
           originOf(agent.relay) === origin && !this.own?.has(agent.key),
       );
       void this.startConfig(origin, entry.binding);
+      this.moveListedTeams(origin);
     }
   }
 
@@ -10532,6 +10721,7 @@ export class AgentsService extends Service implements Agents {
         this.sync();
         this.refreshCore(heard);
         void this.moveTeams(origin, true);
+        this.moveListedTeams(origin);
       }
       connected = now;
       // Timers held while the socket was unproven start now, not next tick.

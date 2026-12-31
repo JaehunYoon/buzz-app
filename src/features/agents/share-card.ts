@@ -166,15 +166,46 @@ function panel(context: CanvasRenderingContext2D) {
   context.fill();
 }
 
-function picture(
+type Portrait = Readonly<{
+  name: string;
+  picture?: HTMLImageElement | undefined;
+}>;
+
+/** How many of a team's pictures its card shows. */
+export const CARD_PORTRAITS = 4;
+
+/** One portrait fills the square; a team's first four share it as tiles. */
+function pictures(
   context: CanvasRenderingContext2D,
-  name: string,
-  image: HTMLImageElement | undefined,
+  portraits: readonly Portrait[],
 ) {
   const { x, y, size, radius } = CARD_PICTURE;
   context.save();
   rounded(context, x, y, size, size, radius);
   context.clip();
+  if (portraits.length < 2) {
+    portrait(context, portraits[0] ?? { name: "" }, { x, y, size });
+  } else {
+    const tile = size / 2;
+    // Two sit side by side, halfway down.
+    const top = portraits.length < 3 ? tile / 2 : 0;
+    context.fillStyle = "#f1eff6";
+    context.fillRect(x, y, size, size);
+    for (const [index, item] of portraits.slice(0, CARD_PORTRAITS).entries())
+      portrait(context, item, {
+        x: x + (index % 2) * tile,
+        y: y + top + Math.floor(index / 2) * tile,
+        size: tile,
+      });
+  }
+  context.restore();
+}
+
+function portrait(
+  context: CanvasRenderingContext2D,
+  { name, picture: image }: Portrait,
+  { x, y, size }: { x: number; y: number; size: number },
+) {
   if (image) {
     // Cover the square from the image's middle.
     const width = image.naturalWidth || size;
@@ -198,7 +229,7 @@ function picture(
     context.fillStyle = tile;
     context.fillRect(x, y, size, size);
     context.fillStyle = "#6b6482";
-    context.font = `500 240px ${FONT}`;
+    context.font = `500 ${size * 0.4}px ${FONT}`;
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillText(
@@ -207,7 +238,6 @@ function picture(
       y + size / 2,
     );
   }
-  context.restore();
 }
 
 function mark(context: CanvasRenderingContext2D) {
@@ -257,13 +287,51 @@ function rule(context: CanvasRenderingContext2D, y: number) {
   context.fillRect(EDGE, y, CARD_WIDTH - EDGE * 2, 2);
 }
 
-/** The card as a PNG. Throws where no canvas draws or the picture's origin
- * keeps it from being read back. */
-export async function drawShareCard(card: {
+/** An agent's card as a PNG. Throws where no canvas draws or the picture's
+ * origin keeps it from being read back. */
+export const drawShareCard = (card: {
   name: string;
   harness: string;
   model: string;
   picture?: HTMLImageElement | undefined;
+  accentColor?: string | undefined;
+}) =>
+  drawCard({
+    label: "BUZZ AGENT",
+    name: card.name,
+    portraits: [card],
+    stats: [
+      ["HARNESS", card.harness],
+      ["MODEL", card.model],
+    ],
+    accentColor: card.accentColor,
+  });
+
+/** A team's card as a PNG, throwing as an agent's does. */
+export const drawTeamCard = (card: {
+  name: string;
+  members: readonly Portrait[];
+  accentColor?: string | undefined;
+}) =>
+  drawCard({
+    label: "BUZZ TEAM",
+    name: card.name,
+    portraits: card.members,
+    stats: [
+      ["AGENTS", String(card.members.length)],
+      ["MEMBERS", card.members.map((member) => member.name).join(", ")],
+    ],
+    accentColor: card.accentColor,
+  });
+
+async function drawCard(card: {
+  label: string;
+  name: string;
+  portraits: readonly Portrait[];
+  stats: readonly [
+    first: readonly [label: string, value: string],
+    second: readonly [label: string, value: string],
+  ];
   accentColor?: string | undefined;
 }): Promise<Blob> {
   const canvas = document.createElement("canvas");
@@ -277,7 +345,10 @@ export async function drawShareCard(card: {
     Promise.all(
       ["500 32px", "600 60px"].map((font) =>
         document.fonts
-          ?.load(`${font} "Inter Variable"`, `${card.name}${card.model}`)
+          ?.load(
+            `${font} "Inter Variable"`,
+            `${card.name}${card.stats.map(([, value]) => value).join("")}`,
+          )
           .catch(() => []),
       ),
     ),
@@ -319,8 +390,8 @@ export async function drawShareCard(card: {
   spaced(context, "1.5px");
   context.textAlign = "right";
   context.textBaseline = "middle";
-  context.fillText("BUZZ AGENT", CARD_WIDTH - EDGE, EDGE + 20);
-  picture(context, card.name, card.picture);
+  context.fillText(card.label, CARD_WIDTH - EDGE, EDGE + 20);
+  pictures(context, card.portraits);
   context.fillStyle = INK;
   context.font = `600 60px ${FONT}`;
   spaced(context, "0px");
@@ -332,9 +403,9 @@ export async function drawShareCard(card: {
     890,
   );
   rule(context, 940);
-  stat(context, "HARNESS", card.harness, 1003);
+  stat(context, ...card.stats[0], 1003);
   rule(context, 1048);
-  stat(context, "MODEL", card.model, 1111);
+  stat(context, ...card.stats[1], 1111);
   context.restore();
   const blob = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob(resolve, "image/png"),

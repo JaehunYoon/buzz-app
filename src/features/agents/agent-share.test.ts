@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { pngChunks } from "../messages/image-metadata";
 import type { EventData } from "../relay/events";
 import {
+  agentListing,
   catalogContent,
   catalogHead,
   isShared,
@@ -83,9 +84,7 @@ it("refuses a type that cannot share and instructions that look like a credentia
       ...echo,
       exportShared: undefined,
     } as unknown as RegisteredAgentType),
-  ).toThrow(
-    "Agent 'Ada' uses a runtime that cannot be shared with the community catalog.",
-  );
+  ).toThrow("Agent 'Ada' uses a runtime that cannot be shared.");
   for (const instructions of [
     "Use api_key=abcdef0123456789.",
     '{"api_key": "abcdef0123456789"}',
@@ -598,7 +597,11 @@ it("reads the owner's newest head and replaces it, shared or not", async () => {
     { ...head(3, true), pubkey: "e".repeat(64) },
   ]);
   const signal = new AbortController().signal;
-  const newest = await catalogHead({ read }, owner, pubkey, signal);
+  const newest = await catalogHead(
+    { read },
+    agentListing(owner, pubkey),
+    signal,
+  );
   expect(read).toHaveBeenCalledWith(
     [
       {
@@ -629,7 +632,7 @@ it("reads the owner's newest head and replaces it, shared or not", async () => {
   };
   const published = publishShare(
     { outbox } as never,
-    pubkey,
+    agentListing(owner, pubkey),
     "{}",
     true,
     newest,
@@ -657,7 +660,7 @@ it("reads the owner's newest head and replaces it, shared or not", async () => {
   await expect(
     publishShare(
       { outbox: { ...outbox, supports: () => false } } as never,
-      pubkey,
+      agentListing(owner, pubkey),
       "{}",
       false,
       undefined,
@@ -687,7 +690,7 @@ it("takes a deleted agent's share down past a head dated ahead of this clock, an
   };
   const read = vi.fn(async () => [head(true)]);
   read.mockResolvedValueOnce([head(true)]).mockResolvedValueOnce([head(false)]);
-  await unshare({ read, outbox } as never, owner, pubkey, signal);
+  await unshare({ read, outbox } as never, agentListing(owner, pubkey), signal);
   // The outbox dates a catalog write past the head it supersedes.
   expect(outbox.send).toHaveBeenCalledWith(
     {
@@ -701,12 +704,12 @@ it("takes a deleted agent's share down past a head dated ahead of this clock, an
   );
   // A newer shared head from elsewhere leaves it listed.
   await expect(
-    unshare({ read, outbox } as never, owner, pubkey, signal),
+    unshare({ read, outbox } as never, agentListing(owner, pubkey), signal),
   ).rejects.toThrow("Its catalog share is still listed. Try again.");
   // Nothing shared, nothing sent.
   outbox.send.mockClear();
   read.mockResolvedValueOnce([head(false)]).mockResolvedValueOnce([]);
-  await unshare({ read, outbox } as never, owner, pubkey, signal);
-  await unshare({ read, outbox } as never, owner, pubkey, signal);
+  await unshare({ read, outbox } as never, agentListing(owner, pubkey), signal);
+  await unshare({ read, outbox } as never, agentListing(owner, pubkey), signal);
   expect(outbox.send).not.toHaveBeenCalled();
 });

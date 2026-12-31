@@ -2702,10 +2702,12 @@ pub(crate) fn mark_download(_file: &std::fs::File, _path: &std::path::Path) -> s
 
 /// `filename`, then `stem (1).ext` up to `stem (999).ext`: the names a
 /// download tries in turn while each is taken. `Ada.agent.png` counts as
-/// `Ada (1).agent.png`, which still reads as a snapshot by its suffix.
+/// `Ada (1).agent.png`, which still reads as a snapshot by its suffix, and a
+/// team's likewise.
 pub(crate) fn download_names(filename: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, ext) = filename
         .find(".agent.")
+        .or_else(|| filename.find(".team."))
         .or_else(|| filename.rfind('.'))
         .filter(|&at| at > 0)
         .map_or((filename, ""), |at| (&filename[..at], &filename[at + 1..]));
@@ -3047,7 +3049,7 @@ pub(crate) async fn save_media(
         .map_err(|_| "Media download interrupted".to_owned())?
 }
 
-/// Saves an agent snapshot the app built to Downloads as media is saved, and
+/// Saves an agent or team snapshot the app built to Downloads as media is saved, and
 /// returns where. WKWebView cannot save a `blob:` link without a sandbox failure.
 #[tauri::command]
 pub(crate) async fn file_download<R: tauri::Runtime>(
@@ -3066,7 +3068,9 @@ pub(crate) async fn file_download<R: tauri::Runtime>(
         })
         .filter(|name| {
             safe_download_name(name)
-                && (name.ends_with(".agent.png") || name.ends_with(".agent.json"))
+                && [".agent.png", ".agent.json", ".team.png", ".team.json"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
         })
         .ok_or("Invalid file name")?
         .into_owned();

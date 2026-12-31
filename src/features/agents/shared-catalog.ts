@@ -1,4 +1,4 @@
-// A community's shared-agent catalog, read a page at a time and kept per
+// A community's catalog of shared agents and teams, read a page at a time and kept per
 // session, so the Marketplace and search read it once between them. A search
 // reads on to the end: matching only the pages read so far would hide
 // listings it never saw.
@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import { ReadError } from "../relay/errors";
 import type { EventData } from "../relay/events";
 import type { RelaySession } from "../relay/session";
-import { AGENT_CATALOG_KIND } from "./catalog-envelope";
+import { AGENT_CATALOG_KIND, TEAM_CATALOG_KIND } from "./catalog-envelope";
 
 const pageSize = 200;
 
@@ -126,7 +126,7 @@ export class SharedCatalog {
         page = await this.session.read(
           [
             {
-              kinds: [AGENT_CATALOG_KIND],
+              kinds: [AGENT_CATALOG_KIND, TEAM_CATALOG_KIND],
               limit,
               ...(last ? { until: last.created_at, before_id: last.id } : {}),
             },

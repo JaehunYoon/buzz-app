@@ -34,6 +34,7 @@ const echo = {
   key: "test/echo",
   title: "Echo",
   importShared: (source: { model: string }) => ({ model: source.model }),
+  adopt: (_: unknown, config: unknown) => config,
 } as unknown as RegisteredAgentType;
 const snapshot = { agents: [] };
 const types = [echo];

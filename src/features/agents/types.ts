@@ -65,6 +65,7 @@ import type { SectionChoices } from "../agent-harness/sections/choices";
 import type { ComponentType, ReactNode } from "react";
 import type { DefinedIcon } from "../../shared/design-system/icons";
 import type { Contribution } from "../../plugins/contributions";
+import type { TeamListing } from "./team-listings";
 import type { SyncState } from "./team-migration";
 import type { Communities } from "../communities/service";
 import type { ChannelSummary } from "../relay/contracts";
@@ -1796,6 +1797,20 @@ export type PortInput = Readonly<
       attention?: ImportedAttention;
     }
 >;
+/** An agent a community member shared, as `port` and `importTeam` make it. */
+export type SharedAgentInput = Omit<
+  Extract<PortInput, { source: "shared" }>,
+  "source"
+>;
+/** A team a community member shared, with its agents in order. */
+export type SharedTeamInput = Readonly<{
+  /** The new team's id, made once so every retry is the same team. */
+  draft: string;
+  name: string;
+  instructions: string;
+  /** Each agent to make, or the pubkey of one an earlier try made. */
+  members: readonly (SharedAgentInput | string)[];
+}>;
 /** What Import can bring over, and the agents already in Yours. */
 export type FoundAgents = PortableAgents &
   Readonly<{ here: readonly string[] }>;
@@ -2248,6 +2263,14 @@ export type Agents = {
    * copy there with every member here. A team imported before keeps its name,
    * instructions and members here. */
   portTeam(input: Readonly<{ id: string; type: string }>): Promise<TeamPort>;
+  /** Makes a shared team in the selected community: a new agent for each
+   * member, as `port` makes one, then a team of them. `onMade` hears of each
+   * agent, by its place in `members`, so a retry can pass its pubkey rather
+   * than make it again. */
+  importTeam(
+    input: SharedTeamInput,
+    onMade: (index: number, agent: Agent) => void,
+  ): Promise<Team>;
   /** Saves the owner's change. Its name and config change in every
    * community the agent is in; its picture and attention only in this one. */
   save(agent: AgentKey, change: AgentChange): Promise<void>;
@@ -2481,8 +2504,12 @@ export type Agents = {
    * new team where it syncs. Only such a team can have that community's
    * hosted agents. */
   teamHere(team: Pick<TeamChange, "id" | "draft">, community?: string): boolean;
-  /** Deletes the team; its agents are untouched. */
+  /** Deletes the team, once every Marketplace listing of it recorded here is
+   * down; its agents are untouched. */
   removeTeam(id: string): Promise<void>;
+  /** Saves on this device that a team may be listed there, before it is
+   * published, or that it no longer is. */
+  recordTeamListing(listing: TeamListing, listed: boolean): Promise<void>;
   /** Keeps the local team with `id` from moving to its community, as while
    * its editor has unsaved changes, until the returned release. */
   holdTeam(id: string): () => void;
